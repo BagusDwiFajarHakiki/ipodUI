@@ -1497,7 +1497,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         for center in [leftCenter, rightCenter] {
             ctx.saveGState()
             ctx.translateBy(x: center.x, y: center.y)
-            ctx.rotate(CGFloat(-0.32))
+            ctx.rotate(by: CGFloat(-0.32))
             ctx.fillEllipse(in: CGRect(x: -noteRX, y: -noteRY, width: noteRX * 2, height: noteRY * 2))
             ctx.restoreGState()
         }
