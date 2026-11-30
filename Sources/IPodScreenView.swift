@@ -491,6 +491,14 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private var statusBannerSequence: Int = 0
     private var isStatusBannerVisible = false
 
+    // Launch Boot Overlay & Menu Transitions
+    private let bootOverlayView = UIView()
+    private let bootHaloView = UIView()
+    private let bootMusicIconView = UIImageView()
+    private var isBootOverlayDismissed = false
+    private var menuTransitionToken: Int = 0
+    private var activeTransitionSnapshot: UIView?
+
     // Menu List View
     private let tableView = UITableView()
     private var rows: [IPodMenuRow] = []
@@ -877,6 +885,27 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         statusBannerLabel.translatesAutoresizingMaskIntoConstraints = false
         statusBannerPillView.addSubview(statusBannerLabel)
 
+        bootOverlayView.isUserInteractionEnabled = false
+        bootOverlayView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(bootOverlayView)
+
+        bootHaloView.layer.cornerRadius = 42
+        bootHaloView.layer.shadowRadius = 18
+        bootHaloView.layer.shadowOpacity = 0.72
+        bootHaloView.layer.shadowOffset = .zero
+        bootHaloView.alpha = 0.0
+        bootHaloView.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+        bootHaloView.translatesAutoresizingMaskIntoConstraints = false
+        bootOverlayView.addSubview(bootHaloView)
+
+        bootMusicIconView.image = makeBootMusicIcon(size: CGSize(width: 52, height: 52))
+        bootMusicIconView.contentMode = .scaleAspectFit
+        bootMusicIconView.tintColor = .white
+        bootMusicIconView.alpha = 0.0
+        bootMusicIconView.transform = CGAffineTransform(scaleX: 0.84, y: 0.84)
+        bootMusicIconView.translatesAutoresizingMaskIntoConstraints = false
+        bootOverlayView.addSubview(bootMusicIconView)
+
         statusBannerWidthConstraint = statusBannerContainer.widthAnchor.constraint(equalToConstant: 22)
 
         UIDevice.current.isBatteryMonitoringEnabled = true
@@ -1062,7 +1091,22 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 c.priority = .defaultHigh
                 return c
             }(),
-            statusBannerLabel.centerYAnchor.constraint(equalTo: statusBannerPillView.centerYAnchor)
+            statusBannerLabel.centerYAnchor.constraint(equalTo: statusBannerPillView.centerYAnchor),
+
+            bootOverlayView.topAnchor.constraint(equalTo: topAnchor),
+            bootOverlayView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            bootOverlayView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            bootOverlayView.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            bootHaloView.centerXAnchor.constraint(equalTo: bootOverlayView.centerXAnchor),
+            bootHaloView.centerYAnchor.constraint(equalTo: bootOverlayView.centerYAnchor),
+            bootHaloView.widthAnchor.constraint(equalToConstant: 84),
+            bootHaloView.heightAnchor.constraint(equalToConstant: 84),
+
+            bootMusicIconView.centerXAnchor.constraint(equalTo: bootOverlayView.centerXAnchor),
+            bootMusicIconView.centerYAnchor.constraint(equalTo: bootOverlayView.centerYAnchor),
+            bootMusicIconView.widthAnchor.constraint(equalToConstant: 52),
+            bootMusicIconView.heightAnchor.constraint(equalToConstant: 52)
         ])
         NSLayoutConstraint.activate(titleNormalConstraints)
     }
@@ -1350,6 +1394,202 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         lyricStyledActiveByIndex.removeAll()
         instrumentalSpinnerView.setColor(theme == .darkPod ? .white : theme.highlightBottom)
         renderLyricSlots(animatedDirection: 0)
+
+        bootOverlayView.backgroundColor = theme.screenBackground
+        bootHaloView.backgroundColor = theme.highlightTop.withAlphaComponent(0.24)
+        bootHaloView.layer.shadowColor = theme.highlightTop.cgColor
+        bootMusicIconView.tintColor = theme == .darkPod ? .white : theme.primaryText
+    }
+
+    func playLaunchBootAnimation() {
+        guard !isBootOverlayDismissed else { return }
+        bringSubviewToFront(bootOverlayView)
+        bootOverlayView.isHidden = false
+        bootOverlayView.alpha = 1.0
+        bootHaloView.alpha = 0.0
+        bootHaloView.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
+        bootMusicIconView.alpha = 0.0
+        bootMusicIconView.transform = CGAffineTransform(scaleX: 0.84, y: 0.84)
+
+        // Phase 1: LCD backlight illuminates the classic Music icon
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0.02,
+            usingSpringWithDamping: 0.84,
+            initialSpringVelocity: 0.2,
+            options: [.curveEaseOut]
+        ) {
+            guard !self.isBootOverlayDismissed else { return }
+            self.bootHaloView.alpha = 1.0
+            self.bootHaloView.transform = .identity
+            self.bootMusicIconView.alpha = 1.0
+            self.bootMusicIconView.transform = .identity
+        }
+
+        // Phase 2: Smooth cross-dissolve into the live menu
+        tableView.alpha = 0.35
+        tableView.transform = CGAffineTransform(scaleX: 0.985, y: 0.985)
+        UIView.animate(
+            withDuration: 0.34,
+            delay: 0.44,
+            options: [.curveEaseOut, .allowUserInteraction],
+            animations: {
+                guard !self.isBootOverlayDismissed else { return }
+                self.bootOverlayView.alpha = 0.0
+                self.bootHaloView.alpha = 0.0
+                self.bootHaloView.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
+                self.bootMusicIconView.alpha = 0.0
+                self.bootMusicIconView.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+                self.tableView.alpha = 1.0
+                self.tableView.transform = .identity
+            },
+            completion: { _ in
+                self.finishBootOverlayCleanup()
+            }
+        )
+    }
+
+    func dismissBootOverlayImmediatelyIfNeeded() {
+        guard !isBootOverlayDismissed else { return }
+        isBootOverlayDismissed = true
+        UIView.animate(
+            withDuration: 0.18,
+            delay: 0,
+            options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction],
+            animations: {
+                self.bootOverlayView.alpha = 0.0
+                self.tableView.alpha = 1.0
+                self.tableView.transform = .identity
+            },
+            completion: { _ in
+                self.bootOverlayView.isHidden = true
+                self.bootOverlayView.removeFromSuperview()
+            }
+        )
+    }
+
+    private func finishBootOverlayCleanup() {
+        isBootOverlayDismissed = true
+        bootOverlayView.isHidden = true
+        bootOverlayView.removeFromSuperview()
+        tableView.alpha = 1.0
+        tableView.transform = .identity
+    }
+
+    private func makeBootMusicIcon(size: CGSize) -> UIImage? {
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        defer { UIGraphicsEndImageContext() }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
+
+        let w = size.width
+        let h = size.height
+        UIColor.white.setFill()
+        UIColor.white.setStroke()
+
+        // Classic double beamed eighth notes (beamed beamed stem + slanted top bar)
+        let leftCenter = CGPoint(x: w * 0.28, y: h * 0.74)
+        let rightCenter = CGPoint(x: w * 0.72, y: h * 0.66)
+        let noteRX = w * 0.13
+        let noteRY = h * 0.095
+        let stemW = w * 0.075
+
+        // Left & right noteheads tilted slightly for classic Apple glyph feel
+        for center in [leftCenter, rightCenter] {
+            ctx.saveGState()
+            ctx.translateBy(x: center.x, y: center.y)
+            ctx.rotate(CGFloat(-0.32))
+            ctx.fillEllipse(in: CGRect(x: -noteRX, y: -noteRY, width: noteRX * 2, height: noteRY * 2))
+            ctx.restoreGState()
+        }
+
+        // Stems
+        let leftStemX = leftCenter.x + noteRX * 0.62 - stemW
+        let rightStemX = rightCenter.x + noteRX * 0.62 - stemW
+        let leftTopY = h * 0.20
+        let rightTopY = h * 0.12
+
+        ctx.fill(CGRect(x: leftStemX, y: leftTopY, width: stemW, height: leftCenter.y - leftTopY))
+        ctx.fill(CGRect(x: rightStemX, y: rightTopY, width: stemW, height: rightCenter.y - rightTopY))
+
+        // Top connecting beam
+        let beamHeight = h * 0.14
+        let beamPath = UIBezierPath()
+        beamPath.move(to: CGPoint(x: leftStemX, y: leftTopY))
+        beamPath.addLine(to: CGPoint(x: rightStemX + stemW, y: rightTopY))
+        beamPath.addLine(to: CGPoint(x: rightStemX + stemW, y: rightTopY + beamHeight))
+        beamPath.addLine(to: CGPoint(x: leftStemX, y: leftTopY + beamHeight))
+        beamPath.close()
+        beamPath.fill()
+
+        return UIGraphicsGetImageFromCurrentImageContext()?.withRenderingMode(.alwaysTemplate)
+    }
+
+    private func captureContentSnapshotIfPossible(direction: Int) -> UIView? {
+        guard direction != 0, bounds.width > 20, bounds.height > 40 else { return nil }
+        guard !tableView.isHidden || !coverFlowContainer.isHidden || !nowPlayingContainer.isHidden else { return nil }
+
+        activeTransitionSnapshot?.layer.removeAllAnimations()
+        activeTransitionSnapshot?.removeFromSuperview()
+        activeTransitionSnapshot = nil
+
+        tableView.layer.removeAllAnimations()
+        tableView.transform = .identity
+        tableView.alpha = 1.0
+        coverFlowContainer.layer.removeAllAnimations()
+        coverFlowContainer.transform = .identity
+        coverFlowContainer.alpha = 1.0
+
+        layoutIfNeeded()
+        let contentY = headerBar.frame.maxY
+        let contentRect = CGRect(x: 0, y: contentY, width: bounds.width, height: max(1.0, bounds.height - contentY))
+        guard let snap = resizableSnapshotView(from: contentRect, afterScreenUpdates: false, withCapInsets: .zero) else {
+            return nil
+        }
+        snap.frame = contentRect
+        snap.isUserInteractionEnabled = false
+        return snap
+    }
+
+    private func performMenuSlideTransition(incomingView: UIView, snapshot: UIView?, direction: Int) {
+        guard direction != 0, let snapshot = snapshot else {
+            incomingView.transform = .identity
+            incomingView.alpha = 1.0
+            return
+        }
+
+        menuTransitionToken &+= 1
+        let token = menuTransitionToken
+        activeTransitionSnapshot = snapshot
+        insertSubview(snapshot, belowSubview: headerBar)
+
+        let w = max(bounds.width, 1.0)
+        let sign: CGFloat = direction > 0 ? 1.0 : -1.0
+        incomingView.transform = CGAffineTransform(translationX: sign * w * 0.72, y: 0)
+        incomingView.alpha = 0.20
+
+        UIView.animate(
+            withDuration: 0.30,
+            delay: 0,
+            usingSpringWithDamping: 0.90,
+            initialSpringVelocity: 0.18,
+            options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState],
+            animations: {
+                snapshot.transform = CGAffineTransform(translationX: -sign * w * 0.42, y: 0)
+                snapshot.alpha = 0.0
+                incomingView.transform = .identity
+                incomingView.alpha = 1.0
+            },
+            completion: { _ in
+                snapshot.removeFromSuperview()
+                if self.activeTransitionSnapshot === snapshot {
+                    self.activeTransitionSnapshot = nil
+                }
+                if self.menuTransitionToken == token {
+                    incomingView.transform = .identity
+                    incomingView.alpha = 1.0
+                }
+            }
+        )
     }
 
     func updatePlayState(isPlaying: Bool) {
@@ -1361,11 +1601,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         updateLyricsDisplayLinkState()
     }
 
-    func showMenu(title: String, items: [IPodMenuRow], selectedIndex: Int = 0, isModernSettings: Bool = false, showStreamingRefresh: Bool = false) {
+    func showMenu(title: String, items: [IPodMenuRow], selectedIndex: Int = 0, isModernSettings: Bool = false, showStreamingRefresh: Bool = false, transitionDirection: Int = 0) {
+        let outgoingSnapshot = captureContentSnapshotIfPossible(direction: transitionDirection)
         stopSmoothScrollDisplayLink()
         coverLoadingSpinner.stopAnimating()
         coverLoadingStack.isHidden = true
-        setBaseHeaderTitle(title)
+        setBaseHeaderTitle(title, animated: transitionDirection != 0)
         self.rows = items
         self.selectedIndex = min(max(0, selectedIndex), max(0, items.count - 1))
         self.isModernSettingsMenu = isModernSettings
@@ -1381,6 +1622,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         if !rows.isEmpty {
             tableView.scrollToRow(at: IndexPath(row: self.selectedIndex, section: 0), at: .none, animated: false)
         }
+        performMenuSlideTransition(incomingView: tableView, snapshot: outgoingSnapshot, direction: transitionDirection)
     }
 
     private func currentCoverFlowCenterFrame() -> CGRect {
@@ -1393,9 +1635,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         return CGRect(x: targetCenterX - 50.0, y: targetTopY, width: 100.0, height: 100.0)
     }
 
-    func showCoverFlowLoading(title: String) {
+    func showCoverFlowLoading(title: String, transitionDirection: Int = 0) {
+        let outgoingSnapshot = captureContentSnapshotIfPossible(direction: transitionDirection)
         stopSmoothScrollDisplayLink()
-        setBaseHeaderTitle(title)
+        setBaseHeaderTitle(title, animated: transitionDirection != 0)
         coverTracks = []
         coverItems = []
         hasLeadingSearch = false
@@ -1418,11 +1661,13 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverLoadingStack.isHidden = false
         coverLoadingStack.alpha = 1.0
         coverLoadingSpinner.startAnimating()
+        performMenuSlideTransition(incomingView: coverFlowContainer, snapshot: outgoingSnapshot, direction: transitionDirection)
     }
 
-    func showCoverFlowNoInternet(title: String) {
+    func showCoverFlowNoInternet(title: String, transitionDirection: Int = 0) {
+        let outgoingSnapshot = captureContentSnapshotIfPossible(direction: transitionDirection)
         stopSmoothScrollDisplayLink()
-        setBaseHeaderTitle(title)
+        setBaseHeaderTitle(title, animated: transitionDirection != 0)
         coverTracks = []
         coverItems = []
         hasLeadingSearch = false
@@ -1447,6 +1692,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverLoadingLabel.text = "Tidak ada koneksi internet"
         coverLoadingStack.isHidden = false
         coverLoadingStack.alpha = 1.0
+        performMenuSlideTransition(incomingView: coverFlowContainer, snapshot: outgoingSnapshot, direction: transitionDirection)
     }
 
     func showSongsCoverFlow(
@@ -1455,15 +1701,18 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         selectedIndex: Int = 0,
         animateFromNowPlaying: Bool = false,
         showStreamingRefresh: Bool = false,
-        searchQuery: String? = nil
+        searchQuery: String? = nil,
+        transitionDirection: Int = 0
     ) {
+        let slideDir = animateFromNowPlaying ? 0 : transitionDirection
+        let outgoingSnapshot = captureContentSnapshotIfPossible(direction: slideDir)
         stopSmoothScrollDisplayLink()
         let wasNowPlaying = !nowPlayingContainer.isHidden
         let wasLoading = !coverLoadingStack.isHidden
         let sourceArtworkFrame = artworkView.convert(artworkView.bounds, to: self)
         let sourceArtworkImage = artworkView.image
 
-        setBaseHeaderTitle(title)
+        setBaseHeaderTitle(title, animated: slideDir != 0)
         self.coverTracks = tracks
         self.hasLeadingSearch = showStreamingRefresh
         self.activeSearchQuery = searchQuery
@@ -1507,6 +1756,13 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         } else {
             coverTitleLabel.text = "Tidak ada lagu"
             coverArtistLabel.text = "Sinkronkan lagu ke Music/Documents"
+        }
+
+        if slideDir != 0 && !animateFromNowPlaying {
+            coverCollectionView.alpha = 1.0
+            coverCaptionStack.alpha = 1.0
+            performMenuSlideTransition(incomingView: coverFlowContainer, snapshot: outgoingSnapshot, direction: slideDir)
+            return
         }
 
         if wasLoading && !animateFromNowPlaying {

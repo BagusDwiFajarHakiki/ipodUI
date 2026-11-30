@@ -39,6 +39,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
     private var playingTrackArtwork: UIImage?
     private var lastGlowSize: CGSize = .zero
     private var lastMirrorSize: CGSize = .zero
+    private var hasStartedLaunchBoot = false
+    private var hasFinishedLaunchBoot = false
 
     private var player: AVPlayer?
     private var playbackTimer: Timer?
@@ -154,6 +156,18 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
                 break
             }
         }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !hasStartedLaunchBoot else { return }
+        hasStartedLaunchBoot = true
+        hasFinishedLaunchBoot = true
+
+        UIView.animate(withDuration: 0.42, delay: 0.04, options: [.curveEaseOut, .allowUserInteraction]) {
+            self.applyGlowColors(self.currentGlowColor)
+        }
+        screenView.playLaunchBootAnimation()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -364,6 +378,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         }
         let isDark = (screenView.theme == .darkPod)
         ambientGlowImageView.tintColor = color
+        if !hasFinishedLaunchBoot {
+            ambientGlowImageView.alpha = isDark ? 0.14 : 0.08
+            mirrorContainerView.alpha = 0.18
+            return
+        }
         ambientGlowImageView.alpha = isDark ? 0.85 : 0.52
         mirrorContainerView.alpha = isDark ? 1.0 : 0.65
     }
@@ -452,10 +471,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         }
     }
 
-    private func loadStreamingCatalog(showLoading: Bool = true) {
+    private func loadStreamingCatalog(showLoading: Bool = true, transitionDirection: Int = 0) {
         activeStreamingSearchQuery = nil
         if showLoading {
-            screenView.showCoverFlowLoading(title: "Streaming")
+            screenView.showCoverFlowLoading(title: "Streaming", transitionDirection: transitionDirection)
         }
         IPodStreamingLibrary.shared.refreshTracks { [weak self] _ in
             guard let self = self else { return }
@@ -689,7 +708,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         }
     }
 
-    private func renderTopMenu(restoreIndex: Int, animateFromNowPlaying: Bool = false) {
+    private func renderTopMenu(restoreIndex: Int, animateFromNowPlaying: Bool = false, transitionDirection: Int = 0) {
         guard let top = menuStack.last else { return }
         isNowPlayingActive = false
         updateIdleTimerForLyrics()
@@ -701,7 +720,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
                 tracks: songs,
                 selectedIndex: restoreIndex,
                 animateFromNowPlaying: animateFromNowPlaying,
-                showStreamingRefresh: false
+                showStreamingRefresh: false,
+                transitionDirection: transitionDirection
             )
             return
         }
@@ -709,12 +729,12 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         if case .streamingSongs(let pageIndex) = top.node {
             let baseTitle = activeStreamingSearchQuery ?? "Streaming"
             if IPodStreamingLibrary.shared.isFetchingSongs {
-                screenView.showCoverFlowLoading(title: baseTitle)
+                screenView.showCoverFlowLoading(title: baseTitle, transitionDirection: transitionDirection)
                 return
             }
             let pageData = IPodStreamingLibrary.shared.tracksPage(pageIndex: pageIndex)
             if pageData.tracks.isEmpty && IPodStreamingLibrary.shared.lastFetchWasNetworkError {
-                screenView.showCoverFlowNoInternet(title: baseTitle)
+                screenView.showCoverFlowNoInternet(title: baseTitle, transitionDirection: transitionDirection)
                 return
             }
             screenView.showSongsCoverFlow(
@@ -723,7 +743,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
                 selectedIndex: restoreIndex,
                 animateFromNowPlaying: animateFromNowPlaying,
                 showStreamingRefresh: true,
-                searchQuery: activeStreamingSearchQuery
+                searchQuery: activeStreamingSearchQuery,
+                transitionDirection: transitionDirection
             )
             return
         }
@@ -741,7 +762,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             items: content.items,
             selectedIndex: restoreIndex,
             isModernSettings: isSettings,
-            showStreamingRefresh: false
+            showStreamingRefresh: false,
+            transitionDirection: animateFromNowPlaying ? -1 : transitionDirection
         )
     }
 
@@ -751,10 +773,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         }
         menuStack.append((node, 0))
         if case .streamingSongs = node {
-            loadStreamingCatalog(showLoading: true)
+            loadStreamingCatalog(showLoading: true, transitionDirection: 1)
             return
         }
-        renderTopMenu(restoreIndex: 0)
+        renderTopMenu(restoreIndex: 0, transitionDirection: 1)
     }
 
     // MARK: - Buat Playlist Sinkron ke Aplikasi Music Bawaan
@@ -816,6 +838,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
 
     // MARK: - ClickWheelDelegate
     func clickWheelDidScroll(steps: Int) {
+        screenView.dismissBootOverlayImmediatelyIfNeeded()
         if isWheelTimerMode {
             adjustSleepTimer(byMinutes: steps)
             return
@@ -884,17 +907,19 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         if menuStack.count > 1 {
             menuStack.removeLast()
             let prevIndex = menuStack.last?.selectedIndex ?? 0
-            renderTopMenu(restoreIndex: prevIndex)
+            renderTopMenu(restoreIndex: prevIndex, transitionDirection: -1)
         }
     }
 
     func clickWheelDidLongPressSelect() {
+        screenView.dismissBootOverlayImmediatelyIfNeeded()
         guard !isWheelTimerMode else { return }
         pendingWheelSeekTarget = nil
         enterWheelTimerMode()
     }
 
     func clickWheelDidPressSelect() {
+        screenView.dismissBootOverlayImmediatelyIfNeeded()
         pendingWheelSeekTarget = nil
         if isWheelTimerMode {
             if sleepSetMinutes > 0 && !isSleepTimerActive {
