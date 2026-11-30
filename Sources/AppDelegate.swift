@@ -10,4 +10,13 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         window?.makeKeyAndVisible()
         return true
     }
+
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        // Always launch cleanly into the Apple boot + Main Menu rather than flashing a stale Now Playing screenshot
+        application.ignoreSnapshotOnNextApplicationLaunch()
+    }
+
+    func applicationWillTerminate(_ application: UIApplication) {
+        application.ignoreSnapshotOnNextApplicationLaunch()
+    }
 }

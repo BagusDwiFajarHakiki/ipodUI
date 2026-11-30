@@ -74,6 +74,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         super.viewDidLoad()
         isPlaylistsMenuEnabled = UserDefaults.standard.object(forKey: "ipod_playlists_enabled") as? Bool ?? true
         isAmbientGlowEnabled = UserDefaults.standard.object(forKey: "ipod_ambient_glow_enabled") as? Bool ?? true
+        screenView.theme = IPodColorTheme.from(storageKey: UserDefaults.standard.string(forKey: "ipod_color_theme"))
         setupBodyAndLayout()
         applyThemeToBodyAndWheel()
         setupAudioSession()
@@ -955,7 +956,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
                     if !menuStack.isEmpty {
                         menuStack[menuStack.count - 1].selectedIndex = idx
                     }
-                    openNowPlayingScreen(animateFromCoverFlow: false)
+                    openNowPlayingScreen(animateFromCoverFlow: false, animateFromMenu: true)
                 } else {
                     screenView.showStatusBanner("Belum ada lagu yang diputar")
                 }
@@ -1024,7 +1025,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             if idx == 0 {
                 let allThemes = IPodColorTheme.allCases
                 if let currentIdx = allThemes.firstIndex(of: screenView.theme) {
-                    screenView.theme = allThemes[(currentIdx + 1) % allThemes.count]
+                    let nextTheme = allThemes[(currentIdx + 1) % allThemes.count]
+                    screenView.theme = nextTheme
+                    UserDefaults.standard.set(nextTheme.storageKey, forKey: "ipod_color_theme")
                     applyThemeToBodyAndWheel()
                 }
                 renderTopMenu(restoreIndex: 0)
@@ -1137,7 +1140,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         }
     }
 
-    private func openNowPlayingScreen(transitionDirection: Int = 0, animateFromCoverFlow: Bool = false) {
+    private func openNowPlayingScreen(transitionDirection: Int = 0, animateFromCoverFlow: Bool = false, animateFromMenu: Bool = false) {
         guard currentQueue.indices.contains(currentTrackIndex) else { return }
         let wasAlreadyNowPlaying = isNowPlayingActive
         isNowPlayingActive = true
@@ -1152,7 +1155,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             index: currentTrackIndex,
             total: currentQueue.count,
             transitionDirection: transitionDirection,
-            animateFromCoverFlow: animateFromCoverFlow
+            animateFromCoverFlow: animateFromCoverFlow,
+            animateFromMenu: animateFromMenu
         )
         syncDownloadButtonState(for: track)
     }
