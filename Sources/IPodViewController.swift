@@ -231,7 +231,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             screenView.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
             screenView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
             screenView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
-            screenView.heightAnchor.constraint(equalTo: screenView.widthAnchor, multiplier: 0.75),
+            screenView.heightAnchor.constraint(equalTo: screenView.widthAnchor, multiplier: 0.80),
 
             ambientGlowImageView.topAnchor.constraint(equalTo: view.topAnchor),
             ambientGlowImageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -248,7 +248,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             mirrorReflectionImageView.trailingAnchor.constraint(equalTo: mirrorContainerView.trailingAnchor),
             mirrorReflectionImageView.heightAnchor.constraint(equalTo: mirrorContainerView.widthAnchor),
 
-            clickWheel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -64),
+            clickWheel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -52),
             clickWheel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             clickWheel.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.70),
             clickWheel.heightAnchor.constraint(equalTo: clickWheel.widthAnchor)
