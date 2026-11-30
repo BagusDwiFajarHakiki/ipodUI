@@ -90,8 +90,15 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             self?.handleNowPlayingDownloadAction()
         }
 
-        screenView.onArtworkDoubleTapped = { [weak self] in
-            self?.handleLocalArtworkDoubleTapDelete()
+        screenView.onNowPlayingArtworkLongPressed = { [weak self] in
+            guard let self = self,
+                  self.isNowPlayingActive,
+                  self.currentQueue.indices.contains(self.currentTrackIndex) else { return }
+            self.handleArtworkDeleteRequest(for: self.currentQueue[self.currentTrackIndex])
+        }
+
+        screenView.onCoverFlowArtworkLongPressed = { [weak self] track in
+            self?.handleArtworkDeleteRequest(for: track)
         }
 
         IPodStreamingLibrary.shared.onDownloadStateChanged = { [weak self] videoId, state in
@@ -146,6 +153,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         }
 
         renderTopMenu(restoreIndex: 0)
+
+        IPodMusicLibrary.shared.onLibraryUpdated = { [weak self] in
+            self?.handleMusicLibraryUpdated()
+        }
 
         IPodMusicLibrary.shared.requestAccessAndLoad { [weak self] in
             guard let self = self, !self.isNowPlayingActive, let top = self.menuStack.last else { return }
@@ -248,7 +259,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             mirrorReflectionImageView.trailingAnchor.constraint(equalTo: mirrorContainerView.trailingAnchor),
             mirrorReflectionImageView.heightAnchor.constraint(equalTo: mirrorContainerView.widthAnchor),
 
-            clickWheel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -52),
+            clickWheel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -50),
             clickWheel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             clickWheel.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.70),
             clickWheel.heightAnchor.constraint(equalTo: clickWheel.widthAnchor)
@@ -353,8 +364,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         switch theme {
         case .darkPod:
             bodyGradient.colors = [
-                UIColor(red: 0.17, green: 0.17, blue: 0.19, alpha: 1.0).cgColor,
-                UIColor(red: 0.13, green: 0.13, blue: 0.15, alpha: 1.0).cgColor
+                UIColor(red: 0.035, green: 0.035, blue: 0.043, alpha: 1.0).cgColor,
+                UIColor(red: 0.018, green: 0.018, blue: 0.024, alpha: 1.0).cgColor
             ]
         case .sepiaPod:
             bodyGradient.colors = [
@@ -363,8 +374,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             ]
         case .classicBlue:
             bodyGradient.colors = [
-                UIColor(white: 0.88, alpha: 1.0).cgColor,
-                UIColor(white: 0.76, alpha: 1.0).cgColor
+                UIColor(red: 0.965, green: 0.969, blue: 0.976, alpha: 1.0).cgColor,
+                UIColor(red: 0.941, green: 0.949, blue: 0.957, alpha: 1.0).cgColor
             ]
         }
 
@@ -496,25 +507,19 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
     }
 
     private func presentStreamingSearchPopup() {
-        let alert = UIAlertController(
+        screenView.presentLCDTextInputModal(
             title: "Cari Lagu",
-            message: "Masukkan judul lagu, nama artis, atau album:",
-            preferredStyle: .alert
+            message: "Judul lagu, artis, atau album",
+            placeholder: "Contoh: Tulus, Lover",
+            confirmTitle: "Cari",
+            cancelTitle: "Batal",
+            returnKeyType: .search,
+            onConfirm: { [weak self] raw in
+                let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !query.isEmpty else { return }
+                self?.performStreamingSearch(query: query)
+            }
         )
-        alert.addTextField { tf in
-            tf.placeholder = "Contoh: Tulus, Lover, Paper Rings"
-            tf.autocapitalizationType = .words
-            tf.clearButtonMode = .whileEditing
-            tf.returnKeyType = .search
-        }
-        alert.addAction(UIAlertAction(title: "Cari", style: .default) { [weak self] _ in
-            let raw = alert.textFields?.first?.text ?? ""
-            let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !query.isEmpty else { return }
-            self?.performStreamingSearch(query: query)
-        })
-        alert.addAction(UIAlertAction(title: "Batal", style: .cancel))
-        present(alert, animated: true)
     }
 
     private func performStreamingSearch(query: String) {
@@ -782,27 +787,27 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
 
     // MARK: - Buat Playlist Sinkron ke Aplikasi Music Bawaan
     private func presentCreatePlaylistDialog() {
-        let alert = UIAlertController(
+        screenView.presentLCDTextInputModal(
             title: "New Playlist",
-            message: "Masukkan nama playlist baru (sinkron ke aplikasi Music):",
-            preferredStyle: .alert
-        )
-        alert.addTextField { tf in
-            tf.placeholder = "Contoh: Favorit"
-            tf.autocapitalizationType = .words
-        }
-        alert.addAction(UIAlertAction(title: "Lanjut Pilih Lagu", style: .default) { [weak self] _ in
-            let name = alert.textFields?.first?.text ?? "iPod Playlist"
-            self?.presentTrackSelectionForNewPlaylist(playlistName: name)
-        })
-        alert.addAction(UIAlertAction(title: "Simpan Kosong", style: .default) { [weak self] _ in
-            let name = alert.textFields?.first?.text ?? "iPod Playlist"
-            IPodMusicLibrary.shared.createNativePlaylist(name: name, tracksToAdd: []) { _ in
-                self?.renderTopMenu(restoreIndex: 1)
+            message: "Nama playlist baru:",
+            placeholder: "Contoh: Favorit",
+            confirmTitle: "Lanjut Pilih Lagu",
+            cancelTitle: "Batal",
+            returnKeyType: .next,
+            secondaryTitle: "Simpan Kosong",
+            onConfirm: { [weak self] raw in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = trimmed.isEmpty ? "iPod Playlist" : trimmed
+                self?.presentTrackSelectionForNewPlaylist(playlistName: name)
+            },
+            onSecondary: { [weak self] raw in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                let name = trimmed.isEmpty ? "iPod Playlist" : trimmed
+                IPodMusicLibrary.shared.createNativePlaylist(name: name, tracksToAdd: []) { _ in
+                    self?.renderTopMenu(restoreIndex: 1)
+                }
             }
-        })
-        alert.addAction(UIAlertAction(title: "Batal", style: .cancel))
-        present(alert, animated: true)
+        )
     }
 
     private func presentTrackSelectionForNewPlaylist(playlistName: String) {
@@ -814,32 +819,36 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             return
         }
 
-        let sheet = UIAlertController(
-            title: "Tambah Lagu ke \"\(playlistName)\"",
-            message: "Pilih lagu dari pustaka Music untuk dimasukkan:",
-            preferredStyle: .actionSheet
-        )
-
-        for track in allSongs.prefix(15) {
-            sheet.addAction(UIAlertAction(title: "\(track.title) - \(track.artist)", style: .default) { [weak self] _ in
-                IPodMusicLibrary.shared.createNativePlaylist(name: playlistName, tracksToAdd: [track]) { _ in
+        let candidateTracks = Array(allSongs.prefix(15))
+        let itemTitles = candidateTracks.map { "\($0.title) - \($0.artist)" }
+        screenView.presentLCDListPickerModal(
+            title: "Isi \"\(playlistName)\"",
+            message: "Pilih lagu untuk ditambahkan:",
+            items: itemTitles,
+            secondaryTitle: "Buat Tanpa Lagu",
+            cancelTitle: "Batal",
+            onSelectItem: { [weak self] selectedIdx in
+                guard candidateTracks.indices.contains(selectedIdx) else { return }
+                let chosen = candidateTracks[selectedIdx]
+                IPodMusicLibrary.shared.createNativePlaylist(name: playlistName, tracksToAdd: [chosen]) { _ in
                     self?.renderTopMenu(restoreIndex: 1)
                 }
-            })
-        }
-
-        sheet.addAction(UIAlertAction(title: "Buat Tanpa Lagu", style: .default) { [weak self] _ in
-            IPodMusicLibrary.shared.createNativePlaylist(name: playlistName, tracksToAdd: []) { _ in
-                self?.renderTopMenu(restoreIndex: 1)
+            },
+            onSecondary: { [weak self] in
+                IPodMusicLibrary.shared.createNativePlaylist(name: playlistName, tracksToAdd: []) { _ in
+                    self?.renderTopMenu(restoreIndex: 1)
+                }
             }
-        })
-        sheet.addAction(UIAlertAction(title: "Batal", style: .cancel))
-        present(sheet, animated: true)
+        )
     }
 
     // MARK: - ClickWheelDelegate
     func clickWheelDidScroll(steps: Int) {
         screenView.dismissBootOverlayImmediatelyIfNeeded()
+        if screenView.isModalPresented {
+            screenView.moveModalSelection(by: steps)
+            return
+        }
         if isWheelTimerMode {
             adjustSleepTimer(byMinutes: steps)
             return
@@ -863,6 +872,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
 
     func clickWheelDidPressMenu() {
         pendingWheelSeekTarget = nil
+        if screenView.isModalPresented {
+            screenView.dismissLCDModal(animated: true)
+            return
+        }
         if isWheelTimerMode {
             if sleepSetMinutes > 0 || isSleepTimerActive {
                 setSleepTimerMinutes(0)
@@ -914,7 +927,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
 
     func clickWheelDidLongPressSelect() {
         screenView.dismissBootOverlayImmediatelyIfNeeded()
-        guard !isWheelTimerMode else { return }
+        guard !screenView.isModalPresented, !isWheelTimerMode else { return }
         pendingWheelSeekTarget = nil
         enterWheelTimerMode()
     }
@@ -922,6 +935,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
     func clickWheelDidPressSelect() {
         screenView.dismissBootOverlayImmediatelyIfNeeded()
         pendingWheelSeekTarget = nil
+        if screenView.isModalPresented {
+            screenView.triggerFocusedModalAction()
+            return
+        }
         if isWheelTimerMode {
             if sleepSetMinutes > 0 && !isSleepTimerActive {
                 activateSleepTimer()
@@ -1180,46 +1197,60 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
                 screenView.showStatusBanner("Unduhan dibatalkan")
             }
         case .downloaded:
-            let alert = UIAlertController(
+            screenView.presentLCDConfirmModal(
                 title: "Hapus Lagu?",
                 message: "Hapus \"\(track.title)\" dari daftar lagu Music?",
-                preferredStyle: .alert
-            )
-            alert.addAction(UIAlertAction(title: "Batal", style: .cancel))
-            alert.addAction(UIAlertAction(title: "Hapus", style: .destructive) { [weak self] _ in
+                confirmTitle: "Hapus",
+                isDestructive: true,
+                cancelTitle: "Batal"
+            ) { [weak self] in
                 if IPodStreamingLibrary.shared.deleteDownloadedTrack(for: track) {
                     self?.screenView.showStatusBanner("Lagu dihapus dari Music")
                 }
-            })
-            present(alert, animated: true)
+            }
         }
     }
 
-    private func handleLocalArtworkDoubleTapDelete() {
-        guard isNowPlayingActive, currentQueue.indices.contains(currentTrackIndex) else { return }
-        let track = currentQueue[currentTrackIndex]
-        guard !track.id.hasPrefix("innertube_") else { return }
+    private func handleArtworkDeleteRequest(for track: IPodTrack) {
+        if track.id.hasPrefix("innertube_") {
+            if IPodStreamingLibrary.shared.downloadState(for: track) == .downloaded {
+                screenView.presentLCDConfirmModal(
+                    title: "Hapus Lagu?",
+                    message: "Hapus \"\(track.title)\" dari daftar lagu Music?",
+                    confirmTitle: "Hapus",
+                    isDestructive: true,
+                    cancelTitle: "Batal"
+                ) { [weak self] in
+                    if IPodStreamingLibrary.shared.deleteDownloadedTrack(for: track) {
+                        self?.screenView.showStatusBanner("Lagu dihapus dari Music")
+                    }
+                }
+            } else {
+                screenView.showStatusBanner("Lagu belum diunduh")
+            }
+            return
+        }
 
         guard let fileURL = track.assetURL, fileURL.isFileURL else {
             screenView.showStatusBanner("Lagu Apple Music tidak bisa dihapus")
             return
         }
 
-        let targetIdx = currentTrackIndex
-        let alert = UIAlertController(
+        screenView.presentLCDConfirmModal(
             title: "Hapus Lagu?",
             message: "Hapus \"\(track.title)\" dari daftar lagu Music?",
-            preferredStyle: .alert
-        )
-        alert.addAction(UIAlertAction(title: "Batal", style: .cancel))
-        alert.addAction(UIAlertAction(title: "Hapus", style: .destructive) { [weak self] _ in
-            self?.deleteLocalMusicTrack(at: targetIdx, expectedTrackId: track.id, fileURL: fileURL)
-        })
-        present(alert, animated: true)
+            confirmTitle: "Hapus",
+            isDestructive: true,
+            cancelTitle: "Batal"
+        ) { [weak self] in
+            self?.deleteLocalMusicTrack(expectedTrackId: track.id, fileURL: fileURL)
+        }
     }
 
-    private func deleteLocalMusicTrack(at index: Int, expectedTrackId: String, fileURL: URL) {
-        if currentQueue.indices.contains(index), currentQueue[index].id == expectedTrackId {
+    private func deleteLocalMusicTrack(expectedTrackId: String, fileURL: URL) {
+        let wasPlayingTarget = currentQueue.indices.contains(currentTrackIndex)
+            && currentQueue[currentTrackIndex].id == expectedTrackId
+        if wasPlayingTarget {
             clearItemObservers()
             player?.pause()
             player = nil
@@ -1237,6 +1268,34 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         IPodStreamingLibrary.shared.unregisterDownloadedFile(at: fileURL)
         IPodMusicLibrary.shared.reloadAllSources()
 
+        refreshPlaylistNodesInMenuStack()
+        removeTracksFromQueue { $0.id == expectedTrackId }
+
+        if !isNowPlayingActive {
+            let preservedIdx = max(0, screenView.selectedIndex)
+            renderTopMenu(restoreIndex: preservedIdx)
+        }
+
+        screenView.showStatusBanner("Lagu dihapus dari Music")
+    }
+
+    private func handleMusicLibraryUpdated() {
+        refreshPlaylistNodesInMenuStack()
+
+        let availableLocalIds = Set(IPodMusicLibrary.shared.allTracks.map { $0.id })
+        removeTracksFromQueue { !$0.id.hasPrefix("innertube_") && !availableLocalIds.contains($0.id) }
+
+        if !isNowPlayingActive, let top = menuStack.last {
+            switch top.node {
+            case .allSongs, .playlists, .playlistTracks:
+                renderTopMenu(restoreIndex: max(0, screenView.selectedIndex))
+            default:
+                break
+            }
+        }
+    }
+
+    private func refreshPlaylistNodesInMenuStack() {
         for i in menuStack.indices {
             if case .playlistTracks(let group) = menuStack[i].node {
                 if let refreshed = IPodMusicLibrary.shared.playlists.first(where: { $0.name == group.name }) {
@@ -1247,22 +1306,44 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
                 }
             }
         }
+    }
 
-        if let removalIdx = currentQueue.firstIndex(where: { $0.id == expectedTrackId }) {
-            currentQueue.remove(at: removalIdx)
-            if currentQueue.isEmpty {
-                isPlaying = false
-                playingTrackArtwork = nil
-                screenView.updatePlayState(isPlaying: false)
-                updateAmbientGlow(from: nil)
-                renderTopMenu(restoreIndex: 0, animateFromNowPlaying: true)
-            } else {
-                currentTrackIndex = min(removalIdx, currentQueue.count - 1)
-                playTrack(at: currentTrackIndex, transitionDirection: 1)
-            }
+    private func removeTracksFromQueue(where shouldRemove: (IPodTrack) -> Bool) {
+        let indicesToRemove = currentQueue.indices.filter { shouldRemove(currentQueue[$0]) }
+        guard !indicesToRemove.isEmpty else { return }
+
+        let deletedCurrent = indicesToRemove.contains(currentTrackIndex)
+        if deletedCurrent {
+            clearItemObservers()
+            player?.pause()
+            player = nil
         }
 
-        screenView.showStatusBanner("Lagu dihapus dari Music")
+        let removedBeforeCurrent = indicesToRemove.filter { $0 < currentTrackIndex }.count
+        currentQueue = currentQueue.enumerated()
+            .filter { !shouldRemove($0.element) }
+            .map { $0.element }
+
+        if currentQueue.isEmpty {
+            isPlaying = false
+            playingTrackArtwork = nil
+            screenView.updatePlayState(isPlaying: false)
+            updateAmbientGlow(from: nil)
+            if isNowPlayingActive {
+                renderTopMenu(restoreIndex: 0, animateFromNowPlaying: true)
+            }
+            return
+        }
+
+        if deletedCurrent {
+            currentTrackIndex = min(currentTrackIndex - removedBeforeCurrent, currentQueue.count - 1)
+            playTrack(at: currentTrackIndex, transitionDirection: 1)
+        } else {
+            currentTrackIndex = max(0, currentTrackIndex - removedBeforeCurrent)
+            if isNowPlayingActive {
+                screenView.updateNowPlayingTrackIndex(currentTrackIndex, total: currentQueue.count)
+            }
+        }
     }
 
     private func clearItemObservers() {

@@ -22,21 +22,72 @@ struct IPodPlaylistGroup {
 class IPodMusicLibrary {
     static let shared = IPodMusicLibrary()
 
+    var onLibraryUpdated: (() -> Void)?
+
     private(set) var allTracks: [IPodTrack] = []
     private(set) var playlists: [IPodPlaylistGroup] = []
+    private let reloadQueue = DispatchQueue(label: "com.local.ipod.musiclibrary", qos: .userInitiated)
+    private var isObservingChanges = false
 
     private init() {}
 
     func requestAccessAndLoad(completion: @escaping () -> Void) {
         MPMediaLibrary.requestAuthorization { [weak self] _ in
             self?.reloadAllSources()
+            self?.startObservingLibraryChangesIfNeeded()
             DispatchQueue.main.async {
                 completion()
             }
         }
     }
 
+    private func startObservingLibraryChangesIfNeeded() {
+        DispatchQueue.main.async {
+            guard !self.isObservingChanges else { return }
+            self.isObservingChanges = true
+            if MPMediaLibrary.authorizationStatus() == .authorized {
+                MPMediaLibrary.default().beginGeneratingLibraryChangeNotifications()
+            }
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(self.handleExternalLibraryChange),
+                name: .MPMediaLibraryDidChange,
+                object: nil
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(self.handleExternalLibraryChange),
+                name: UIApplication.willEnterForegroundNotification,
+                object: nil
+            )
+        }
+    }
+
+    @objc private func handleExternalLibraryChange() {
+        reloadQueue.async { [weak self] in
+            guard let self = self else { return }
+            let snapshot = self.buildLibrarySnapshot()
+            DispatchQueue.main.async {
+                let oldTrackIds = self.allTracks.map { $0.id }
+                let newTrackIds = snapshot.tracks.map { $0.id }
+                let oldPlaylistSig = self.playlists.map { "\($0.name):\($0.tracks.map { $0.id }.joined(separator: ","))" }
+                let newPlaylistSig = snapshot.playlists.map { "\($0.name):\($0.tracks.map { $0.id }.joined(separator: ","))" }
+
+                guard oldTrackIds != newTrackIds || oldPlaylistSig != newPlaylistSig else { return }
+                self.allTracks = snapshot.tracks
+                self.playlists = snapshot.playlists
+                self.onLibraryUpdated?()
+            }
+        }
+    }
+
     func reloadAllSources() {
+        let snapshot = buildLibrarySnapshot()
+        self.allTracks = snapshot.tracks
+        self.playlists = snapshot.playlists
+    }
+
+    private func buildLibrarySnapshot() -> (tracks: [IPodTrack], playlists: [IPodPlaylistGroup]) {
         var collectedTracks: [IPodTrack] = []
         var playlistGroups: [IPodPlaylistGroup] = []
 
@@ -65,8 +116,7 @@ class IPodMusicLibrary {
             playlistGroups.insert(IPodPlaylistGroup(name: "File Lokal (Documents)", tracks: localTracks, nativePlaylist: nil), at: 0)
         }
 
-        self.allTracks = sortTracksAlphabetically(collectedTracks)
-        self.playlists = playlistGroups
+        return (sortTracksAlphabetically(collectedTracks), playlistGroups)
     }
 
     private func sortTracksAlphabetically(_ tracks: [IPodTrack]) -> [IPodTrack] {

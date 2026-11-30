@@ -480,6 +480,470 @@ final class IPodDownloadStatusButton: UIControl {
     }
 }
 
+struct IPodLCDModalAction {
+    enum Style {
+        case cancel
+        case primary
+        case destructive
+    }
+    let title: String
+    let style: Style
+    let handler: ((String?) -> Void)?
+}
+
+final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate {
+    private let cardView = UIView()
+    private let contentStack = UIStackView()
+    private let titleLabel = UILabel()
+    private let messageLabel = UILabel()
+    private let textField = UITextField()
+    private let listTableView = UITableView()
+    private let actionsStack = UIStackView()
+
+    private var currentTheme: IPodColorTheme = .darkPod
+    private var actions: [IPodLCDModalAction] = []
+    private var actionButtons: [UIButton] = []
+    private var listItems: [String] = []
+    private var selectedListIndex: Int = 0
+    private var focusedActionIndex: Int = 0
+    private var hasTextField: Bool = false
+    private var hasListPicker: Bool = false
+    private var onListItemSelected: ((Int) -> Void)?
+    private var onCancelHandler: (() -> Void)?
+    private var modalToken: Int = 0
+    private var listHeightConstraint: NSLayoutConstraint!
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true
+        alpha = 0.0
+        setupUI()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func setupUI() {
+        let backdropTap = UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap(_:)))
+        backdropTap.cancelsTouchesInView = false
+        addGestureRecognizer(backdropTap)
+
+        cardView.layer.cornerRadius = 11
+        cardView.layer.borderWidth = 1.0
+        cardView.layer.shadowColor = UIColor.black.cgColor
+        cardView.layer.shadowOpacity = 0.30
+        cardView.layer.shadowRadius = 14
+        cardView.layer.shadowOffset = CGSize(width: 0, height: 6)
+        cardView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(cardView)
+
+        contentStack.axis = .vertical
+        contentStack.spacing = 8
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(contentStack)
+
+        titleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
+        titleLabel.textAlignment = .center
+        titleLabel.numberOfLines = 2
+        contentStack.addArrangedSubview(titleLabel)
+
+        messageLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+        messageLabel.textAlignment = .center
+        messageLabel.numberOfLines = 3
+        contentStack.addArrangedSubview(messageLabel)
+
+        textField.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        textField.layer.cornerRadius = 7
+        textField.layer.borderWidth = 1.0
+        textField.clearButtonMode = .whileEditing
+        textField.autocorrectionType = .no
+        textField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 9, height: 32))
+        textField.leftViewMode = .always
+        textField.delegate = self
+        textField.translatesAutoresizingMaskIntoConstraints = false
+        textField.heightAnchor.constraint(equalToConstant: 32).isActive = true
+        contentStack.addArrangedSubview(textField)
+
+        listTableView.dataSource = self
+        listTableView.delegate = self
+        listTableView.register(UITableViewCell.self, forCellReuseIdentifier: "ModalListCell")
+        listTableView.rowHeight = 32
+        listTableView.separatorStyle = .none
+        listTableView.layer.cornerRadius = 7
+        listTableView.layer.borderWidth = 0.8
+        listTableView.translatesAutoresizingMaskIntoConstraints = false
+        listHeightConstraint = listTableView.heightAnchor.constraint(equalToConstant: 96)
+        listHeightConstraint.isActive = true
+        contentStack.addArrangedSubview(listTableView)
+
+        actionsStack.spacing = 7
+        contentStack.addArrangedSubview(actionsStack)
+
+        NSLayoutConstraint.activate([
+            cardView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            cardView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            cardView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 18),
+            cardView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18),
+            {
+                let c = cardView.widthAnchor.constraint(equalToConstant: 280)
+                c.priority = .defaultHigh
+                return c
+            }(),
+
+            contentStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
+            contentStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -12),
+            contentStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 12),
+            contentStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12)
+        ])
+    }
+
+    func applyTheme(_ theme: IPodColorTheme) {
+        currentTheme = theme
+        backgroundColor = UIColor.black.withAlphaComponent(theme == .darkPod ? 0.56 : 0.34)
+
+        switch theme {
+        case .darkPod:
+            cardView.backgroundColor = UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 0.97)
+            cardView.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
+            textField.backgroundColor = UIColor(white: 1.0, alpha: 0.08)
+            textField.layer.borderColor = UIColor(white: 1.0, alpha: 0.14).cgColor
+            textField.keyboardAppearance = .dark
+            listTableView.backgroundColor = UIColor(white: 1.0, alpha: 0.05)
+            listTableView.layer.borderColor = UIColor(white: 1.0, alpha: 0.12).cgColor
+        case .sepiaPod:
+            cardView.backgroundColor = UIColor(red: 0.98, green: 0.95, blue: 0.88, alpha: 0.98)
+            cardView.layer.borderColor = theme.highlightTop.withAlphaComponent(0.32).cgColor
+            textField.backgroundColor = UIColor(red: 0.93, green: 0.88, blue: 0.78, alpha: 0.85)
+            textField.layer.borderColor = theme.highlightTop.withAlphaComponent(0.28).cgColor
+            textField.keyboardAppearance = .light
+            listTableView.backgroundColor = UIColor(red: 0.94, green: 0.89, blue: 0.80, alpha: 0.75)
+            listTableView.layer.borderColor = theme.highlightTop.withAlphaComponent(0.24).cgColor
+        case .classicBlue:
+            cardView.backgroundColor = UIColor(white: 0.99, alpha: 0.98)
+            cardView.layer.borderColor = UIColor(white: 0.0, alpha: 0.12).cgColor
+            textField.backgroundColor = UIColor(white: 0.94, alpha: 1.0)
+            textField.layer.borderColor = UIColor(white: 0.0, alpha: 0.10).cgColor
+            textField.keyboardAppearance = .light
+            listTableView.backgroundColor = UIColor(white: 0.95, alpha: 1.0)
+            listTableView.layer.borderColor = UIColor(white: 0.0, alpha: 0.10).cgColor
+        }
+
+        titleLabel.textColor = theme.primaryText
+        messageLabel.textColor = theme.secondaryText
+        textField.textColor = theme.primaryText
+        textField.tintColor = theme.highlightTop
+        if let ph = textField.placeholder {
+            textField.attributedPlaceholder = NSAttributedString(
+                string: ph,
+                attributes: [.foregroundColor: theme.secondaryText.withAlphaComponent(0.75)]
+            )
+        }
+        listTableView.reloadData()
+        styleActionButtons()
+    }
+
+    func presentTextInput(
+        title: String,
+        message: String?,
+        placeholder: String,
+        returnKeyType: UIReturnKeyType,
+        actions: [IPodLCDModalAction],
+        defaultFocusIndex: Int,
+        onCancel: (() -> Void)?
+    ) {
+        hasTextField = true
+        hasListPicker = false
+        listItems = []
+        onListItemSelected = nil
+        textField.isHidden = false
+        textField.text = ""
+        textField.placeholder = placeholder
+        textField.returnKeyType = returnKeyType
+        textField.autocapitalizationType = .words
+        listTableView.isHidden = true
+        presentCommon(title: title, message: message, actions: actions, defaultFocusIndex: defaultFocusIndex, onCancel: onCancel)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            guard let self = self, !self.isHidden else { return }
+            self.textField.becomeFirstResponder()
+        }
+    }
+
+    func presentConfirm(
+        title: String,
+        message: String?,
+        actions: [IPodLCDModalAction],
+        defaultFocusIndex: Int = 0,
+        onCancel: (() -> Void)?
+    ) {
+        hasTextField = false
+        hasListPicker = false
+        listItems = []
+        onListItemSelected = nil
+        textField.isHidden = true
+        textField.resignFirstResponder()
+        listTableView.isHidden = true
+        presentCommon(title: title, message: message, actions: actions, defaultFocusIndex: defaultFocusIndex, onCancel: onCancel)
+    }
+
+    func presentListPicker(
+        title: String,
+        message: String?,
+        items: [String],
+        actions: [IPodLCDModalAction],
+        onSelectItem: @escaping (Int) -> Void,
+        onCancel: (() -> Void)?
+    ) {
+        hasTextField = false
+        hasListPicker = !items.isEmpty
+        listItems = items
+        selectedListIndex = 0
+        onListItemSelected = onSelectItem
+        textField.isHidden = true
+        textField.resignFirstResponder()
+        listTableView.isHidden = items.isEmpty
+        listHeightConstraint.constant = min(104, CGFloat(max(1, items.count)) * 32)
+        listTableView.reloadData()
+        if !items.isEmpty {
+            listTableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: false)
+        }
+        presentCommon(title: title, message: message, actions: actions, defaultFocusIndex: 0, onCancel: onCancel)
+    }
+
+    private func presentCommon(
+        title: String,
+        message: String?,
+        actions: [IPodLCDModalAction],
+        defaultFocusIndex: Int,
+        onCancel: (() -> Void)?
+    ) {
+        self.actions = actions
+        self.onCancelHandler = onCancel
+        self.focusedActionIndex = min(max(0, defaultFocusIndex), max(0, actions.count - 1))
+
+        titleLabel.text = title
+        titleLabel.isHidden = title.isEmpty
+        if let msg = message, !msg.isEmpty {
+            messageLabel.text = msg
+            messageLabel.isHidden = false
+        } else {
+            messageLabel.isHidden = true
+        }
+
+        rebuildActionButtons()
+        applyTheme(currentTheme)
+
+        modalToken &+= 1
+        let token = modalToken
+        isHidden = false
+        alpha = 0.0
+        cardView.alpha = 0.0
+        cardView.transform = CGAffineTransform(scaleX: 0.88, y: 0.88).translatedBy(x: 0, y: 8)
+
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0,
+            usingSpringWithDamping: 0.86,
+            initialSpringVelocity: 0.18,
+            options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+        ) {
+            guard self.modalToken == token else { return }
+            self.alpha = 1.0
+            self.cardView.alpha = 1.0
+            self.cardView.transform = .identity
+        }
+    }
+
+    private func rebuildActionButtons() {
+        for btn in actionButtons {
+            actionsStack.removeArrangedSubview(btn)
+            btn.removeFromSuperview()
+        }
+        actionButtons.removeAll()
+
+        let useHorizontal = (actions.count == 2 && !hasListPicker)
+        actionsStack.axis = useHorizontal ? .horizontal : .vertical
+        actionsStack.distribution = useHorizontal ? .fillEqually : .fill
+        actionsStack.spacing = useHorizontal ? 8 : 6
+
+        let btnHeight: CGFloat = useHorizontal ? 31 : 29
+        for (idx, action) in actions.enumerated() {
+            let btn = UIButton(type: .system)
+            btn.tag = idx
+            btn.setTitle(action.title, for: .normal)
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: action.style == .cancel ? .semibold : .bold)
+            btn.layer.cornerRadius = 8
+            btn.layer.borderWidth = 1.0
+            btn.translatesAutoresizingMaskIntoConstraints = false
+            btn.heightAnchor.constraint(equalToConstant: btnHeight).isActive = true
+            btn.addTarget(self, action: #selector(handleActionButtonTap(_:)), for: .touchUpInside)
+            actionsStack.addArrangedSubview(btn)
+            actionButtons.append(btn)
+        }
+    }
+
+    private func styleActionButtons() {
+        let destructiveRed = UIColor(red: 0.84, green: 0.24, blue: 0.26, alpha: 1.0)
+        for (idx, btn) in actionButtons.enumerated() where actions.indices.contains(idx) {
+            let action = actions[idx]
+            let isFocused = !hasListPicker && (idx == focusedActionIndex)
+
+            switch action.style {
+            case .cancel:
+                let neutralBg: UIColor
+                switch currentTheme {
+                case .darkPod:     neutralBg = UIColor(white: 1.0, alpha: 0.11)
+                case .sepiaPod:    neutralBg = currentTheme.highlightTop.withAlphaComponent(0.13)
+                case .classicBlue: neutralBg = UIColor(white: 0.0, alpha: 0.07)
+                }
+                btn.backgroundColor = neutralBg
+                btn.setTitleColor(currentTheme.primaryText, for: .normal)
+            case .primary:
+                btn.backgroundColor = currentTheme.highlightTop
+                btn.setTitleColor(.white, for: .normal)
+            case .destructive:
+                btn.backgroundColor = destructiveRed
+                btn.setTitleColor(.white, for: .normal)
+            }
+
+            if isFocused {
+                let ringColor: UIColor = (currentTheme == .darkPod) ? UIColor(white: 1.0, alpha: 0.55) : currentTheme.highlightBottom.withAlphaComponent(0.65)
+                btn.layer.borderColor = ringColor.cgColor
+                btn.layer.borderWidth = 1.4
+            } else {
+                btn.layer.borderColor = UIColor.clear.cgColor
+                btn.layer.borderWidth = 0.0
+            }
+        }
+    }
+
+    func moveSelection(by steps: Int) {
+        if hasListPicker && !listItems.isEmpty {
+            let next = min(max(0, selectedListIndex + steps), listItems.count - 1)
+            if next != selectedListIndex {
+                selectedListIndex = next
+                listTableView.reloadData()
+                listTableView.scrollToRow(at: IndexPath(row: selectedListIndex, section: 0), at: .none, animated: true)
+            }
+            return
+        }
+        guard !actions.isEmpty else { return }
+        let next = (focusedActionIndex + steps % actions.count + actions.count) % actions.count
+        focusedActionIndex = next
+        styleActionButtons()
+    }
+
+    func triggerFocusedAction() {
+        if hasListPicker && listItems.indices.contains(selectedListIndex) {
+            let picked = selectedListIndex
+            let callback = onListItemSelected
+            dismiss(animated: true) {
+                callback?(picked)
+            }
+            return
+        }
+        guard actions.indices.contains(focusedActionIndex) else { return }
+        executeAction(at: focusedActionIndex)
+    }
+
+    func dismiss(animated: Bool = true, notifyCancel: Bool = false, completion: (() -> Void)? = nil) {
+        guard !isHidden else {
+            completion?()
+            return
+        }
+        let cancelCb = notifyCancel ? onCancelHandler : nil
+        textField.resignFirstResponder()
+        modalToken &+= 1
+        let token = modalToken
+
+        let finish = {
+            guard self.modalToken == token else { return }
+            self.isHidden = true
+            self.cardView.transform = .identity
+            self.actions.removeAll()
+            self.listItems.removeAll()
+            self.onListItemSelected = nil
+            self.onCancelHandler = nil
+            cancelCb?()
+            completion?()
+        }
+
+        if animated {
+            UIView.animate(
+                withDuration: 0.20,
+                delay: 0,
+                options: [.curveEaseIn, .beginFromCurrentState],
+                animations: {
+                    self.alpha = 0.0
+                    self.cardView.alpha = 0.0
+                    self.cardView.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+                },
+                completion: { _ in
+                    finish()
+                }
+            )
+        } else {
+            alpha = 0.0
+            finish()
+        }
+    }
+
+    @objc private func handleActionButtonTap(_ sender: UIButton) {
+        executeAction(at: sender.tag)
+    }
+
+    private func executeAction(at index: Int) {
+        guard actions.indices.contains(index) else { return }
+        let action = actions[index]
+        let inputText = hasTextField ? textField.text : nil
+        dismiss(animated: true) {
+            action.handler?(inputText)
+        }
+    }
+
+    @objc private func handleBackdropTap(_ gesture: UITapGestureRecognizer) {
+        let pt = gesture.location(in: self)
+        if !cardView.frame.contains(pt) {
+            dismiss(animated: true, notifyCancel: true)
+        }
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        if let primaryIdx = actions.firstIndex(where: { $0.style == .primary }) {
+            executeAction(at: primaryIdx)
+        } else if !actions.isEmpty {
+            executeAction(at: focusedActionIndex)
+        }
+        return true
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        return listItems.count
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "ModalListCell", for: indexPath)
+        cell.selectionStyle = .none
+        cell.textLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        cell.textLabel?.text = listItems[indexPath.row]
+        if indexPath.row == selectedListIndex {
+            cell.backgroundColor = currentTheme.highlightTop
+            cell.textLabel?.textColor = .white
+        } else {
+            cell.backgroundColor = .clear
+            cell.textLabel?.textColor = currentTheme.primaryText
+        }
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        guard listItems.indices.contains(indexPath.row) else { return }
+        let picked = indexPath.row
+        let callback = onListItemSelected
+        dismiss(animated: true) {
+            callback?(picked)
+        }
+    }
+}
+
 class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     var theme: IPodColorTheme = .darkPod {
         didSet { applyTheme() }
@@ -487,7 +951,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
     var onActiveCoverImageChanged: ((UIImage?) -> Void)?
     var onDownloadButtonTapped: (() -> Void)?
-    var onArtworkDoubleTapped: (() -> Void)?
+    var onNowPlayingArtworkLongPressed: (() -> Void)?
+    var onCoverFlowArtworkLongPressed: ((IPodTrack) -> Void)?
 
     // Modern Seamless Status Bar
     private let headerBar = UIView()
@@ -515,9 +980,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private var statusBannerSequence: Int = 0
     private var isStatusBannerVisible = false
 
-    // Launch Boot Overlay & Menu Transitions
+    // Launch Boot Overlay, In-LCD Modal & Menu Transitions
     private let bootOverlayView = UIView()
     private let bootAppleLogoView = UIImageView()
+    private let modalView = IPodLCDModalView()
     private var isBootOverlayDismissed = false
     private var menuTransitionToken: Int = 0
     private var activeTransitionSnapshot: UIView?
@@ -710,8 +1176,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         // Cover Flow Container
         coverFlowContainer.isHidden = true
-        coverFlowContainer.isUserInteractionEnabled = false
+        coverFlowContainer.isUserInteractionEnabled = true
         coverFlowContainer.translatesAutoresizingMaskIntoConstraints = false
+        let coverLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleCoverFlowLongPress(_:)))
+        coverLongPress.minimumPressDuration = 0.48
+        coverLongPress.allowableMovement = 14
+        coverFlowContainer.addGestureRecognizer(coverLongPress)
         addSubview(coverFlowContainer)
 
         let flowLayout = UICollectionViewFlowLayout()
@@ -777,9 +1247,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         artworkView.backgroundColor = UIColor(white: 0.25, alpha: 1.0)
         artworkView.isUserInteractionEnabled = true
         artworkView.translatesAutoresizingMaskIntoConstraints = false
-        let doubleTapArtwork = UITapGestureRecognizer(target: self, action: #selector(handleArtworkDoubleTap))
-        doubleTapArtwork.numberOfTapsRequired = 2
-        artworkView.addGestureRecognizer(doubleTapArtwork)
+        let longPressArtwork = UILongPressGestureRecognizer(target: self, action: #selector(handleArtworkLongPress(_:)))
+        longPressArtwork.minimumPressDuration = 0.48
+        longPressArtwork.allowableMovement = 14
+        artworkView.addGestureRecognizer(longPressArtwork)
         nowPlayingContainer.addSubview(artworkView)
 
         artworkReflectionView.contentMode = .scaleAspectFill
@@ -919,6 +1390,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         bootAppleLogoView.transform = CGAffineTransform(scaleX: 0.84, y: 0.84)
         bootAppleLogoView.translatesAutoresizingMaskIntoConstraints = false
         bootOverlayView.addSubview(bootAppleLogoView)
+
+        modalView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(modalView)
 
         statusBannerWidthConstraint = statusBannerContainer.widthAnchor.constraint(equalToConstant: 22)
 
@@ -1115,7 +1589,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             bootAppleLogoView.centerXAnchor.constraint(equalTo: bootOverlayView.centerXAnchor),
             bootAppleLogoView.centerYAnchor.constraint(equalTo: bootOverlayView.centerYAnchor),
             bootAppleLogoView.widthAnchor.constraint(equalToConstant: 54),
-            bootAppleLogoView.heightAnchor.constraint(equalToConstant: 54)
+            bootAppleLogoView.heightAnchor.constraint(equalToConstant: 54),
+
+            modalView.topAnchor.constraint(equalTo: topAnchor),
+            modalView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            modalView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            modalView.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
         NSLayoutConstraint.activate(titleNormalConstraints)
     }
@@ -1406,6 +1885,119 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         bootOverlayView.backgroundColor = theme.screenBackground
         bootAppleLogoView.tintColor = theme.bootAppleLogoColor
+        modalView.applyTheme(theme)
+    }
+
+    var isModalPresented: Bool {
+        return !modalView.isHidden
+    }
+
+    func presentLCDTextInputModal(
+        title: String,
+        message: String?,
+        placeholder: String,
+        confirmTitle: String,
+        cancelTitle: String = "Batal",
+        returnKeyType: UIReturnKeyType = .done,
+        secondaryTitle: String? = nil,
+        onConfirm: @escaping (String) -> Void,
+        onSecondary: ((String) -> Void)? = nil
+    ) {
+        dismissBootOverlayImmediatelyIfNeeded()
+        bringSubviewToFront(modalView)
+        var actions: [IPodLCDModalAction] = [
+            IPodLCDModalAction(title: cancelTitle, style: .cancel, handler: nil),
+            IPodLCDModalAction(title: confirmTitle, style: .primary) { text in
+                onConfirm(text ?? "")
+            }
+        ]
+        var defaultFocus = 1
+        if let secondaryTitle = secondaryTitle, let onSecondary = onSecondary {
+            actions = [
+                IPodLCDModalAction(title: confirmTitle, style: .primary) { text in
+                    onConfirm(text ?? "")
+                },
+                IPodLCDModalAction(title: secondaryTitle, style: .cancel) { text in
+                    onSecondary(text ?? "")
+                },
+                IPodLCDModalAction(title: cancelTitle, style: .cancel, handler: nil)
+            ]
+            defaultFocus = 0
+        }
+        modalView.presentTextInput(
+            title: title,
+            message: message,
+            placeholder: placeholder,
+            returnKeyType: returnKeyType,
+            actions: actions,
+            defaultFocusIndex: defaultFocus,
+            onCancel: nil
+        )
+    }
+
+    func presentLCDConfirmModal(
+        title: String,
+        message: String,
+        confirmTitle: String,
+        isDestructive: Bool = false,
+        cancelTitle: String = "Batal",
+        onConfirm: @escaping () -> Void
+    ) {
+        dismissBootOverlayImmediatelyIfNeeded()
+        bringSubviewToFront(modalView)
+        let actions: [IPodLCDModalAction] = [
+            IPodLCDModalAction(title: cancelTitle, style: .cancel, handler: nil),
+            IPodLCDModalAction(title: confirmTitle, style: isDestructive ? .destructive : .primary) { _ in
+                onConfirm()
+            }
+        ]
+        modalView.presentConfirm(
+            title: title,
+            message: message,
+            actions: actions,
+            defaultFocusIndex: 0,
+            onCancel: nil
+        )
+    }
+
+    func presentLCDListPickerModal(
+        title: String,
+        message: String?,
+        items: [String],
+        secondaryTitle: String?,
+        cancelTitle: String = "Batal",
+        onSelectItem: @escaping (Int) -> Void,
+        onSecondary: (() -> Void)? = nil
+    ) {
+        dismissBootOverlayImmediatelyIfNeeded()
+        bringSubviewToFront(modalView)
+        var actions: [IPodLCDModalAction] = []
+        if let secondaryTitle = secondaryTitle, let onSecondary = onSecondary {
+            actions.append(IPodLCDModalAction(title: secondaryTitle, style: .primary) { _ in
+                onSecondary()
+            })
+        }
+        actions.append(IPodLCDModalAction(title: cancelTitle, style: .cancel, handler: nil))
+        modalView.presentListPicker(
+            title: title,
+            message: message,
+            items: items,
+            actions: actions,
+            onSelectItem: onSelectItem,
+            onCancel: nil
+        )
+    }
+
+    func moveModalSelection(by steps: Int) {
+        modalView.moveSelection(by: steps)
+    }
+
+    func triggerFocusedModalAction() {
+        modalView.triggerFocusedAction()
+    }
+
+    func dismissLCDModal(animated: Bool = true) {
+        modalView.dismiss(animated: animated, notifyCancel: true)
     }
 
     func playLaunchBootAnimation() {
@@ -3060,9 +3652,45 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         onDownloadButtonTapped?()
     }
 
-    @objc private func handleArtworkDoubleTap() {
-        guard !nowPlayingContainer.isHidden else { return }
-        onArtworkDoubleTapped?()
+    @objc private func handleArtworkLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began,
+              !nowPlayingContainer.isHidden,
+              !isModalPresented else { return }
+        let haptic = UIImpactFeedbackGenerator(style: .medium)
+        haptic.impactOccurred()
+        UIView.animate(withDuration: 0.10, animations: {
+            self.artworkView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
+        }, completion: { _ in
+            UIView.animate(withDuration: 0.16, options: [.curveEaseOut]) {
+                self.artworkView.transform = .identity
+            }
+        })
+        onNowPlayingArtworkLongPressed?()
+    }
+
+    @objc private func handleCoverFlowLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began,
+              isCoverFlowActive,
+              !isCoverFlowOffline,
+              !isModalPresented,
+              coverItems.indices.contains(selectedIndex),
+              case .track(let track) = coverItems[selectedIndex] else { return }
+
+        let pt = gesture.location(in: self)
+        guard currentCoverFlowCenterFrame().insetBy(dx: -12, dy: -12).contains(pt) else { return }
+
+        let haptic = UIImpactFeedbackGenerator(style: .medium)
+        haptic.impactOccurred()
+        if let cell = coverCollectionView.cellForItem(at: IndexPath(item: selectedIndex, section: 0)) as? IPodCoverFlowCell {
+            UIView.animate(withDuration: 0.10, animations: {
+                cell.coverImageView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
+            }, completion: { _ in
+                UIView.animate(withDuration: 0.16, options: [.curveEaseOut]) {
+                    cell.coverImageView.transform = .identity
+                }
+            })
+        }
+        onCoverFlowArtworkLongPressed?(track)
     }
 
     func updateProgress(elapsed: TimeInterval, duration: TimeInterval, previewSeekTarget: TimeInterval? = nil) {
