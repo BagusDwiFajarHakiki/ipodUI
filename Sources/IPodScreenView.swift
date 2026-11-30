@@ -517,7 +517,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
     // Launch Boot Overlay & Menu Transitions
     private let bootOverlayView = UIView()
-    private let bootHaloView = UIView()
     private let bootAppleLogoView = UIImageView()
     private var isBootOverlayDismissed = false
     private var menuTransitionToken: Int = 0
@@ -913,15 +912,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         bootOverlayView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(bootOverlayView)
 
-        bootHaloView.layer.cornerRadius = 42
-        bootHaloView.layer.shadowRadius = 18
-        bootHaloView.layer.shadowOpacity = 0.72
-        bootHaloView.layer.shadowOffset = .zero
-        bootHaloView.alpha = 0.0
-        bootHaloView.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
-        bootHaloView.translatesAutoresizingMaskIntoConstraints = false
-        bootOverlayView.addSubview(bootHaloView)
-
         bootAppleLogoView.image = makeBootAppleLogoIcon(size: CGSize(width: 54, height: 54))
         bootAppleLogoView.contentMode = .scaleAspectFit
         bootAppleLogoView.tintColor = .white
@@ -1121,11 +1111,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             bootOverlayView.bottomAnchor.constraint(equalTo: bottomAnchor),
             bootOverlayView.leadingAnchor.constraint(equalTo: leadingAnchor),
             bootOverlayView.trailingAnchor.constraint(equalTo: trailingAnchor),
-
-            bootHaloView.centerXAnchor.constraint(equalTo: bootOverlayView.centerXAnchor),
-            bootHaloView.centerYAnchor.constraint(equalTo: bootOverlayView.centerYAnchor),
-            bootHaloView.widthAnchor.constraint(equalToConstant: 84),
-            bootHaloView.heightAnchor.constraint(equalToConstant: 84),
 
             bootAppleLogoView.centerXAnchor.constraint(equalTo: bootOverlayView.centerXAnchor),
             bootAppleLogoView.centerYAnchor.constraint(equalTo: bootOverlayView.centerYAnchor),
@@ -1420,8 +1405,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         renderLyricSlots(animatedDirection: 0)
 
         bootOverlayView.backgroundColor = theme.screenBackground
-        bootHaloView.backgroundColor = theme.highlightTop.withAlphaComponent(theme == .darkPod ? 0.24 : 0.14)
-        bootHaloView.layer.shadowColor = theme.highlightTop.cgColor
         bootAppleLogoView.tintColor = theme.bootAppleLogoColor
     }
 
@@ -1430,8 +1413,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         bringSubviewToFront(bootOverlayView)
         bootOverlayView.isHidden = false
         bootOverlayView.alpha = 1.0
-        bootHaloView.alpha = 0.0
-        bootHaloView.transform = CGAffineTransform(scaleX: 0.72, y: 0.72)
         bootAppleLogoView.alpha = 0.0
         bootAppleLogoView.transform = CGAffineTransform(scaleX: 0.84, y: 0.84)
 
@@ -1444,8 +1425,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             options: [.curveEaseOut]
         ) {
             guard !self.isBootOverlayDismissed else { return }
-            self.bootHaloView.alpha = 1.0
-            self.bootHaloView.transform = .identity
             self.bootAppleLogoView.alpha = 1.0
             self.bootAppleLogoView.transform = .identity
         }
@@ -1460,8 +1439,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             animations: {
                 guard !self.isBootOverlayDismissed else { return }
                 self.bootOverlayView.alpha = 0.0
-                self.bootHaloView.alpha = 0.0
-                self.bootHaloView.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
                 self.bootAppleLogoView.alpha = 0.0
                 self.bootAppleLogoView.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
                 self.tableView.alpha = 1.0
