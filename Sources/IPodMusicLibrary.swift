@@ -113,7 +113,7 @@ class IPodMusicLibrary {
         let localTracks = scanDocumentsFolder()
         if !localTracks.isEmpty {
             collectedTracks.append(contentsOf: localTracks)
-            playlistGroups.insert(IPodPlaylistGroup(name: "File Lokal (Documents)", tracks: localTracks, nativePlaylist: nil), at: 0)
+            playlistGroups.insert(IPodPlaylistGroup(name: "Local Files (Documents)", tracks: localTracks, nativePlaylist: nil), at: 0)
         }
 
         return (sortTracksAlphabetically(collectedTracks), playlistGroups)

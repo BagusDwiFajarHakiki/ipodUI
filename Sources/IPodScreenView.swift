@@ -497,6 +497,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
     private let titleLabel = UILabel()
     private let messageLabel = UILabel()
     private let textField = UITextField()
+    private let clearTextButton = UIButton(type: .system)
     private let listTableView = UITableView()
     private let actionsStack = UIStackView()
 
@@ -554,10 +555,21 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         textField.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
         textField.layer.cornerRadius = 7
         textField.layer.borderWidth = 1.0
-        textField.clearButtonMode = .whileEditing
+        textField.clearButtonMode = .never
         textField.autocorrectionType = .no
         textField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 9, height: 32))
         textField.leftViewMode = .always
+
+        let rightWrap = UIView(frame: CGRect(x: 0, y: 0, width: 30, height: 32))
+        clearTextButton.frame = CGRect(x: 4, y: 7, width: 18, height: 18)
+        clearTextButton.setImage(makeClearCircleIcon(size: CGSize(width: 16, height: 16)), for: .normal)
+        clearTextButton.isHidden = true
+        clearTextButton.addTarget(self, action: #selector(handleClearTextTap), for: .touchUpInside)
+        rightWrap.addSubview(clearTextButton)
+        textField.rightView = rightWrap
+        textField.rightViewMode = .always
+        textField.addTarget(self, action: #selector(handleTextFieldChanged), for: .editingChanged)
+
         textField.delegate = self
         textField.translatesAutoresizingMaskIntoConstraints = false
         textField.heightAnchor.constraint(equalToConstant: 32).isActive = true
@@ -604,9 +616,10 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         case .darkPod:
             cardView.backgroundColor = UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 0.97)
             cardView.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
-            textField.backgroundColor = UIColor(white: 1.0, alpha: 0.08)
-            textField.layer.borderColor = UIColor(white: 1.0, alpha: 0.14).cgColor
+            textField.backgroundColor = UIColor(white: 1.0, alpha: 0.14)
+            textField.layer.borderColor = UIColor(white: 1.0, alpha: 0.22).cgColor
             textField.keyboardAppearance = .dark
+            clearTextButton.tintColor = UIColor(white: 0.74, alpha: 1.0)
             listTableView.backgroundColor = UIColor(white: 1.0, alpha: 0.05)
             listTableView.layer.borderColor = UIColor(white: 1.0, alpha: 0.12).cgColor
         case .sepiaPod:
@@ -615,6 +628,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             textField.backgroundColor = UIColor(red: 0.93, green: 0.88, blue: 0.78, alpha: 0.85)
             textField.layer.borderColor = theme.highlightTop.withAlphaComponent(0.28).cgColor
             textField.keyboardAppearance = .light
+            clearTextButton.tintColor = theme.secondaryText.withAlphaComponent(0.85)
             listTableView.backgroundColor = UIColor(red: 0.94, green: 0.89, blue: 0.80, alpha: 0.75)
             listTableView.layer.borderColor = theme.highlightTop.withAlphaComponent(0.24).cgColor
         case .classicBlue:
@@ -623,6 +637,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             textField.backgroundColor = UIColor(white: 0.94, alpha: 1.0)
             textField.layer.borderColor = UIColor(white: 0.0, alpha: 0.10).cgColor
             textField.keyboardAppearance = .light
+            clearTextButton.tintColor = theme.secondaryText.withAlphaComponent(0.85)
             listTableView.backgroundColor = UIColor(white: 0.95, alpha: 1.0)
             listTableView.layer.borderColor = UIColor(white: 0.0, alpha: 0.10).cgColor
         }
@@ -656,7 +671,8 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         onListItemSelected = nil
         textField.isHidden = false
         textField.text = ""
-        textField.placeholder = placeholder
+        clearTextButton.isHidden = true
+        textField.placeholder = placeholder.isEmpty ? nil : placeholder
         textField.returnKeyType = returnKeyType
         textField.autocapitalizationType = .words
         listTableView.isHidden = true
@@ -790,7 +806,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             case .cancel:
                 let neutralBg: UIColor
                 switch currentTheme {
-                case .darkPod:     neutralBg = UIColor(white: 1.0, alpha: 0.11)
+                case .darkPod:     neutralBg = UIColor(white: 1.0, alpha: 0.20)
                 case .sepiaPod:    neutralBg = currentTheme.highlightTop.withAlphaComponent(0.13)
                 case .classicBlue: neutralBg = UIColor(white: 0.0, alpha: 0.07)
                 }
@@ -888,6 +904,37 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
 
     @objc private func handleActionButtonTap(_ sender: UIButton) {
         executeAction(at: sender.tag)
+    }
+
+    @objc private func handleTextFieldChanged() {
+        clearTextButton.isHidden = (textField.text ?? "").isEmpty
+    }
+
+    @objc private func handleClearTextTap() {
+        textField.text = ""
+        clearTextButton.isHidden = true
+    }
+
+    private func makeClearCircleIcon(size: CGSize) -> UIImage? {
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        defer { UIGraphicsEndImageContext() }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
+
+        let rect = CGRect(origin: .zero, size: size)
+        ctx.setFillColor(UIColor.white.cgColor)
+        ctx.fillEllipse(in: rect.insetBy(dx: 0.5, dy: 0.5))
+
+        ctx.setBlendMode(.clear)
+        ctx.setLineWidth(1.8)
+        ctx.setLineCap(.round)
+        let pad: CGFloat = size.width * 0.32
+        ctx.move(to: CGPoint(x: pad, y: pad))
+        ctx.addLine(to: CGPoint(x: size.width - pad, y: size.height - pad))
+        ctx.move(to: CGPoint(x: size.width - pad, y: pad))
+        ctx.addLine(to: CGPoint(x: pad, y: size.height - pad))
+        ctx.strokePath()
+
+        return UIGraphicsGetImageFromCurrentImageContext()?.withRenderingMode(.alwaysTemplate)
     }
 
     private func executeAction(at index: Int) {
@@ -1230,7 +1277,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverLoadingSpinner.hidesWhenStopped = true
         coverLoadingStack.addArrangedSubview(coverLoadingSpinner)
 
-        coverLoadingLabel.text = "Memuat lagu..."
+        coverLoadingLabel.text = "Loading songs..."
         coverLoadingLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
         coverLoadingLabel.textAlignment = .center
         coverLoadingStack.addArrangedSubview(coverLoadingLabel)
@@ -1637,11 +1684,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             let seq = self.statusBannerSequence
 
             let lower = message.lowercased()
-            self.statusBannerIsError = lower.contains("gagal")
-                || lower.contains("tidak bisa")
-                || lower.contains("tidak ada")
-                || lower.contains("kosong")
-                || lower.contains("belum ada")
+            self.statusBannerIsError = lower.contains("failed")
+                || lower.contains("unable")
+                || lower.contains("cannot")
+                || lower.contains("no internet")
+                || lower.contains("not found")
+                || lower.contains("not downloaded")
+                || lower.contains("no song")
+                || lower.contains("empty")
+                || lower.contains("missing")
                 || lower.contains("error")
 
             self.statusBannerLabel.text = message
@@ -1897,7 +1948,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         message: String?,
         placeholder: String,
         confirmTitle: String,
-        cancelTitle: String = "Batal",
+        cancelTitle: String = "Cancel",
         returnKeyType: UIReturnKeyType = .done,
         secondaryTitle: String? = nil,
         onConfirm: @escaping (String) -> Void,
@@ -1940,7 +1991,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         message: String,
         confirmTitle: String,
         isDestructive: Bool = false,
-        cancelTitle: String = "Batal",
+        cancelTitle: String = "Cancel",
         onConfirm: @escaping () -> Void
     ) {
         dismissBootOverlayImmediatelyIfNeeded()
@@ -1965,7 +2016,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         message: String?,
         items: [String],
         secondaryTitle: String?,
-        cancelTitle: String = "Batal",
+        cancelTitle: String = "Cancel",
         onSelectItem: @escaping (Int) -> Void,
         onSecondary: (() -> Void)? = nil
     ) {
@@ -2243,7 +2294,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverCaptionStack.alpha = 0.0
         coverCollectionView.reloadData()
 
-        coverLoadingLabel.text = "Memuat lagu..."
+        coverLoadingLabel.text = "Loading songs..."
         coverLoadingStack.isHidden = false
         coverLoadingStack.alpha = 1.0
         coverLoadingSpinner.startAnimating()
@@ -2275,7 +2326,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         coverLoadingSpinner.stopAnimating()
         coverLoadingLabel.numberOfLines = 0
-        coverLoadingLabel.text = "Tidak ada koneksi internet"
+        coverLoadingLabel.text = "No internet connection"
         coverLoadingStack.isHidden = false
         coverLoadingStack.alpha = 1.0
         performMenuSlideTransition(incomingView: coverFlowContainer, snapshot: outgoingSnapshot, direction: transitionDirection)
@@ -2340,8 +2391,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         if !coverItems.isEmpty {
             updateCoverFlowCaption(for: self.selectedIndex)
         } else {
-            coverTitleLabel.text = "Tidak ada lagu"
-            coverArtistLabel.text = "Sinkronkan lagu ke Music/Documents"
+            coverTitleLabel.text = "No Songs"
+            coverArtistLabel.text = "Sync music to Music/Documents"
         }
 
         if slideDir != 0 && !animateFromNowPlaying {
@@ -2513,15 +2564,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         case .search:
             if let q = activeSearchQuery, !q.isEmpty {
                 coverTitleLabel.text = q
-                coverArtistLabel.text = "Hasil pencarian"
+                coverArtistLabel.text = "Search results"
             } else {
-                coverTitleLabel.text = "Cari Lagu"
-                coverArtistLabel.text = "Judul, artis, atau album"
+                coverTitleLabel.text = "Search"
+                coverArtistLabel.text = "Song title, artist, or album"
             }
             onActiveCoverImageChanged?(nil)
         case .refresh:
-            coverTitleLabel.text = "Refresh Lagu"
-            coverArtistLabel.text = "Muat ulang daftar lagu baru"
+            coverTitleLabel.text = "Refresh"
+            coverArtistLabel.text = "Reload latest songs"
             onActiveCoverImageChanged?(nil)
         }
     }
@@ -3493,7 +3544,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             lyricStatusLabel.isHidden = false
             lyricStatusLabel.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
             lyricStatusLabel.textColor = theme.secondaryText.withAlphaComponent(0.75)
-            lyricStatusLabel.text = lyricsLoadingTrackId != nil ? "Mencari lirik..." : "Lirik tidak tersedia"
+            lyricStatusLabel.text = lyricsLoadingTrackId != nil ? "Searching lyrics..." : "Lyrics unavailable"
             return
         }
 

@@ -113,10 +113,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         IPodStreamingLibrary.shared.onDownloadCompleted = { [weak self] _, success, errorMessage in
             guard let self = self else { return }
             if success {
-                self.screenView.showStatusBanner("Tersimpan ke Music")
+                self.screenView.showStatusBanner("Saved to Music")
             } else {
-                let reason = errorMessage ?? "Coba lagi"
-                self.screenView.showStatusBanner("Gagal download: \(reason)")
+                let reason = errorMessage ?? "Try again"
+                self.screenView.showStatusBanner("Download failed: \(reason)")
             }
         }
 
@@ -364,8 +364,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         switch theme {
         case .darkPod:
             bodyGradient.colors = [
-                UIColor(red: 0.035, green: 0.035, blue: 0.043, alpha: 1.0).cgColor,
-                UIColor(red: 0.018, green: 0.018, blue: 0.024, alpha: 1.0).cgColor
+                UIColor(red: 0.125, green: 0.125, blue: 0.140, alpha: 1.0).cgColor,
+                UIColor(red: 0.095, green: 0.095, blue: 0.110, alpha: 1.0).cgColor
             ]
         case .sepiaPod:
             bodyGradient.colors = [
@@ -374,8 +374,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             ]
         case .classicBlue:
             bodyGradient.colors = [
-                UIColor(red: 0.965, green: 0.969, blue: 0.976, alpha: 1.0).cgColor,
-                UIColor(red: 0.941, green: 0.949, blue: 0.957, alpha: 1.0).cgColor
+                UIColor(red: 0.865, green: 0.870, blue: 0.880, alpha: 1.0).cgColor,
+                UIColor(red: 0.805, green: 0.812, blue: 0.825, alpha: 1.0).cgColor
             ]
         }
 
@@ -508,11 +508,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
 
     private func presentStreamingSearchPopup() {
         screenView.presentLCDTextInputModal(
-            title: "Cari Lagu",
-            message: "Judul lagu, artis, atau album",
-            placeholder: "Contoh: Tulus, Lover",
-            confirmTitle: "Cari",
-            cancelTitle: "Batal",
+            title: "Search Songs",
+            message: "Song title, artist, or album",
+            placeholder: "",
+            confirmTitle: "Search",
+            cancelTitle: "Cancel",
             returnKeyType: .search,
             onConfirm: { [weak self] raw in
                 let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -537,7 +537,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             self.view.setNeedsLayout()
             self.view.layoutIfNeeded()
             if !found && !IPodStreamingLibrary.shared.lastFetchWasNetworkError {
-                self.screenView.showStatusBanner("Lagu tidak ditemukan untuk \"\(query)\"")
+                self.screenView.showStatusBanner("No songs found for \"\(query)\"")
             }
         }
     }
@@ -668,14 +668,14 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
 
         case .playlistTracks(let group):
             if group.tracks.isEmpty {
-                return (group.name, [IPodMenuRow(title: "Playlist kosong", hasSubmenu: false)])
+                return (group.name, [IPodMenuRow(title: "Empty playlist", hasSubmenu: false)])
             }
             return (group.name, group.tracks.map { IPodMenuRow(title: $0.title, hasSubmenu: false) })
 
         case .allSongs:
             let songs = IPodMusicLibrary.shared.allTracks
             if songs.isEmpty {
-                return ("Songs", [IPodMenuRow(title: "Sinkronkan lagu ke Music/Documents", hasSubmenu: false)])
+                return ("Songs", [IPodMenuRow(title: "Sync music to Music/Documents", hasSubmenu: false)])
             }
             return ("Songs", songs.map { IPodMenuRow(title: $0.title, hasSubmenu: false) })
 
@@ -785,16 +785,16 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         renderTopMenu(restoreIndex: 0, transitionDirection: 1)
     }
 
-    // MARK: - Buat Playlist Sinkron ke Aplikasi Music Bawaan
+    // MARK: - Create Playlist Synced to Apple Music
     private func presentCreatePlaylistDialog() {
         screenView.presentLCDTextInputModal(
             title: "New Playlist",
-            message: "Nama playlist baru:",
-            placeholder: "Contoh: Favorit",
-            confirmTitle: "Lanjut Pilih Lagu",
-            cancelTitle: "Batal",
+            message: "New playlist name:",
+            placeholder: "",
+            confirmTitle: "Choose Songs",
+            cancelTitle: "Cancel",
             returnKeyType: .next,
-            secondaryTitle: "Simpan Kosong",
+            secondaryTitle: "Create Empty",
             onConfirm: { [weak self] raw in
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 let name = trimmed.isEmpty ? "iPod Playlist" : trimmed
@@ -822,11 +822,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         let candidateTracks = Array(allSongs.prefix(15))
         let itemTitles = candidateTracks.map { "\($0.title) - \($0.artist)" }
         screenView.presentLCDListPickerModal(
-            title: "Isi \"\(playlistName)\"",
-            message: "Pilih lagu untuk ditambahkan:",
+            title: "Add to \"\(playlistName)\"",
+            message: "Select a song to add:",
             items: itemTitles,
-            secondaryTitle: "Buat Tanpa Lagu",
-            cancelTitle: "Batal",
+            secondaryTitle: "Create Without Songs",
+            cancelTitle: "Cancel",
             onSelectItem: { [weak self] selectedIdx in
                 guard candidateTracks.indices.contains(selectedIdx) else { return }
                 let chosen = candidateTracks[selectedIdx]
@@ -975,7 +975,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
                     }
                     openNowPlayingScreen(animateFromCoverFlow: false, animateFromMenu: true)
                 } else {
-                    screenView.showStatusBanner("Belum ada lagu yang diputar")
+                    screenView.showStatusBanner("No song playing")
                 }
             } else if idx == 3 {
                 pushMenu(.settings)
@@ -1194,18 +1194,18 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             IPodStreamingLibrary.shared.downloadTrack(track)
         case .downloading:
             if IPodStreamingLibrary.shared.cancelDownload(for: track) {
-                screenView.showStatusBanner("Unduhan dibatalkan")
+                screenView.showStatusBanner("Download cancelled")
             }
         case .downloaded:
             screenView.presentLCDConfirmModal(
-                title: "Hapus Lagu?",
-                message: "Hapus \"\(track.title)\" dari daftar lagu Music?",
-                confirmTitle: "Hapus",
+                title: "Delete Song?",
+                message: "Remove \"\(track.title)\" from Music?",
+                confirmTitle: "Delete",
                 isDestructive: true,
-                cancelTitle: "Batal"
+                cancelTitle: "Cancel"
             ) { [weak self] in
                 if IPodStreamingLibrary.shared.deleteDownloadedTrack(for: track) {
-                    self?.screenView.showStatusBanner("Lagu dihapus dari Music")
+                    self?.screenView.showStatusBanner("Removed from Music")
                 }
             }
         }
@@ -1215,33 +1215,33 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         if track.id.hasPrefix("innertube_") {
             if IPodStreamingLibrary.shared.downloadState(for: track) == .downloaded {
                 screenView.presentLCDConfirmModal(
-                    title: "Hapus Lagu?",
-                    message: "Hapus \"\(track.title)\" dari daftar lagu Music?",
-                    confirmTitle: "Hapus",
+                    title: "Delete Song?",
+                    message: "Remove \"\(track.title)\" from Music?",
+                    confirmTitle: "Delete",
                     isDestructive: true,
-                    cancelTitle: "Batal"
+                    cancelTitle: "Cancel"
                 ) { [weak self] in
                     if IPodStreamingLibrary.shared.deleteDownloadedTrack(for: track) {
-                        self?.screenView.showStatusBanner("Lagu dihapus dari Music")
+                        self?.screenView.showStatusBanner("Removed from Music")
                     }
                 }
             } else {
-                screenView.showStatusBanner("Lagu belum diunduh")
+                screenView.showStatusBanner("Song not downloaded")
             }
             return
         }
 
         guard let fileURL = track.assetURL, fileURL.isFileURL else {
-            screenView.showStatusBanner("Lagu Apple Music tidak bisa dihapus")
+            screenView.showStatusBanner("Apple Music tracks cannot be deleted")
             return
         }
 
         screenView.presentLCDConfirmModal(
-            title: "Hapus Lagu?",
-            message: "Hapus \"\(track.title)\" dari daftar lagu Music?",
-            confirmTitle: "Hapus",
+            title: "Delete Song?",
+            message: "Remove \"\(track.title)\" from Music?",
+            confirmTitle: "Delete",
             isDestructive: true,
-            cancelTitle: "Batal"
+            cancelTitle: "Cancel"
         ) { [weak self] in
             self?.deleteLocalMusicTrack(expectedTrackId: track.id, fileURL: fileURL)
         }
@@ -1261,7 +1261,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
                 try FileManager.default.removeItem(at: fileURL)
             }
         } catch {
-            screenView.showStatusBanner("Gagal menghapus file lagu")
+            screenView.showStatusBanner("Failed to delete song")
             return
         }
 
@@ -1276,7 +1276,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             renderTopMenu(restoreIndex: preservedIdx)
         }
 
-        screenView.showStatusBanner("Lagu dihapus dari Music")
+        screenView.showStatusBanner("Removed from Music")
     }
 
     private func handleMusicLibraryUpdated() {
@@ -1456,7 +1456,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
                     self.currentStreamFallbacks = stream.fallbackCandidates
                     self.startAVPlayer(with: stream.url, userAgent: stream.userAgent, track: updatedTrack, resumeFromSeconds: resumeFromSeconds)
                 case .failed(let reason):
-                    self.screenView.showStatusBanner("Gagal Putar: \(reason)")
+                    self.screenView.showStatusBanner("Playback failed: \(reason)")
                     self.playNextTrack()
                 }
             }
@@ -1468,7 +1468,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         } else {
             isPlaying = false
             screenView.updatePlayState(isPlaying: false)
-            screenView.showStatusBanner("Gagal Putar: Asset URL kosong")
+            screenView.showStatusBanner("Playback failed: Missing audio URL")
         }
     }
 
@@ -1571,8 +1571,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             return
         }
 
-        let errDesc = item.error?.localizedDescription ?? "Stream gagal dimuat"
-        screenView.showStatusBanner("Gagal Putar: \(errDesc)")
+        let errDesc = item.error?.localizedDescription ?? "Stream failed to load"
+        screenView.showStatusBanner("Playback failed: \(errDesc)")
         triggerWatchdogRecovery(for: track, item: item)
     }
 
@@ -1732,7 +1732,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
                 UIApplication.shared.isIdleTimerDisabled = false
                 self.sleepVolumeScale = 1.0
                 self.player?.volume = 1.0
-                self.screenView.showStatusBanner("Waktu tidur selesai • Musik dijeda")
+                self.screenView.showStatusBanner("Sleep timer ended • Paused")
             }
         }
     }
@@ -1812,7 +1812,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
            currentTrackIndex == currentQueue.count - 1,
            currentQueue[currentTrackIndex].id.hasPrefix("innertube_") {
             let active = currentQueue[currentTrackIndex]
-            screenView.showStatusBanner("Mencari lagu berikutnya...")
+            screenView.showStatusBanner("Finding next track...")
             appendRecommendations(for: active, replaceUpcoming: currentQueue.count == 1, playNextOnArrival: true)
             return
         }

@@ -79,7 +79,7 @@ private final class StreamAudioDownloadSession: NSObject, URLSessionDownloadDele
         let attrs = try? FileManager.default.attributesOfItem(atPath: location.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
         guard size >= 24_000 else {
-            finish(fileURL: nil, errorReason: "File audio tidak lengkap")
+            finish(fileURL: nil, errorReason: "Incomplete audio file")
             return
         }
 
@@ -207,6 +207,7 @@ final class IPodStreamingLibrary {
     private let downloadedMapDefaultsKey = "ipod_downloaded_streaming_map_v1"
     private var realArtworkByURL: [String: UIImage] = [:]
     private var realArtworkByVideoId: [String: UIImage] = [:]
+    private var hiResArtworkByVideoId: [String: UIImage] = [:]
     private var placeholderCache: [String: UIImage] = [:]
     private var inFlightArtworkVideoIds = Set<String>()
     private lazy var thumbnailSession: URLSession = {
@@ -991,14 +992,14 @@ final class IPodStreamingLibrary {
         }
 
         guard let videoId = videoIdByTrackId[track.id], !videoId.isEmpty else {
-            completion(.failed(reason: "Video ID InnerTube kosong"))
+            completion(.failed(reason: "Missing InnerTube video ID"))
             return
         }
 
         let clients: [InnerTubeClient] = preferAlternateClient
             ? [.ios, .android, .iosMusic]
             : [.android, .ios, .iosMusic]
-        resolvePlayerStream(videoId: videoId, clients: clients, index: 0, lastErrorReason: "No Direct Audio URL") { [weak self] result in
+        resolvePlayerStream(videoId: videoId, clients: clients, index: 0, preferHighQuality: false, lastErrorReason: "No Direct Audio URL") { [weak self] result in
             switch result {
             case .playable(let stream):
                 self?.resolvedStreamCache[track.id] = stream
@@ -1012,6 +1013,34 @@ final class IPodStreamingLibrary {
                         DispatchQueue.main.async { completion(.playable(wStream)) }
                     case .failed(let watchReason):
                         DispatchQueue.main.async {
+                            completion(.failed(reason: "\(playerReason) | \(watchReason)"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func resolveDownloadAudio(for track: IPodTrack, preferAlternateClient: Bool, completion: @escaping (IPodStreamResolutionResult) -> Void) {
+        guard let videoId = videoIdByTrackId[track.id], !videoId.isEmpty else {
+            completion(.failed(reason: "Missing InnerTube video ID"))
+            return
+        }
+
+        let clients: [InnerTubeClient] = preferAlternateClient
+            ? [.ios, .android, .iosMusic]
+            : [.android, .ios, .iosMusic]
+        resolvePlayerStream(videoId: videoId, clients: clients, index: 0, preferHighQuality: true, lastErrorReason: "No High Quality Audio URL") { [weak self] result in
+            switch result {
+            case .playable(let stream):
+                DispatchQueue.main.async { completion(.playable(stream)) }
+            case .failed(let playerReason):
+                self?.resolveFromMobileWatchPage(videoId: videoId) { watchResult in
+                    DispatchQueue.main.async {
+                        switch watchResult {
+                        case .playable:
+                            completion(watchResult)
+                        case .failed(let watchReason):
                             completion(.failed(reason: "\(playerReason) | \(watchReason)"))
                         }
                     }
@@ -1358,18 +1387,40 @@ final class IPodStreamingLibrary {
         if upgraded.contains("googleusercontent.com") {
             upgraded = upgraded.replacingOccurrences(
                 of: #"=w\d+-h\d+[^&\s]*"#,
-                with: "=w240-h240-l80-rj",
+                with: "=w544-h544-l90-rj",
                 options: .regularExpression
             )
             upgraded = upgraded.replacingOccurrences(
                 of: #"=s\d+[^&\s]*"#,
-                with: "=s240",
+                with: "=s544",
                 options: .regularExpression
             )
         } else if upgraded.contains("ytimg.com/vi/") {
-            // Avoid heavy maxresdefault/sddefault JPEGs; mqdefault/hqdefault load much faster
             upgraded = upgraded.replacingOccurrences(of: "/maxresdefault.", with: "/hqdefault.")
             upgraded = upgraded.replacingOccurrences(of: "/sddefault.", with: "/hqdefault.")
+        }
+        return upgraded
+    }
+
+    private func upgradeHighResArtworkURL(_ urlStr: String) -> String {
+        var upgraded = urlStr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if upgraded.hasPrefix("//") {
+            upgraded = "https:" + upgraded
+        }
+        if upgraded.contains("googleusercontent.com") {
+            upgraded = upgraded.replacingOccurrences(
+                of: #"=w\d+-h\d+[^&\s]*"#,
+                with: "=w1200-h1200-l95-rj",
+                options: .regularExpression
+            )
+            upgraded = upgraded.replacingOccurrences(
+                of: #"=s\d+[^&\s]*"#,
+                with: "=s1200",
+                options: .regularExpression
+            )
+        } else if upgraded.contains("ytimg.com/vi/") {
+            upgraded = upgraded.replacingOccurrences(of: "/mqdefault.", with: "/maxresdefault.")
+            upgraded = upgraded.replacingOccurrences(of: "/hqdefault.", with: "/maxresdefault.")
         }
         return upgraded
     }
@@ -1418,6 +1469,7 @@ final class IPodStreamingLibrary {
         videoId: String,
         clients: [InnerTubeClient],
         index: Int,
+        preferHighQuality: Bool = false,
         lastErrorReason: String,
         completion: @escaping (IPodStreamResolutionResult) -> Void
     ) {
@@ -1456,6 +1508,7 @@ final class IPodStreamingLibrary {
                     videoId: videoId,
                     clients: clients,
                     index: index + 1,
+                    preferHighQuality: preferHighQuality,
                     lastErrorReason: "Net: \(netErr.localizedDescription)",
                     completion: completion
                 )
@@ -1468,6 +1521,7 @@ final class IPodStreamingLibrary {
                     videoId: videoId,
                     clients: clients,
                     index: index + 1,
+                    preferHighQuality: preferHighQuality,
                     lastErrorReason: "HTTP \(httpCode) (\(client.clientName))",
                     completion: completion
                 )
@@ -1479,13 +1533,14 @@ final class IPodStreamingLibrary {
                     videoId: videoId,
                     clients: clients,
                     index: index + 1,
+                    preferHighQuality: preferHighQuality,
                     lastErrorReason: "Invalid JSON (\(client.clientName))",
                     completion: completion
                 )
                 return
             }
 
-            let extraction = self.extractAudioStream(from: json, client: client)
+            let extraction = self.extractAudioStream(from: json, client: client, preferHighQuality: preferHighQuality)
             switch extraction {
             case .playable(let stream):
                 completion(.playable(stream))
@@ -1497,6 +1552,7 @@ final class IPodStreamingLibrary {
                     videoId: videoId,
                     clients: clients,
                     index: index + 1,
+                    preferHighQuality: preferHighQuality,
                     lastErrorReason: "\(client.clientName): \(msg)",
                     completion: completion
                 )
@@ -1504,7 +1560,11 @@ final class IPodStreamingLibrary {
         }.resume()
     }
 
-    private func extractAudioStream(from playerJSON: [String: Any], client: InnerTubeClient) -> IPodStreamResolutionResult {
+    private func extractAudioStream(
+        from playerJSON: [String: Any],
+        client: InnerTubeClient,
+        preferHighQuality: Bool = false
+    ) -> IPodStreamResolutionResult {
         guard let streamingData = playerJSON["streamingData"] as? [String: Any] else {
             return .failed(reason: "Missing streamingData")
         }
@@ -1528,34 +1588,17 @@ final class IPodStreamingLibrary {
             candidates.append((url: u, userAgent: client.userAgent))
         }
 
-        // 1. Prefer HLS manifest or progressive MP4 (e.g. itag 18) first:
-        //    YouTube caps adaptiveFormats (itag 140/139) at 1 MB (~59s) with HTTP 403 without a PO Token,
-        //    whereas progressive MP4 (formats) and HLS stream continuously for the full track.
-        if let hlsStr = streamingData["hlsManifestUrl"] as? String {
-            appendCandidate(hlsStr)
-        }
-
-        let mp4Standard = standard.filter { fmt in
+        let mp4StandardDescending = standard.filter { fmt in
             let mime = (fmt["mimeType"] as? String ?? "").lowercased()
             return (mime.contains("video/mp4") || mime.contains("audio/mp4"))
                 && (fmt["url"] as? String)?.isEmpty == false
         }.sorted {
-            // Prefer smaller progressive MP4 (e.g. itag 18 / 360p) for faster audio buffering
-            let b1 = $0["bitrate"] as? Int ?? Int.max
-            let b2 = $1["bitrate"] as? Int ?? Int.max
-            return b1 < b2
-        }
-        for fmt in mp4Standard {
-            appendCandidate(fmt["url"] as? String)
-            if durationSec == nil,
-               let msStr = fmt["approxDurationMs"] as? String,
-               let ms = Double(msStr), ms > 0 {
-                durationSec = ms / 1000.0
-            }
+            let b1 = $0["bitrate"] as? Int ?? (preferHighQuality ? 0 : Int.max)
+            let b2 = $1["bitrate"] as? Int ?? (preferHighQuality ? 0 : Int.max)
+            return preferHighQuality ? (b1 > b2) : (b1 < b2)
         }
 
-        // 2. Fallback to adaptive audio/mp4 (AAC) only if progressive/HLS is unavailable
-        let mp4AudioFormats = adaptive.filter { fmt in
+        let mp4AudioDescending = adaptive.filter { fmt in
             let mime = (fmt["mimeType"] as? String ?? "").lowercased()
             return mime.contains("audio/mp4") && (fmt["url"] as? String)?.isEmpty == false
         }.sorted {
@@ -1563,13 +1606,30 @@ final class IPodStreamingLibrary {
             let b2 = $1["bitrate"] as? Int ?? 0
             return b1 > b2
         }
-        for fmt in mp4AudioFormats {
-            appendCandidate(fmt["url"] as? String)
-            if durationSec == nil,
-               let msStr = fmt["approxDurationMs"] as? String,
-               let ms = Double(msStr), ms > 0 {
-                durationSec = ms / 1000.0
+
+        func appendFormats(_ formats: [[String: Any]]) {
+            for fmt in formats {
+                appendCandidate(fmt["url"] as? String)
+                if durationSec == nil,
+                   let msStr = fmt["approxDurationMs"] as? String,
+                   let ms = Double(msStr), ms > 0 {
+                    durationSec = ms / 1000.0
+                }
             }
+        }
+
+        if preferHighQuality {
+            // For offline download: prioritize highest-bitrate adaptive audio/mp4 (128-256kbps AAC),
+            // followed by highest-bitrate progressive MP4 (e.g. 720p ~192kbps AAC).
+            appendFormats(mp4AudioDescending)
+            appendFormats(mp4StandardDescending)
+        } else {
+            // For live streaming: prefer HLS manifest or smaller progressive MP4 for fast full-track buffering
+            if let hlsStr = streamingData["hlsManifestUrl"] as? String {
+                appendCandidate(hlsStr)
+            }
+            appendFormats(mp4StandardDescending)
+            appendFormats(mp4AudioDescending)
         }
 
         guard let primary = candidates.first else {
@@ -1797,7 +1857,7 @@ final class IPodStreamingLibrary {
             }
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             if error == nil, code == 200, let data = data, let rawImg = UIImage(data: data) {
-                let crispImg = self.downsampleImage(rawImg, targetSide: 220)
+                let crispImg = self.downsampleImage(rawImg, targetSide: 360)
                 DispatchQueue.main.async {
                     self.realArtworkByURL[url.absoluteString] = crispImg
                     self.realArtworkByVideoId[videoId] = crispImg
@@ -1999,20 +2059,108 @@ final class IPodStreamingLibrary {
         downloadStateLock.unlock()
         emitDownloadState(videoId: vid, state: .downloading(progress: 0.02))
 
-        collectDirectDownloadCandidates(for: track) { [weak self] candidates in
+        let artworkGroup = DispatchGroup()
+        artworkGroup.enter()
+        fetchHighResolutionArtwork(for: track, videoId: vid) {
+            artworkGroup.leave()
+        }
+
+        collectDirectDownloadCandidates(for: track) { [weak self] candidates, expectedDuration in
             guard let self = self, self.isDownloadActive(videoId: vid) else { return }
             guard !candidates.isEmpty else {
-                self.finishDownloadWithFailure(videoId: vid, reason: "Stream tidak mendukung unduhan")
+                self.finishDownloadWithFailure(videoId: vid, reason: "Download unavailable for stream")
                 return
             }
 
-            self.downloadFromCandidates(candidates, index: 0, track: track, videoId: vid)
+            self.downloadFromCandidates(
+                candidates,
+                index: 0,
+                track: track,
+                videoId: vid,
+                expectedDuration: expectedDuration,
+                artworkGroup: artworkGroup
+            )
         }
+    }
+
+    private func highResArtworkCandidateURLs(for track: IPodTrack, videoId: String) -> [URL] {
+        var urls: [URL] = []
+        var seen = Set<String>()
+        func appendURL(_ s: String?) {
+            guard let s = s, !s.isEmpty, !seen.contains(s), let u = URL(string: s) else { return }
+            seen.insert(s)
+            urls.append(u)
+        }
+        if let thumbStr = thumbnailURLByTrackId[track.id] {
+            appendURL(upgradeHighResArtworkURL(thumbStr))
+            appendURL(thumbStr)
+        }
+        appendURL("https://i.ytimg.com/vi/\(videoId)/maxresdefault.jpg")
+        appendURL("https://i.ytimg.com/vi/\(videoId)/sddefault.jpg")
+        appendURL("https://i.ytimg.com/vi/\(videoId)/hqdefault.jpg")
+        return urls
+    }
+
+    private func fetchHighResolutionArtwork(for track: IPodTrack, videoId: String, completion: @escaping () -> Void) {
+        if hiResArtworkByVideoId[videoId] != nil {
+            completion()
+            return
+        }
+        let candidates = highResArtworkCandidateURLs(for: track, videoId: videoId)
+        downloadHiResArtworkFromCandidates(candidates, index: 0, trackId: track.id, videoId: videoId, completion: completion)
+    }
+
+    private func downloadHiResArtworkFromCandidates(
+        _ candidates: [URL],
+        index: Int,
+        trackId: String,
+        videoId: String,
+        completion: @escaping () -> Void
+    ) {
+        guard candidates.indices.contains(index) else {
+            completion()
+            return
+        }
+        let url = candidates[index]
+        thumbnailSession.dataTask(with: url) { [weak self] data, response, error in
+            guard let self = self else {
+                completion()
+                return
+            }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if error == nil,
+               code == 200,
+               let data = data,
+               let rawImg = UIImage(data: data),
+               min(rawImg.size.width, rawImg.size.height) >= 200 {
+                let nativeMinSide = min(rawImg.size.width, rawImg.size.height)
+                let targetSide = min(1080.0, max(600.0, nativeMinSide))
+                let hiResSquare = self.downsampleImage(rawImg, targetSide: targetSide)
+                DispatchQueue.main.async {
+                    self.downloadStateLock.lock()
+                    self.hiResArtworkByVideoId[videoId] = hiResSquare
+                    self.downloadStateLock.unlock()
+                    self.realArtworkByVideoId[videoId] = hiResSquare
+                    self.replaceAllCatalogTracksArtwork(videoId: videoId, image: hiResSquare)
+                    self.onTrackArtworkLoaded?(trackId, hiResSquare)
+                    completion()
+                }
+                return
+            }
+
+            self.downloadHiResArtworkFromCandidates(
+                candidates,
+                index: index + 1,
+                trackId: trackId,
+                videoId: videoId,
+                completion: completion
+            )
+        }.resume()
     }
 
     private func collectDirectDownloadCandidates(
         for track: IPodTrack,
-        completion: @escaping ([(url: URL, userAgent: String)]) -> Void
+        completion: @escaping ([(url: URL, userAgent: String)], TimeInterval?) -> Void
     ) {
         func extractNonHLS(from stream: IPodResolvedStream) -> [(url: URL, userAgent: String)] {
             var list: [(url: URL, userAgent: String)] = []
@@ -2027,27 +2175,19 @@ final class IPodStreamingLibrary {
             return list
         }
 
-        if let cached = resolvedStreamCache[track.id] {
-            let direct = extractNonHLS(from: cached)
-            if !direct.isEmpty {
-                completion(direct)
-                return
-            }
-        }
-
-        resolvePlayableAudio(for: track, forceRefresh: true, preferAlternateClient: false) { result in
+        resolveDownloadAudio(for: track, preferAlternateClient: false) { result in
             if case .playable(let stream) = result {
                 let direct = extractNonHLS(from: stream)
                 if !direct.isEmpty {
-                    completion(direct)
+                    completion(direct, stream.duration ?? track.duration)
                     return
                 }
             }
-            self.resolvePlayableAudio(for: track, forceRefresh: true, preferAlternateClient: true) { altResult in
+            self.resolveDownloadAudio(for: track, preferAlternateClient: true) { altResult in
                 if case .playable(let stream) = altResult {
-                    completion(extractNonHLS(from: stream))
+                    completion(extractNonHLS(from: stream), stream.duration ?? track.duration)
                 } else {
-                    completion([])
+                    completion([], nil)
                 }
             }
         }
@@ -2057,11 +2197,13 @@ final class IPodStreamingLibrary {
         _ candidates: [(url: URL, userAgent: String)],
         index: Int,
         track: IPodTrack,
-        videoId: String
+        videoId: String,
+        expectedDuration: TimeInterval?,
+        artworkGroup: DispatchGroup
     ) {
         guard isDownloadActive(videoId: videoId) else { return }
         guard candidates.indices.contains(index) else {
-            finishDownloadWithFailure(videoId: videoId, reason: "Gagal mengunduh audio")
+            finishDownloadWithFailure(videoId: videoId, reason: "Failed to download audio")
             return
         }
 
@@ -2100,9 +2242,41 @@ final class IPodStreamingLibrary {
                 }
 
                 if let tempURL = tempURL {
-                    self.exportDownloadedAudioToM4A(tempFileURL: tempURL, track: track, videoId: videoId)
+                    // Reject partial ~59s / 1MB YouTube throttled adaptive downloads and fallback to full-length format
+                    if let expected = expectedDuration, expected > 75.0 {
+                        let actualDur = CMTimeGetSeconds(AVURLAsset(url: tempURL).duration)
+                        if !actualDur.isFinite || actualDur < expected * 0.88 {
+                            try? FileManager.default.removeItem(at: tempURL)
+                            self.downloadFromCandidates(
+                                candidates,
+                                index: index + 1,
+                                track: track,
+                                videoId: videoId,
+                                expectedDuration: expectedDuration,
+                                artworkGroup: artworkGroup
+                            )
+                            return
+                        }
+                    }
+
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        _ = artworkGroup.wait(timeout: .now() + 2.5)
+                        self.exportDownloadedAudioToM4A(
+                            tempFileURL: tempURL,
+                            track: track,
+                            videoId: videoId,
+                            allowPassthrough: true
+                        )
+                    }
                 } else {
-                    self.downloadFromCandidates(candidates, index: index + 1, track: track, videoId: videoId)
+                    self.downloadFromCandidates(
+                        candidates,
+                        index: index + 1,
+                        track: track,
+                        videoId: videoId,
+                        expectedDuration: expectedDuration,
+                        artworkGroup: artworkGroup
+                    )
                     _ = errorReason
                 }
             }
@@ -2118,7 +2292,12 @@ final class IPodStreamingLibrary {
         downloadStateLock.unlock()
     }
 
-    private func exportDownloadedAudioToM4A(tempFileURL: URL, track: IPodTrack, videoId: String) {
+    private func exportDownloadedAudioToM4A(
+        tempFileURL: URL,
+        track: IPodTrack,
+        videoId: String,
+        allowPassthrough: Bool = true
+    ) {
         downloadStateLock.lock()
         guard activeDownloadStates[videoId] != nil else {
             downloadStateLock.unlock()
@@ -2130,9 +2309,20 @@ final class IPodStreamingLibrary {
         emitDownloadState(videoId: videoId, state: .downloading(progress: 0.85))
 
         let asset = AVURLAsset(url: tempFileURL)
-        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
+        let isPureAudio = asset.tracks(withMediaType: .video).isEmpty
+        var usedPassthrough = false
+        let exporter: AVAssetExportSession
+        if allowPassthrough,
+           isPureAudio,
+           let passthrough = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough),
+           passthrough.supportedFileTypes.contains(.m4a) {
+            exporter = passthrough
+            usedPassthrough = true
+        } else if let m4aExporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) {
+            exporter = m4aExporter
+        } else {
             try? FileManager.default.removeItem(at: tempFileURL)
-            finishDownloadWithFailure(videoId: videoId, reason: "Ekspor M4A tidak didukung")
+            finishDownloadWithFailure(videoId: videoId, reason: "M4A export unsupported")
             return
         }
 
@@ -2157,8 +2347,11 @@ final class IPodStreamingLibrary {
         albumItem.value = albumValue as NSString
         metadata.append(albumItem)
 
-        if let art = realArtworkByVideoId[videoId] ?? track.artworkImage,
-           let jpegData = art.jpegData(compressionQuality: 0.88) {
+        downloadStateLock.lock()
+        let cachedHiRes = hiResArtworkByVideoId[videoId]
+        downloadStateLock.unlock()
+        if let art = cachedHiRes ?? realArtworkByVideoId[videoId] ?? track.artworkImage,
+           let jpegData = art.jpegData(compressionQuality: 0.95) {
             let artItem = AVMutableMetadataItem()
             artItem.identifier = .commonIdentifierArtwork
             artItem.value = jpegData as NSData
@@ -2205,18 +2398,34 @@ final class IPodStreamingLibrary {
 
             exporter.exportAsynchronously { [weak self] in
                 DispatchQueue.main.async { pollTimer.invalidate() }
-                try? FileManager.default.removeItem(at: tempFileURL)
 
-                guard let self = self else { return }
+                guard let self = self else {
+                    try? FileManager.default.removeItem(at: tempFileURL)
+                    return
+                }
                 self.downloadStateLock.lock()
                 self.activeDownloadExporters.removeValue(forKey: videoId)
                 let stillActive = (self.activeDownloadStates[videoId] != nil)
                 self.downloadStateLock.unlock()
 
                 if exporter.status == .cancelled || !stillActive {
+                    try? FileManager.default.removeItem(at: tempFileURL)
                     try? FileManager.default.removeItem(at: destURL)
                     return
                 }
+
+                if exporter.status != .completed && usedPassthrough {
+                    try? FileManager.default.removeItem(at: destURL)
+                    self.exportDownloadedAudioToM4A(
+                        tempFileURL: tempFileURL,
+                        track: track,
+                        videoId: videoId,
+                        allowPassthrough: false
+                    )
+                    return
+                }
+
+                try? FileManager.default.removeItem(at: tempFileURL)
 
                 switch exporter.status {
                 case .completed:
@@ -2237,7 +2446,7 @@ final class IPodStreamingLibrary {
 
                 default:
                     try? FileManager.default.removeItem(at: destURL)
-                    let msg = exporter.error?.localizedDescription ?? "Gagal menyimpan lagu"
+                    let msg = exporter.error?.localizedDescription ?? "Failed to save song"
                     self.finishDownloadWithFailure(videoId: videoId, reason: msg)
                 }
             }
