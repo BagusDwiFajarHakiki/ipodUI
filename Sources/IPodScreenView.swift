@@ -3661,7 +3661,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         UIView.animate(withDuration: 0.10, animations: {
             self.artworkView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
         }, completion: { _ in
-            UIView.animate(withDuration: 0.16, options: [.curveEaseOut]) {
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
                 self.artworkView.transform = .identity
             }
         })
@@ -3685,7 +3685,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             UIView.animate(withDuration: 0.10, animations: {
                 cell.coverImageView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
             }, completion: { _ in
-                UIView.animate(withDuration: 0.16, options: [.curveEaseOut]) {
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
                     cell.coverImageView.transform = .identity
                 }
             })
