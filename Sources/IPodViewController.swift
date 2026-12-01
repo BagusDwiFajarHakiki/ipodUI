@@ -678,6 +678,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         guard let chosen = candidates.randomElement() ?? pool.randomElement() else { return }
 
         let wasCoverFlow = screenView.isCoverFlowActive
+        activeQueuePlaylistId = nil
         isShuffleActive = true
         currentQueue = [chosen]
         currentTrackIndex = 0
@@ -1727,7 +1728,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         refreshPlaylistNodesInMenuStack()
 
         let availableLocalIds = Set(IPodMusicLibrary.shared.allTracks.map { $0.id })
-        removeTracksFromQueue { !$0.id.hasPrefix("innertube_") && !availableLocalIds.contains($0.id) }
+        removeTracksFromQueue {
+            !$0.id.hasPrefix("innertube_")
+                && !$0.id.hasPrefix("radio_")
+                && !availableLocalIds.contains($0.id)
+        }
 
         if !isNowPlayingActive && !isPerformingCoverFlowDeleteAnimation, let top = menuStack.last {
             switch top.node {
