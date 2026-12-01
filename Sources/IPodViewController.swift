@@ -10,6 +10,7 @@ enum IPodMenuNode {
     case playlistSongPicker(playlistId: String)
     case allSongs
     case streamingSongs(pageIndex: Int)
+    case radio(pageIndex: Int)
     case settings
 }
 
@@ -27,6 +28,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         case nowPlaying
         case offlineMusic
         case streaming
+        case radio
         case settings
     }
 
@@ -36,6 +38,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var isNowPlayingActive = false
     private var nowPlayingBarMode: IPodNowPlayingBarMode = .duration
     private var activeStreamingSearchQuery: String?
+    private var activeRadioSearchQuery: String?
     private var sleepSetMinutes: Int = 0
     private var sleepElapsedSeconds: Int = 0
     private var isSleepTimerActive: Bool = false
@@ -61,6 +64,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var itemStatusObserver: NSKeyValueObservation?
     private var currentQueue: [IPodTrack] = []
     private var currentTrackIndex: Int = 0
+    private var activeQueuePlaylistId: String?
     private var isPlaying = false
     private var isShuffleActive = false
     private var isFetchingMoreRecommendations = false
@@ -106,6 +110,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                   self.isNowPlayingActive,
                   self.currentQueue.indices.contains(self.currentTrackIndex) else { return false }
             let track = self.currentQueue[self.currentTrackIndex]
+            if track.id.hasPrefix("radio_") {
+                return false
+            }
             if track.id.hasPrefix("innertube_") {
                 return IPodStreamingLibrary.shared.downloadState(for: track) == .downloaded
             }
@@ -174,6 +181,34 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             }
         }
 
+        IPodRadioLibrary.shared.onStationArtworkLoaded = { [weak self] trackId, image in
+            guard let self = self else { return }
+            self.screenView.updateCoverTrackArtwork(trackId: trackId, image: image)
+            for qIdx in self.currentQueue.indices where self.currentQueue[qIdx].id == trackId {
+                let old = self.currentQueue[qIdx]
+                let updated = IPodTrack(
+                    id: old.id,
+                    title: old.title,
+                    artist: old.artist,
+                    album: old.album,
+                    duration: old.duration,
+                    assetURL: old.assetURL,
+                    mediaItem: old.mediaItem,
+                    artworkImage: image
+                )
+                self.currentQueue[qIdx] = updated
+                if qIdx == self.currentTrackIndex {
+                    self.playingTrackArtwork = image
+                    self.updateAmbientGlow(from: image)
+                    if self.isNowPlayingActive {
+                        self.screenView.updateNowPlayingArtwork(image)
+                    }
+                    let elapsed = self.player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
+                    self.updateNowPlayingInfo(track: updated, elapsed: elapsed.isFinite ? elapsed : 0)
+                }
+            }
+        }
+
         renderTopMenu(restoreIndex: 0)
 
         IPodMusicLibrary.shared.onLibraryUpdated = { [weak self] in
@@ -183,7 +218,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         IPodMusicLibrary.shared.requestAccessAndLoad { [weak self] in
             guard let self = self, !self.isNowPlayingActive, let top = self.menuStack.last else { return }
             switch top.node {
-            case .allSongs, .playlists, .playlistTracks, .playlistSongPicker:
+            case .allSongs:
+                let preservedIdx = self.screenView.selectedIndex
+                let restoreIdx = (preservedIdx == 0 && self.isPlaylistsMenuEnabled && !IPodMusicLibrary.shared.allTracks.isEmpty) ? 1 : preservedIdx
+                self.renderTopMenu(restoreIndex: restoreIdx)
+            case .playlists, .playlistTracks, .playlistSongPicker:
                 let preservedIdx = self.screenView.selectedIndex
                 self.renderTopMenu(restoreIndex: preservedIdx)
             default:
@@ -566,7 +605,61 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
     }
 
-    private func triggerShuffleLocalSongs(tracks: [IPodTrack]) {
+    private func loadRadioCatalog(showLoading: Bool = true, forceRefresh: Bool = false, transitionDirection: Int = 0) {
+        activeRadioSearchQuery = nil
+        IPodRadioLibrary.shared.restoreMainCatalogAfterSearch()
+        if showLoading {
+            screenView.showCoverFlowLoading(title: "Radio", loadingText: "Loading radio...", transitionDirection: transitionDirection)
+        }
+        IPodRadioLibrary.shared.fetchCatalogIfNeeded(forceRefresh: forceRefresh) { [weak self] _ in
+            guard let self = self else { return }
+            guard let top = self.menuStack.last, case .radio = top.node, !self.isNowPlayingActive else {
+                return
+            }
+            let tracks = IPodRadioLibrary.shared.displayTracks
+            let initialIndex = tracks.isEmpty ? 0 : 1
+            self.menuStack[self.menuStack.count - 1] = (.radio(pageIndex: 0), initialIndex)
+            self.renderTopMenu(restoreIndex: initialIndex)
+        }
+    }
+
+    private func presentRadioSearchPopup() {
+        screenView.presentLCDTextInputModal(
+            title: "Search Radio",
+            message: "Station name, city, or genre",
+            placeholder: "",
+            confirmTitle: "Search",
+            cancelTitle: "Cancel",
+            returnKeyType: .search,
+            showButtons: false,
+            hintText: nil,
+            onConfirm: { [weak self] raw in
+                let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !query.isEmpty else { return }
+                self?.performRadioSearch(query: query)
+            }
+        )
+    }
+
+    private func performRadioSearch(query: String) {
+        activeRadioSearchQuery = query
+        screenView.showCoverFlowLoading(title: query, loadingText: "Searching radio...")
+        IPodRadioLibrary.shared.searchStations(query: query) { [weak self] found in
+            guard let self = self else { return }
+            guard let top = self.menuStack.last, case .radio = top.node, !self.isNowPlayingActive else {
+                return
+            }
+            let tracks = IPodRadioLibrary.shared.displayTracks
+            let initialIndex = tracks.isEmpty ? 0 : 1
+            self.menuStack[self.menuStack.count - 1] = (.radio(pageIndex: 0), initialIndex)
+            self.renderTopMenu(restoreIndex: initialIndex)
+            if !found && !IPodRadioLibrary.shared.lastFetchWasNetworkError {
+                self.screenView.showStatusBanner("No stations found for \"\(query)\"")
+            }
+        }
+    }
+
+    private func triggerShuffleLocalSongs(tracks: [IPodTrack], sourcePlaylistId: String? = nil) {
         guard !tracks.isEmpty else { return }
         var shuffled = tracks.shuffled()
         if currentQueue.indices.contains(currentTrackIndex), shuffled.count > 1 {
@@ -576,7 +669,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             }
         }
         isShuffleActive = false
-        startQueue(tracks: shuffled, at: 0, useRelatedOrder: false)
+        startQueue(tracks: shuffled, at: 0, useRelatedOrder: false, sourcePlaylistId: sourcePlaylistId)
     }
 
     private func triggerShuffleStreamingSongs() {
@@ -675,6 +768,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
         entries.append((.offlineMusic, IPodMenuRow(title: "Library", hasSubmenu: true)))
         entries.append((.streaming, IPodMenuRow(title: "Streaming", hasSubmenu: true)))
+        entries.append((.radio, IPodMenuRow(title: "Radio", hasSubmenu: true)))
         entries.append((.settings, IPodMenuRow(title: "Settings", hasSubmenu: true)))
         return entries
     }
@@ -693,6 +787,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         case .streamingSongs(let pageIndex):
             let pageData = IPodStreamingLibrary.shared.tracksPage(pageIndex: pageIndex)
             return ("Streaming", pageData.tracks.map { IPodMenuRow(title: $0.title, hasSubmenu: false) })
+
+        case .radio:
+            return ("Radio", [])
 
         case .playlists:
             return ("Playlists", [])
@@ -725,7 +822,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     isPositiveToggle: isAmbientGlowEnabled
                 ),
                 IPodMenuRow(
-                    title: "Playlists Menu",
+                    title: "Show Playlists",
                     hasSubmenu: false,
                     valueBadge: isPlaylistsMenuEnabled ? "ON" : "OFF",
                     isPositiveToggle: isPlaylistsMenuEnabled
@@ -760,6 +857,36 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 selectedIndex: restoreIndex,
                 animateFromNowPlaying: animateFromNowPlaying,
                 showStreamingRefresh: false,
+                showPlaylistsCard: isPlaylistsMenuEnabled,
+                transitionDirection: transitionDirection
+            )
+            return
+        }
+
+        if case .radio = top.node {
+            let baseTitle = activeRadioSearchQuery ?? "Radio"
+            if IPodRadioLibrary.shared.isFetchingStations {
+                screenView.showCoverFlowLoading(title: baseTitle, loadingText: "Loading radio...", transitionDirection: transitionDirection)
+                return
+            }
+            let tracks = IPodRadioLibrary.shared.displayTracks
+            if tracks.isEmpty && IPodRadioLibrary.shared.lastFetchWasNetworkError {
+                screenView.showCoverFlowNoInternet(title: baseTitle, transitionDirection: transitionDirection)
+                return
+            }
+            let pinnedIds = Set(IPodRadioLibrary.shared.savedStations.map { "radio_\($0.stationuuid)" })
+            screenView.showSongsCoverFlow(
+                title: baseTitle,
+                tracks: tracks,
+                selectedIndex: restoreIndex,
+                animateFromNowPlaying: animateFromNowPlaying,
+                showStreamingRefresh: true,
+                searchQuery: activeRadioSearchQuery,
+                searchSubtitle: "Station name, city, or genre",
+                refreshSubtitle: "Reload radio stations",
+                pinnedTrackIds: pinnedIds,
+                emptyTitle: "No Radio Stations",
+                emptySubtitle: "Tap Search to find stations",
                 transitionDirection: transitionDirection
             )
             return
@@ -857,14 +984,24 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             menuStack[menuStack.count - 1].selectedIndex = screenView.selectedIndex
         }
         let initialIndex: Int
-        if case .playlists = node {
+        switch node {
+        case .playlists:
             initialIndex = IPodMusicLibrary.shared.playlists.isEmpty ? 0 : 1
-        } else {
+        case .allSongs:
+            initialIndex = (isPlaylistsMenuEnabled && !IPodMusicLibrary.shared.allTracks.isEmpty) ? 1 : 0
+        case .radio:
+            initialIndex = IPodRadioLibrary.shared.displayTracks.isEmpty ? 0 : 1
+        default:
             initialIndex = 0
         }
         menuStack.append((node, initialIndex))
         if case .streamingSongs = node {
             loadStreamingCatalog(showLoading: true, transitionDirection: 1)
+            return
+        }
+        if case .radio = node {
+            let needsFetch = IPodRadioLibrary.shared.browseStations.count <= 4
+            loadRadioCatalog(showLoading: needsFetch, forceRefresh: false, transitionDirection: 1)
             return
         }
         renderTopMenu(restoreIndex: initialIndex, transitionDirection: 1)
@@ -987,8 +1124,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             if let top = menuStack.last, case .allSongs = top.node,
                currentQueue.indices.contains(currentTrackIndex),
                let matchedSongIdx = IPodMusicLibrary.shared.allTracks.firstIndex(where: { $0.id == currentQueue[currentTrackIndex].id }) {
-                activeIndex = matchedSongIdx
-                menuStack[menuStack.count - 1].selectedIndex = matchedSongIdx
+                let offset = isPlaylistsMenuEnabled ? 1 : 0
+                activeIndex = matchedSongIdx + offset
+                menuStack[menuStack.count - 1].selectedIndex = activeIndex
             } else if let top = menuStack.last, case .playlistTracks(let group) = top.node,
                       currentQueue.indices.contains(currentTrackIndex),
                       let matchedSongIdx = group.tracks.firstIndex(where: { $0.id == currentQueue[currentTrackIndex].id }) {
@@ -1007,6 +1145,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 let offsetInPage = (matchedCatalogIdx % IPodStreamingLibrary.pageSize) + 1
                 activeIndex = offsetInPage
                 menuStack[menuStack.count - 1] = (.streamingSongs(pageIndex: targetPage), offsetInPage)
+            } else if let top = menuStack.last, case .radio = top.node,
+                      currentQueue.indices.contains(currentTrackIndex),
+                      let matchedRadioIdx = IPodRadioLibrary.shared.displayTracks.firstIndex(where: { $0.id == currentQueue[currentTrackIndex].id }) {
+                activeIndex = matchedRadioIdx + 1
+                menuStack[menuStack.count - 1].selectedIndex = activeIndex
             } else {
                 activeIndex = menuStack.last?.selectedIndex ?? 0
             }
@@ -1022,6 +1165,19 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             } else {
                 menuStack[menuStack.count - 1] = (.streamingSongs(pageIndex: 0), 0)
                 loadStreamingCatalog(showLoading: true, transitionDirection: -1)
+            }
+            return
+        }
+        if let top = menuStack.last, case .radio = top.node,
+           let query = activeRadioSearchQuery, !query.isEmpty {
+            activeRadioSearchQuery = nil
+            if IPodRadioLibrary.shared.restoreMainCatalogAfterSearch() {
+                let targetIdx = IPodRadioLibrary.shared.displayTracks.isEmpty ? 0 : 1
+                menuStack[menuStack.count - 1] = (.radio(pageIndex: 0), targetIdx)
+                renderTopMenu(restoreIndex: targetIdx, transitionDirection: -1)
+            } else {
+                menuStack[menuStack.count - 1] = (.radio(pageIndex: 0), 0)
+                loadRadioCatalog(showLoading: true, forceRefresh: true, transitionDirection: -1)
             }
             return
         }
@@ -1053,9 +1209,34 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         if !isNowPlayingActive, let top = menuStack.last {
             switch top.node {
             case .allSongs:
+                if screenView.isPlaylistsCardSelected {
+                    return
+                }
                 let songs = IPodMusicLibrary.shared.allTracks
                 if let trackIdx = screenView.selectedCoverTrackIndex, songs.indices.contains(trackIdx) {
                     handleCoverFlowSongDeleteRequest(for: songs[trackIdx])
+                }
+                return
+
+            case .radio:
+                let tracks = IPodRadioLibrary.shared.displayTracks
+                if let trackIdx = screenView.selectedCoverTrackIndex, tracks.indices.contains(trackIdx) {
+                    let stationTrack = tracks[trackIdx]
+                    if let added = IPodRadioLibrary.shared.toggleSavedStation(forTrackId: stationTrack.id) {
+                        let haptic = UIImpactFeedbackGenerator(style: .medium)
+                        haptic.impactOccurred()
+                        let pinnedIds = Set(IPodRadioLibrary.shared.savedStations.map { "radio_\($0.stationuuid)" })
+                        let focusId = (activeRadioSearchQuery != nil || !added) ? nil : stationTrack.id
+                        screenView.updateRadioCoverPinnedState(
+                            pinnedTrackIds: pinnedIds,
+                            updatedTracks: IPodRadioLibrary.shared.displayTracks,
+                            focusTrackId: focusId
+                        )
+                        if !menuStack.isEmpty {
+                            menuStack[menuStack.count - 1].selectedIndex = screenView.selectedIndex
+                        }
+                        screenView.showStatusBanner(added ? "Added to Radio" : "Removed from Radio")
+                    }
                 }
                 return
 
@@ -1121,13 +1302,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     openNowPlayingScreen(animateFromCoverFlow: false, animateFromMenu: true)
                 }
             case .offlineMusic:
-                if isPlaylistsMenuEnabled {
-                    pushMenu(.music)
-                } else {
-                    pushMenu(.allSongs)
-                }
+                pushMenu(.allSongs)
             case .streaming:
                 pushMenu(.streamingSongs(pageIndex: 0))
+            case .radio:
+                pushMenu(.radio(pageIndex: 0))
             case .settings:
                 pushMenu(.settings)
             }
@@ -1167,6 +1346,32 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 )
             }
 
+        case .radio:
+            if screenView.isCoverFlowOffline {
+                if let query = activeRadioSearchQuery, !query.isEmpty {
+                    performRadioSearch(query: query)
+                } else {
+                    loadRadioCatalog(showLoading: true, forceRefresh: true)
+                }
+                return
+            }
+            if screenView.isSearchItemSelected {
+                presentRadioSearchPopup()
+                return
+            }
+            if screenView.isRefreshItemSelected {
+                loadRadioCatalog(showLoading: true, forceRefresh: true)
+                return
+            }
+            let radioTracks = IPodRadioLibrary.shared.displayTracks
+            if let trackIdx = screenView.selectedCoverTrackIndex, radioTracks.indices.contains(trackIdx) {
+                startQueue(
+                    tracks: radioTracks,
+                    at: trackIdx,
+                    useRelatedOrder: false
+                )
+            }
+
         case .playlists:
             if screenView.isNewPlaylistItemSelected {
                 presentCreatePlaylistDialog()
@@ -1177,7 +1382,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         case .playlistTracks(let group):
             let latestTracks = IPodMusicLibrary.shared.playlist(withId: group.id)?.tracks ?? group.tracks
             if let trackIdx = screenView.selectedCoverTrackIndex, latestTracks.indices.contains(trackIdx) {
-                startQueue(tracks: latestTracks, at: trackIdx, useRelatedOrder: false)
+                startQueue(tracks: latestTracks, at: trackIdx, useRelatedOrder: false, sourcePlaylistId: group.id)
             }
 
         case .playlistSongPicker(let playlistId):
@@ -1190,6 +1395,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             }
 
         case .allSongs:
+            if screenView.isPlaylistsCardSelected {
+                pushMenu(.playlists)
+                return
+            }
             let songs = IPodMusicLibrary.shared.allTracks
             if let trackIdx = screenView.selectedCoverTrackIndex, songs.indices.contains(trackIdx) {
                 startQueue(tracks: songs, at: trackIdx, useRelatedOrder: false)
@@ -1238,7 +1447,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 triggerShuffleLocalSongs(tracks: IPodMusicLibrary.shared.allTracks)
                 return
             case .playlistTracks(let group):
-                triggerShuffleLocalSongs(tracks: group.tracks)
+                let latestTracks = IPodMusicLibrary.shared.playlist(withId: group.id)?.tracks ?? group.tracks
+                triggerShuffleLocalSongs(tracks: latestTracks, sourcePlaylistId: group.id)
                 return
             case .streamingSongs:
                 triggerShuffleStreamingSongs()
@@ -1262,7 +1472,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     // MARK: - Native AVPlayer Audio Engine + Stream Watchdog Tweak
-    private func startQueue(tracks: [IPodTrack], at index: Int, selectedTrack: IPodTrack? = nil, useRelatedOrder: Bool = false) {
+    private func startQueue(
+        tracks: [IPodTrack],
+        at index: Int,
+        selectedTrack: IPodTrack? = nil,
+        useRelatedOrder: Bool = false,
+        sourcePlaylistId: String? = nil
+    ) {
         guard !tracks.isEmpty else { return }
         let targetTrack: IPodTrack
         if let explicit = selectedTrack {
@@ -1288,6 +1504,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 && currentQueue[currentTrackIndex].assetURL != nil
                 && currentQueue[currentTrackIndex].assetURL == targetTrack.assetURL)),
            player != nil {
+            activeQueuePlaylistId = sourcePlaylistId
             if !isPlaying {
                 player?.play()
                 isPlaying = true
@@ -1297,6 +1514,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             return
         }
 
+        activeQueuePlaylistId = sourcePlaylistId
         if useRelatedOrder {
             isShuffleActive = true
             currentQueue = [targetTrack]
@@ -1466,6 +1684,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 self?.screenView.shatterCenteredCoverFlowArtwork {
                     guard let self = self else { return }
                     if IPodMusicLibrary.shared.deletePlaylist(id: group.id) {
+                        if self.activeQueuePlaylistId == group.id {
+                            self.stopPlaybackAndClearActiveQueue()
+                        }
                         self.screenView.removeCenteredCoverFlowPlaylistsAfterDelete(updatedPlaylists: IPodMusicLibrary.shared.playlists)
                         if !self.menuStack.isEmpty, case .playlists = self.menuStack[self.menuStack.count - 1].node {
                             self.menuStack[self.menuStack.count - 1].selectedIndex = self.screenView.selectedIndex
@@ -1563,11 +1784,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             .map { $0.element }
 
         if currentQueue.isEmpty {
-            isPlaying = false
-            playingTrackArtwork = nil
-            screenView.updatePlayState(isPlaying: false)
-            updateAmbientGlow(from: nil)
-            if isNowPlayingActive {
+            let wasShowingNowPlaying = isNowPlayingActive
+            stopPlaybackAndClearActiveQueue()
+            if wasShowingNowPlaying {
                 renderTopMenu(restoreIndex: 0, animateFromNowPlaying: true)
             } else if let top = menuStack.last, case .root = top.node {
                 let entries = rootMenuEntries()
@@ -1586,6 +1805,25 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 screenView.updateNowPlayingTrackIndex(currentTrackIndex, total: currentQueue.count)
             }
         }
+    }
+
+    private func stopPlaybackAndClearActiveQueue() {
+        trackChangeSequenceToken &+= 1
+        clearItemObservers()
+        playbackTimer?.invalidate()
+        playbackTimer = nil
+        player?.pause()
+        player = nil
+        isPlaying = false
+        isShuffleActive = false
+        currentQueue.removeAll()
+        currentTrackIndex = 0
+        activeQueuePlaylistId = nil
+        playingTrackArtwork = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        screenView.updatePlayState(isPlaying: false)
+        updateAmbientGlow(from: nil)
+        updateIdleTimerForLyrics()
     }
 
     private func clearItemObservers() {
@@ -1656,8 +1894,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
 
         if !isWatchdogRetry {
-            prefetchLyricsIfNeeded(for: track)
+            if track.id.hasPrefix("radio_") {
+                screenView.applyLyrics(nil, for: track.id, currentElapsed: 0)
+            } else {
+                prefetchLyricsIfNeeded(for: track)
+            }
             if track.id.hasPrefix("innertube_") {
+                IPodStreamingLibrary.shared.recordStreamingListen(track: track)
                 IPodStreamingLibrary.shared.ensureArtworkLoaded(for: track)
             }
         }
@@ -1835,6 +2078,17 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             let nextCandidate = currentStreamFallbacks.removeFirst()
             resetWatchdogState()
             startAVPlayer(with: nextCandidate.url, userAgent: nextCandidate.userAgent, track: track, resumeFromSeconds: safeSec)
+            return
+        }
+
+        if track.id.hasPrefix("radio_") {
+            if watchdogRecoveriesForCurrentTrack < 1 {
+                watchdogRecoveriesForCurrentTrack += 1
+                resetWatchdogState()
+                playTrack(at: currentTrackIndex, transitionDirection: 0, resumeFromSeconds: 0, isWatchdogRetry: true)
+            } else {
+                screenView.showStatusBanner("Radio stream unavailable")
+            }
             return
         }
 
@@ -2102,6 +2356,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func prefetchLyricsIfNeeded(for track: IPodTrack) {
+        if track.id.hasPrefix("radio_") {
+            screenView.applyLyrics(nil, for: track.id, currentElapsed: 0)
+            return
+        }
         if let cached = IPodLyricsService.shared.cachedLyrics(for: track.id) {
             let curElapsed = player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
             screenView.applyLyrics(cached, for: track.id, currentElapsed: curElapsed.isFinite ? curElapsed : 0)

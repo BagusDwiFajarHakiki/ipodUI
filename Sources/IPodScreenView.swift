@@ -243,6 +243,7 @@ class IPodCoverFlowCell: UICollectionViewCell {
     private let reflectionMask = CAGradientLayer()
     private let selectionDimView = UIView()
     private let selectionCheckBadge = UIImageView()
+    private let pinnedDotBadge = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -271,6 +272,13 @@ class IPodCoverFlowCell: UICollectionViewCell {
         selectionCheckBadge.layer.shadowOffset = CGSize(width: 0, height: 1.5)
         selectionCheckBadge.translatesAutoresizingMaskIntoConstraints = false
         coverImageView.addSubview(selectionCheckBadge)
+
+        pinnedDotBadge.layer.cornerRadius = 5
+        pinnedDotBadge.layer.borderWidth = 1.4
+        pinnedDotBadge.layer.borderColor = UIColor.white.cgColor
+        pinnedDotBadge.isHidden = true
+        pinnedDotBadge.translatesAutoresizingMaskIntoConstraints = false
+        coverImageView.addSubview(pinnedDotBadge)
 
         reflectionImageView.contentMode = .scaleAspectFill
         reflectionImageView.clipsToBounds = true
@@ -303,6 +311,11 @@ class IPodCoverFlowCell: UICollectionViewCell {
             selectionCheckBadge.widthAnchor.constraint(equalToConstant: 30),
             selectionCheckBadge.heightAnchor.constraint(equalToConstant: 30),
 
+            pinnedDotBadge.topAnchor.constraint(equalTo: coverImageView.topAnchor, constant: 6),
+            pinnedDotBadge.trailingAnchor.constraint(equalTo: coverImageView.trailingAnchor, constant: -6),
+            pinnedDotBadge.widthAnchor.constraint(equalToConstant: 10),
+            pinnedDotBadge.heightAnchor.constraint(equalToConstant: 10),
+
             reflectionImageView.topAnchor.constraint(equalTo: coverImageView.bottomAnchor, constant: 1),
             reflectionImageView.centerXAnchor.constraint(equalTo: coverImageView.centerXAnchor),
             reflectionImageView.widthAnchor.constraint(equalToConstant: 100),
@@ -323,6 +336,7 @@ class IPodCoverFlowCell: UICollectionViewCell {
         selectionCheckBadge.isHidden = true
         selectionCheckBadge.alpha = 0.0
         selectionCheckBadge.transform = .identity
+        pinnedDotBadge.isHidden = true
     }
 
     override func layoutSubviews() {
@@ -334,6 +348,7 @@ class IPodCoverFlowCell: UICollectionViewCell {
         image: UIImage?,
         showReflection: Bool = true,
         isPickerSelected: Bool = false,
+        isPinned: Bool = false,
         accentColor: UIColor = .systemBlue
     ) {
         contentView.transform = .identity
@@ -345,6 +360,8 @@ class IPodCoverFlowCell: UICollectionViewCell {
         reflectionImageView.alpha = showReflection ? 0.34 : 0.0
         reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
         reflectionImageView.image = showReflection ? image : nil
+        pinnedDotBadge.backgroundColor = accentColor
+        pinnedDotBadge.isHidden = !isPinned
         setSelectionOverlay(isSelected: isPickerSelected, accentColor: accentColor, animated: false)
     }
 
@@ -1764,6 +1781,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private enum CoverFlowItem {
         case track(IPodTrack)
         case playlist(IPodPlaylistGroup)
+        case playlistsCard
         case newPlaylist
         case search
         case refresh
@@ -1782,14 +1800,19 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private var coverItems: [CoverFlowItem] = []
     private var hasLeadingSearch = false
     private var hasLeadingNewPlaylist = false
+    private var hasLeadingPlaylists = false
     private var isCoverPlaylistMode = false
     private var isCoverPickerMode = false
     private var coverPickerSelectedIds = Set<String>()
+    private var coverPinnedIds = Set<String>()
+    private var coverSearchSubtitle: String = "Song title, artist, or album"
+    private var coverRefreshSubtitle: String = "Reload latest songs"
     private var coverEmptyTitle: String = "No Songs"
-    private var coverEmptySubtitle: String = "Sync music to Music/Documents"
+    private var coverEmptySubtitle: String = "Sync music to Library/Documents"
     private var activeSearchQuery: String?
     private(set) var isCoverFlowActive = false
     private(set) var isCoverFlowOffline = false
+    private var isLiveTrackMode = false
     private let coverItemWidth: CGFloat = 104
     private let coverItemSpacing: CGFloat = -60
     private var displayLink: CADisplayLink?
@@ -1813,6 +1836,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         return false
     }
 
+    var isPlaylistsCardSelected: Bool {
+        guard isCoverFlowActive, coverItems.indices.contains(selectedIndex) else { return false }
+        if case .playlistsCard = coverItems[selectedIndex] { return true }
+        return false
+    }
+
     var selectedPlaylistGroup: IPodPlaylistGroup? {
         guard isCoverFlowActive, coverItems.indices.contains(selectedIndex) else { return nil }
         if case .playlist(let group) = coverItems[selectedIndex] {
@@ -1824,7 +1853,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     var selectedCoverTrackIndex: Int? {
         guard isCoverFlowActive, coverItems.indices.contains(selectedIndex) else { return nil }
         if case .track = coverItems[selectedIndex] {
-            let leadingOffset = (hasLeadingSearch || hasLeadingNewPlaylist) ? 1 : 0
+            let leadingOffset = (hasLeadingSearch || hasLeadingNewPlaylist || hasLeadingPlaylists) ? 1 : 0
             let idx = selectedIndex - leadingOffset
             return coverTracks.indices.contains(idx) ? idx : nil
         }
@@ -3097,7 +3126,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         return CGRect(x: targetCenterX - 50.0, y: targetTopY, width: 100.0, height: 100.0)
     }
 
-    func showCoverFlowLoading(title: String, transitionDirection: Int = 0) {
+    func showCoverFlowLoading(title: String, loadingText: String = "Loading songs...", transitionDirection: Int = 0) {
         let outgoingSnapshot = captureContentSnapshotIfPossible(direction: transitionDirection)
         stopSmoothScrollDisplayLink()
         setBaseHeaderTitle(title, animated: transitionDirection != 0)
@@ -3106,9 +3135,11 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverItems = []
         hasLeadingSearch = false
         hasLeadingNewPlaylist = false
+        hasLeadingPlaylists = false
         isCoverPlaylistMode = false
         isCoverPickerMode = false
         coverPickerSelectedIds = []
+        coverPinnedIds = []
         selectedIndex = 0
         isCoverFlowActive = true
         isCoverFlowOffline = false
@@ -3125,7 +3156,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverCaptionStack.alpha = 0.0
         coverCollectionView.reloadData()
 
-        coverLoadingLabel.text = "Loading songs..."
+        coverLoadingLabel.text = loadingText
         coverLoadingStack.isHidden = false
         coverLoadingStack.alpha = 1.0
         coverLoadingSpinner.startAnimating()
@@ -3141,9 +3172,11 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverItems = []
         hasLeadingSearch = false
         hasLeadingNewPlaylist = false
+        hasLeadingPlaylists = false
         isCoverPlaylistMode = false
         isCoverPickerMode = false
         coverPickerSelectedIds = []
+        coverPinnedIds = []
         selectedIndex = 0
         isCoverFlowActive = true
         isCoverFlowOffline = true
@@ -3175,11 +3208,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         selectedIndex: Int = 0,
         animateFromNowPlaying: Bool = false,
         showStreamingRefresh: Bool = false,
+        showPlaylistsCard: Bool = false,
         searchQuery: String? = nil,
+        searchSubtitle: String = "Song title, artist, or album",
+        refreshSubtitle: String = "Reload latest songs",
         isPickerMode: Bool = false,
         pickerSelectedTrackIds: Set<String> = [],
+        pinnedTrackIds: Set<String> = [],
         emptyTitle: String = "No Songs",
-        emptySubtitle: String = "Sync music to Music/Documents",
+        emptySubtitle: String = "Sync music to Library/Documents",
         transitionDirection: Int = 0
     ) {
         let slideDir = animateFromNowPlaying ? 0 : transitionDirection
@@ -3195,9 +3232,13 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         self.coverPlaylists = []
         self.hasLeadingSearch = showStreamingRefresh
         self.hasLeadingNewPlaylist = false
+        self.hasLeadingPlaylists = showPlaylistsCard && !showStreamingRefresh
         self.isCoverPlaylistMode = false
         self.isCoverPickerMode = isPickerMode
         self.coverPickerSelectedIds = pickerSelectedTrackIds
+        self.coverPinnedIds = pinnedTrackIds
+        self.coverSearchSubtitle = searchSubtitle
+        self.coverRefreshSubtitle = refreshSubtitle
         self.coverEmptyTitle = emptyTitle
         self.coverEmptySubtitle = emptySubtitle
         self.activeSearchQuery = searchQuery
@@ -3208,6 +3249,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             } else {
                 self.coverItems = [.search] + tracks.map { .track($0) } + [.refresh]
             }
+        } else if showPlaylistsCard {
+            self.coverItems = [.playlistsCard] + tracks.map { .track($0) }
         } else {
             self.coverItems = tracks.map { .track($0) }
         }
@@ -3237,9 +3280,11 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         self.coverPlaylists = playlists
         self.hasLeadingSearch = false
         self.hasLeadingNewPlaylist = true
+        self.hasLeadingPlaylists = false
         self.isCoverPlaylistMode = true
         self.isCoverPickerMode = false
         self.coverPickerSelectedIds = []
+        self.coverPinnedIds = []
         self.coverEmptyTitle = "No Playlists"
         self.coverEmptySubtitle = "Create a playlist"
         self.activeSearchQuery = nil
@@ -3374,12 +3419,44 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     func removeCenteredCoverFlowSongsAfterDelete(updatedTracks: [IPodTrack]) {
         let removedItemIdx = selectedIndex
         coverTracks = updatedTracks
-        let newItems = updatedTracks.map { CoverFlowItem.track($0) }
+        let newItems: [CoverFlowItem] = hasLeadingPlaylists
+            ? [.playlistsCard] + updatedTracks.map { CoverFlowItem.track($0) }
+            : updatedTracks.map { CoverFlowItem.track($0) }
+        let nextSel: Int
+        if updatedTracks.isEmpty {
+            nextSel = 0
+        } else if hasLeadingPlaylists {
+            nextSel = min(max(1, removedItemIdx), newItems.count - 1)
+        } else {
+            nextSel = min(removedItemIdx, newItems.count - 1)
+        }
         performSmoothCoverFlowRemoval(
             atItemIndex: removedItemIdx,
             newItems: newItems,
-            newSelectedIndex: newItems.isEmpty ? 0 : min(removedItemIdx, newItems.count - 1)
+            newSelectedIndex: nextSel
         )
+    }
+
+    func updateRadioCoverPinnedState(pinnedTrackIds: Set<String>, updatedTracks: [IPodTrack], focusTrackId: String?) {
+        coverPinnedIds = pinnedTrackIds
+        coverTracks = updatedTracks
+        if updatedTracks.isEmpty {
+            coverItems = [.search, .refresh]
+        } else {
+            coverItems = [.search] + updatedTracks.map { .track($0) } + [.refresh]
+        }
+        if let fid = focusTrackId, let tIdx = updatedTracks.firstIndex(where: { $0.id == fid }) {
+            selectedIndex = tIdx + 1
+        } else {
+            selectedIndex = min(max(0, selectedIndex), max(0, coverItems.count - 1))
+        }
+        let stepStride = coverItemWidth + coverItemSpacing
+        targetCoverOffsetX = CGFloat(selectedIndex) * stepStride
+        coverCollectionView.reloadData()
+        coverCollectionView.contentOffset = CGPoint(x: targetCoverOffsetX, y: 0)
+        coverCollectionView.layoutIfNeeded()
+        applyCoverFlowTransforms()
+        updateCoverFlowCaption(for: selectedIndex)
     }
 
     func removeCenteredCoverFlowPlaylistsAfterDelete(updatedPlaylists: [IPodPlaylistGroup]) {
@@ -3505,12 +3582,19 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 artworkImage: image
             )
             coverTracks[tIdx] = updated
-            let itemIdx = tIdx + (hasLeadingSearch ? 1 : 0)
+            let leadingOffset = (hasLeadingSearch || hasLeadingNewPlaylist || hasLeadingPlaylists) ? 1 : 0
+            let itemIdx = tIdx + leadingOffset
             if coverItems.indices.contains(itemIdx) {
                 coverItems[itemIdx] = .track(updated)
                 let ip = IndexPath(item: itemIdx, section: 0)
                 if let cell = coverCollectionView.cellForItem(at: ip) as? IPodCoverFlowCell {
-                    cell.configure(image: image)
+                    cell.configure(
+                        image: image,
+                        showReflection: true,
+                        isPickerSelected: isCoverPickerMode && coverPickerSelectedIds.contains(trackId),
+                        isPinned: coverPinnedIds.contains(trackId),
+                        accentColor: theme.highlightTop
+                    )
                 }
                 if itemIdx == selectedIndex {
                     onActiveCoverImageChanged?(image)
@@ -3600,13 +3684,19 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         switch coverItems[index] {
         case .track(let track):
             coverTitleLabel.text = track.title
-            coverArtistLabel.text = track.artist
+            coverArtistLabel.text = coverPinnedIds.contains(track.id)
+                ? "Saved • \(track.artist)"
+                : track.artist
             onActiveCoverImageChanged?(track.artworkImage)
         case .playlist(let group):
             coverTitleLabel.text = group.name
             let count = group.tracks.count
             coverArtistLabel.text = "\(count) song\(count == 1 ? "" : "s")"
             onActiveCoverImageChanged?(group.coverImage ?? group.tracks.first?.artworkImage)
+        case .playlistsCard:
+            coverTitleLabel.text = "Playlists"
+            coverArtistLabel.text = "View & manage playlists"
+            onActiveCoverImageChanged?(nil)
         case .newPlaylist:
             coverTitleLabel.text = "New Playlist"
             coverArtistLabel.text = "Create a new playlist"
@@ -3617,12 +3707,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 coverArtistLabel.text = "Search results"
             } else {
                 coverTitleLabel.text = "Search"
-                coverArtistLabel.text = "Song title, artist, or album"
+                coverArtistLabel.text = coverSearchSubtitle
             }
             onActiveCoverImageChanged?(nil)
         case .refresh:
             coverTitleLabel.text = "Refresh"
-            coverArtistLabel.text = "Reload latest songs"
+            coverArtistLabel.text = coverRefreshSubtitle
             onActiveCoverImageChanged?(nil)
         }
     }
@@ -3773,7 +3863,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         trackTitleLabel.text = track.title
         trackArtistLabel.text = track.artist
-        trackIndexLabel.text = "\(index + 1) of \(total)"
+        isLiveTrackMode = track.id.hasPrefix("radio_")
+        trackIndexLabel.text = isLiveTrackMode ? "Live Radio" : "\(index + 1) of \(total)"
 
         let isLyricsMode = (barMode == .lyrics)
         let targetReflectionAlpha: CGFloat = isLyricsMode ? 0.18 : 0.28
@@ -5269,6 +5360,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     func updateProgress(elapsed: TimeInterval, duration: TimeInterval, previewSeekTarget: TimeInterval? = nil) {
+        if isLiveTrackMode || duration <= 0 {
+            lastElapsed = max(0, elapsed)
+            lastDuration = 1.0
+            if barMode != .duration && barMode != .lyrics { return }
+            progressWidthConstraint.constant = progressTrack.bounds.width
+            elapsedLabel.text = formatTime(max(0, elapsed))
+            remainingLabel.text = "LIVE"
+            return
+        }
         let safeDur = max(duration, 1.0)
         lastElapsed = elapsed
         lastDuration = safeDur
@@ -5429,6 +5529,48 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         return UIGraphicsGetImageFromCurrentImageContext()
     }
 
+    private func makePlaylistsCoverImage() -> UIImage? {
+        let size = CGSize(width: 100, height: 100)
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        defer { UIGraphicsEndImageContext() }
+
+        let glyphColor: UIColor = theme == .obsidian
+            ? UIColor(white: 0.92, alpha: 1.0)
+            : theme.primaryText
+
+        let cardBack = UIBezierPath(roundedRect: CGRect(x: 28, y: 24, width: 46, height: 36), cornerRadius: 5)
+        cardBack.lineWidth = 2.4
+        glyphColor.withAlphaComponent(0.32).setStroke()
+        cardBack.stroke()
+
+        let listPath = UIBezierPath()
+        for idx in 0..<3 {
+            let y = 40.0 + CGFloat(idx) * 11.0
+            listPath.move(to: CGPoint(x: 26.0, y: y))
+            listPath.addLine(to: CGPoint(x: 56.0, y: y))
+        }
+        listPath.lineWidth = 3.4
+        listPath.lineCapStyle = .round
+        glyphColor.setStroke()
+        listPath.stroke()
+
+        // Music note accent on top-right
+        let stem = UIBezierPath()
+        stem.move(to: CGPoint(x: 68.0, y: 63.0))
+        stem.addLine(to: CGPoint(x: 68.0, y: 40.0))
+        stem.addLine(to: CGPoint(x: 75.0, y: 43.0))
+        stem.lineWidth = 3.0
+        stem.lineCapStyle = .round
+        stem.lineJoinStyle = .round
+        stem.stroke()
+
+        let head = UIBezierPath(ovalIn: CGRect(x: 59.5, y: 58.0, width: 9.5, height: 7.5))
+        glyphColor.setFill()
+        head.fill()
+
+        return UIGraphicsGetImageFromCurrentImageContext()
+    }
+
     // MARK: - UICollectionViewDataSource & Delegate (Cover Flow)
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         return coverItems.count
@@ -5439,15 +5581,19 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         switch coverItems[indexPath.item] {
         case .track(let track):
             let picked = isCoverPickerMode && coverPickerSelectedIds.contains(track.id)
+            let pinned = coverPinnedIds.contains(track.id)
             cell.configure(
                 image: track.artworkImage ?? makeDefaultNoteArtwork(),
                 showReflection: true,
                 isPickerSelected: picked,
+                isPinned: pinned,
                 accentColor: theme.highlightTop
             )
         case .playlist(let group):
             let img = group.coverImage ?? group.tracks.first?.artworkImage ?? makeDefaultNoteArtwork()
             cell.configure(image: img, showReflection: true)
+        case .playlistsCard:
+            cell.configure(image: makePlaylistsCoverImage(), showReflection: false)
         case .newPlaylist:
             cell.configure(image: makeNewPlaylistCoverImage(), showReflection: false)
         case .search:

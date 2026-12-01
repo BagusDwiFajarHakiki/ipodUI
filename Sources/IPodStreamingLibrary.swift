@@ -206,6 +206,7 @@ final class IPodStreamingLibrary {
     private var activeDownloadExporters: [String: AVAssetExportSession] = [:]
     private let downloadStateLock = NSLock()
     private let downloadedMapDefaultsKey = "ipod_downloaded_streaming_map_v1"
+    private let listenHistoryDefaultsKey = "ipod_stream_listen_history_v1"
     private var realArtworkByURL: [String: UIImage] = [:]
     private var realArtworkByVideoId: [String: UIImage] = [:]
     private var hiResArtworkByVideoId: [String: UIImage] = [:]
@@ -239,7 +240,68 @@ final class IPodStreamingLibrary {
     ]
     private var queryIndex: Int = 0
 
+    private struct ListeningHistoryEntry: Codable {
+        let videoId: String
+        let title: String
+        let artist: String
+        var playCount: Int
+        var lastPlayedAt: TimeInterval
+    }
+
     private init() {}
+
+    func recordStreamingListen(track: IPodTrack) {
+        guard track.id.hasPrefix("innertube_"),
+              let vid = videoId(for: track), !vid.isEmpty else { return }
+
+        var history = loadListeningHistory()
+        let now = Date().timeIntervalSince1970
+        if let idx = history.firstIndex(where: { $0.videoId == vid }) {
+            history[idx].playCount += 1
+            history[idx].lastPlayedAt = now
+        } else {
+            history.append(ListeningHistoryEntry(
+                videoId: vid,
+                title: track.title,
+                artist: track.artist,
+                playCount: 1,
+                lastPlayedAt: now
+            ))
+        }
+        if history.count > 40 {
+            history.sort { $0.lastPlayedAt > $1.lastPlayedAt }
+            history = Array(history.prefix(40))
+        }
+        saveListeningHistory(history)
+    }
+
+    private func topListeningSeeds(maxCount: Int) -> [ListeningHistoryEntry] {
+        let history = loadListeningHistory()
+        guard !history.isEmpty else { return [] }
+        let now = Date().timeIntervalSince1970
+        let ranked = history.sorted { lhs, rhs in
+            let lhsDays = max(0.0, (now - lhs.lastPlayedAt) / 86400.0)
+            let rhsDays = max(0.0, (now - rhs.lastPlayedAt) / 86400.0)
+            let lhsScore = Double(lhs.playCount) * 3.0 + max(0.0, 2.5 - lhsDays * 0.25)
+            let rhsScore = Double(rhs.playCount) * 3.0 + max(0.0, 2.5 - rhsDays * 0.25)
+            return lhsScore > rhsScore
+        }
+        return Array(ranked.prefix(maxCount))
+    }
+
+    private func loadListeningHistory() -> [ListeningHistoryEntry] {
+        guard let data = UserDefaults.standard.data(forKey: listenHistoryDefaultsKey),
+              let list = try? JSONDecoder().decode([ListeningHistoryEntry].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    private func saveListeningHistory(_ list: [ListeningHistoryEntry]) {
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: listenHistoryDefaultsKey)
+        }
+    }
 
     private func makeTrack(
         id: String,
@@ -1064,7 +1126,9 @@ final class IPodStreamingLibrary {
         fetchGeneration += 1
         let activeGen = fetchGeneration
 
-        // Pick 5 distinct queries rotating through the pool so each entry/refresh gets a fresh 50-song mix
+        let seeds = topListeningSeeds(maxCount: 3)
+
+        // Pick 5 distinct queries rotating through the pool for discovery / non-priority variety
         var selectedQueries: [String] = []
         let batchCount = min(5, songQueries.count)
         for offset in 0..<batchCount {
@@ -1074,14 +1138,123 @@ final class IPodStreamingLibrary {
         queryIndex = (queryIndex + 3) % songQueries.count
         selectedQueries.shuffle()
 
-        collectSongsBatch(queries: selectedQueries, targetCount: Self.pageSize) { [weak self] entries, anyHTTP200 in
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var priorityEntries: [InnerTubeSongEntry] = []
+        var discoveryEntries: [InnerTubeSongEntry] = []
+        var anyHTTP200 = false
+
+        if !seeds.isEmpty {
+            let seedVideoIds = Set(seeds.map { $0.videoId })
+            for seed in seeds {
+                group.enter()
+                fetchYouTubeMusicRadioEntries(videoId: seed.videoId) { [weak self] radioEntries in
+                    guard let self = self else {
+                        group.leave()
+                        return
+                    }
+                    let filtered = radioEntries.filter { !seedVideoIds.contains($0.videoId) }
+                    if filtered.count >= 4 {
+                        lock.lock()
+                        anyHTTP200 = true
+                        priorityEntries.append(contentsOf: filtered)
+                        lock.unlock()
+                        group.leave()
+                        return
+                    }
+                    self.fetchStandardYouTubeNextEntries(videoId: seed.videoId) { nextEntries in
+                        var combined = filtered
+                        var seen = Set(combined.map { $0.videoId })
+                        for e in nextEntries where !seedVideoIds.contains(e.videoId) && !seen.contains(e.videoId) {
+                            seen.insert(e.videoId)
+                            combined.append(e)
+                        }
+                        if combined.count >= 3 {
+                            lock.lock()
+                            anyHTTP200 = true
+                            priorityEntries.append(contentsOf: combined)
+                            lock.unlock()
+                            group.leave()
+                            return
+                        }
+                        let cleanArtist = seed.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let fallbackQuery = (!cleanArtist.isEmpty && cleanArtist.lowercased() != "youtube")
+                            ? "\(cleanArtist) songs official audio"
+                            : "\(seed.title) similar song official audio"
+                        self.searchInnerTube(query: fallbackQuery, clients: [.webRemix, .mweb], index: 0, hadHTTP200: false) { searchEntries, got200 in
+                            lock.lock()
+                            if got200 { anyHTTP200 = true }
+                            for e in searchEntries where !seedVideoIds.contains(e.videoId) && !seen.contains(e.videoId) {
+                                seen.insert(e.videoId)
+                                combined.append(e)
+                            }
+                            priorityEntries.append(contentsOf: combined)
+                            lock.unlock()
+                            group.leave()
+                        }
+                    }
+                }
+            }
+        }
+
+        group.enter()
+        collectSongsBatch(queries: selectedQueries, targetCount: seeds.isEmpty ? Self.pageSize : 35) { entries, gotHTTP200 in
+            lock.lock()
+            if gotHTTP200 { anyHTTP200 = true }
+            discoveryEntries = entries
+            lock.unlock()
+            group.leave()
+        }
+
+        group.notify(queue: .global(qos: .userInitiated)) { [weak self] in
             guard let self = self else {
                 DispatchQueue.main.async { completion(false) }
                 return
             }
 
-            let orderedEntries = (reshuffle ? entries.shuffled() : entries.shuffled())
-            let cappedEntries = Array(orderedEntries.prefix(Self.pageSize))
+            var cappedEntries: [InnerTubeSongEntry] = []
+            var seenVideoIds = Set<String>()
+
+            if !priorityEntries.isEmpty {
+                let targetVarietyCount = 20
+                let targetPriorityCount = Self.pageSize - targetVarietyCount
+
+                let shuffledPriority = priorityEntries.shuffled()
+                var pickedPriority: [InnerTubeSongEntry] = []
+                for entry in shuffledPriority where !seenVideoIds.contains(entry.videoId) {
+                    seenVideoIds.insert(entry.videoId)
+                    pickedPriority.append(entry)
+                    if pickedPriority.count >= targetPriorityCount { break }
+                }
+
+                let seedArtists = Set(seeds.map { $0.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+                let nonSeedDiscovery = discoveryEntries.filter {
+                    !seenVideoIds.contains($0.videoId) && !seedArtists.contains($0.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+                }.shuffled()
+                let remainingDiscovery = discoveryEntries.filter { !seenVideoIds.contains($0.videoId) }.shuffled()
+
+                var pickedVariety: [InnerTubeSongEntry] = []
+                for entry in (nonSeedDiscovery + remainingDiscovery) where !seenVideoIds.contains(entry.videoId) {
+                    seenVideoIds.insert(entry.videoId)
+                    pickedVariety.append(entry)
+                    if pickedVariety.count >= targetVarietyCount { break }
+                }
+
+                cappedEntries = pickedPriority + pickedVariety
+                if cappedEntries.count < Self.pageSize {
+                    for entry in (shuffledPriority + remainingDiscovery) where !seenVideoIds.contains(entry.videoId) {
+                        seenVideoIds.insert(entry.videoId)
+                        cappedEntries.append(entry)
+                        if cappedEntries.count >= Self.pageSize { break }
+                    }
+                }
+            } else {
+                for entry in discoveryEntries.shuffled() where !seenVideoIds.contains(entry.videoId) {
+                    seenVideoIds.insert(entry.videoId)
+                    cappedEntries.append(entry)
+                    if cappedEntries.count >= Self.pageSize { break }
+                }
+            }
 
             var tracks: [IPodTrack] = []
             var idMap: [String: String] = [:]
