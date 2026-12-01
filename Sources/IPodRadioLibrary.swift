@@ -205,7 +205,13 @@ final class IPodRadioLibrary {
             guard !uuid.isEmpty,
                   !name.isEmpty,
                   !streamStr.isEmpty,
-                  URL(string: streamStr) != nil else { continue }
+                  let streamURL = URL(string: streamStr) else { continue }
+
+            // Skip tokenized/session-locked Apple Music live radio links that fail in AVPlayer
+            let streamHost = streamURL.host?.lowercased() ?? ""
+            if streamHost.contains("itsliveradio") && streamHost.hasSuffix("apple.com") {
+                continue
+            }
 
             // Skip formats AVPlayer cannot decode natively (e.g. OGG/OPUS)
             if codec.contains("OGG") || codec.contains("OPUS") || streamStr.lowercased().hasSuffix(".ogg") {
