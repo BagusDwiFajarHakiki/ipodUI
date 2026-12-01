@@ -35,6 +35,7 @@ targets:
         UIBackgroundModes:
           - audio
         NSAppleMusicUsageDescription: "iPod membutuhkan akses ke pustaka musik untuk menampilkan dan memutar lagu."
+        NSPhotoLibraryUsageDescription: "iPod requires access to your photo library to choose custom playlist cover artwork."
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UISupportedInterfaceOrientations:

@@ -7,12 +7,13 @@ enum IPodMenuNode {
     case music
     case playlists
     case playlistTracks(IPodPlaylistGroup)
+    case playlistSongPicker(playlistId: String)
     case allSongs
     case streamingSongs(pageIndex: Int)
     case settings
 }
 
-class IPodViewController: UIViewController, ClickWheelDelegate {
+class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIDocumentPickerDelegate {
     private let bodyGradient = CAGradientLayer()
     private let ambientGlowImageView = UIImageView()
     private let mirrorContainerView = UIView()
@@ -22,6 +23,15 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
     private let clickWheel = ClickWheelView()
 
     private var menuStack: [(node: IPodMenuNode, selectedIndex: Int)] = [(.root, 0)]
+    private enum IPodRootMenuAction {
+        case nowPlaying
+        case offlineMusic
+        case streaming
+        case settings
+    }
+
+    private var lastSelectedRootAction: IPodRootMenuAction?
+    private var pendingCoverEditPlaylistId: String?
     private var isNowPlayingActive = false
     private var nowPlayingBarMode: IPodNowPlayingBarMode = .duration
     private var activeStreamingSearchQuery: String?
@@ -90,15 +100,26 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             self?.handleNowPlayingDownloadAction()
         }
 
+        screenView.canLongPressDeleteNowPlayingArtwork = { [weak self] in
+            guard let self = self,
+                  self.isNowPlayingActive,
+                  self.currentQueue.indices.contains(self.currentTrackIndex) else { return false }
+            let track = self.currentQueue[self.currentTrackIndex]
+            if track.id.hasPrefix("innertube_") {
+                return IPodStreamingLibrary.shared.downloadState(for: track) == .downloaded
+            }
+            return true
+        }
+
         screenView.onNowPlayingArtworkLongPressed = { [weak self] in
             guard let self = self,
                   self.isNowPlayingActive,
                   self.currentQueue.indices.contains(self.currentTrackIndex) else { return }
-            self.handleArtworkDeleteRequest(for: self.currentQueue[self.currentTrackIndex])
+            self.handleNowPlayingArtworkDeleteRequest(for: self.currentQueue[self.currentTrackIndex])
         }
 
-        screenView.onCoverFlowArtworkLongPressed = { [weak self] track in
-            self?.handleArtworkDeleteRequest(for: track)
+        screenView.onCoverFlowPlaylistLongPressed = { [weak self] group in
+            self?.presentPlaylistCoverOptions(for: group)
         }
 
         IPodStreamingLibrary.shared.onDownloadStateChanged = { [weak self] videoId, state in
@@ -113,7 +134,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         IPodStreamingLibrary.shared.onDownloadCompleted = { [weak self] _, success, errorMessage in
             guard let self = self else { return }
             if success {
-                self.screenView.showStatusBanner("Saved to Music")
+                self.screenView.showStatusBanner("Saved to Library")
             } else {
                 let reason = errorMessage ?? "Try again"
                 self.screenView.showStatusBanner("Download failed: \(reason)")
@@ -161,7 +182,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         IPodMusicLibrary.shared.requestAccessAndLoad { [weak self] in
             guard let self = self, !self.isNowPlayingActive, let top = self.menuStack.last else { return }
             switch top.node {
-            case .allSongs, .playlists, .playlistTracks:
+            case .allSongs, .playlists, .playlistTracks, .playlistSongPicker:
                 let preservedIdx = self.screenView.selectedIndex
                 self.renderTopMenu(restoreIndex: preservedIdx)
             default:
@@ -362,17 +383,17 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         clickWheel.applyTheme(theme)
 
         switch theme {
-        case .darkPod:
+        case .obsidian:
             bodyGradient.colors = [
-                UIColor(red: 0.125, green: 0.125, blue: 0.140, alpha: 1.0).cgColor,
-                UIColor(red: 0.095, green: 0.095, blue: 0.110, alpha: 1.0).cgColor
+                UIColor(red: 0.225, green: 0.225, blue: 0.250, alpha: 1.0).cgColor,
+                UIColor(red: 0.175, green: 0.175, blue: 0.200, alpha: 1.0).cgColor
             ]
-        case .sepiaPod:
+        case .sandstone:
             bodyGradient.colors = [
                 UIColor(red: 0.90, green: 0.85, blue: 0.76, alpha: 1.0).cgColor,
                 UIColor(red: 0.80, green: 0.74, blue: 0.63, alpha: 1.0).cgColor
             ]
-        case .classicBlue:
+        case .glacier:
             bodyGradient.colors = [
                 UIColor(red: 0.865, green: 0.870, blue: 0.880, alpha: 1.0).cgColor,
                 UIColor(red: 0.805, green: 0.812, blue: 0.825, alpha: 1.0).cgColor
@@ -388,7 +409,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             mirrorContainerView.alpha = 0.0
             return
         }
-        let isDark = (screenView.theme == .darkPod)
+        let isDark = (screenView.theme == .obsidian)
         ambientGlowImageView.tintColor = color
         if !hasFinishedLaunchBoot {
             ambientGlowImageView.alpha = isDark ? 0.14 : 0.08
@@ -411,7 +432,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             }
         }
 
-        let glowColor = extractDominantColor(from: reflectionImage) ?? (screenView.theme == .darkPod
+        let glowColor = extractDominantColor(from: reflectionImage) ?? (screenView.theme == .obsidian
             ? UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0)
             : UIColor(red: 0.62, green: 0.42, blue: 0.22, alpha: 1.0))
 
@@ -514,6 +535,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             confirmTitle: "Search",
             cancelTitle: "Cancel",
             returnKeyType: .search,
+            showButtons: false,
+            hintText: nil,
             onConfirm: { [weak self] raw in
                 let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !query.isEmpty else { return }
@@ -640,18 +663,28 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
     }
 
     // MARK: - Menu Navigation Engine
+    private var hasActivePlaybackSession: Bool {
+        return !currentQueue.isEmpty && currentQueue.indices.contains(currentTrackIndex) && player != nil
+    }
+
+    private func rootMenuEntries() -> [(action: IPodRootMenuAction, row: IPodMenuRow)] {
+        var entries: [(IPodRootMenuAction, IPodMenuRow)] = []
+        if hasActivePlaybackSession {
+            entries.append((.nowPlaying, IPodMenuRow(title: "Now Playing", hasSubmenu: true)))
+        }
+        entries.append((.offlineMusic, IPodMenuRow(title: "Library", hasSubmenu: true)))
+        entries.append((.streaming, IPodMenuRow(title: "Streaming", hasSubmenu: true)))
+        entries.append((.settings, IPodMenuRow(title: "Settings", hasSubmenu: true)))
+        return entries
+    }
+
     private func rows(for node: IPodMenuNode) -> (title: String, items: [IPodMenuRow]) {
         switch node {
         case .root:
-            return ("iPod", [
-                IPodMenuRow(title: "Music", hasSubmenu: true),
-                IPodMenuRow(title: "Streaming", hasSubmenu: true),
-                IPodMenuRow(title: "Now Playing", hasSubmenu: true),
-                IPodMenuRow(title: "Settings", hasSubmenu: true)
-            ])
+            return ("iPod", rootMenuEntries().map { $0.row })
 
         case .music:
-            return ("Music", [
+            return ("Library", [
                 IPodMenuRow(title: "Playlists", hasSubmenu: true),
                 IPodMenuRow(title: "Songs", hasSubmenu: true)
             ])
@@ -661,16 +694,14 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             return ("Streaming", pageData.tracks.map { IPodMenuRow(title: $0.title, hasSubmenu: false) })
 
         case .playlists:
-            var items = [IPodMenuRow(title: "+ New Playlist...", hasSubmenu: false)]
-            let pls = IPodMusicLibrary.shared.playlists
-            items.append(contentsOf: pls.map { IPodMenuRow(title: $0.name, hasSubmenu: true, valueBadge: "\($0.tracks.count)") })
-            return ("Playlists", items)
+            return ("Playlists", [])
 
         case .playlistTracks(let group):
-            if group.tracks.isEmpty {
-                return (group.name, [IPodMenuRow(title: "Empty playlist", hasSubmenu: false)])
-            }
-            return (group.name, group.tracks.map { IPodMenuRow(title: $0.title, hasSubmenu: false) })
+            return (group.name, [])
+
+        case .playlistSongPicker(let playlistId):
+            let name = IPodMusicLibrary.shared.playlist(withId: playlistId)?.name ?? "Select Songs"
+            return (name, [])
 
         case .allSongs:
             let songs = IPodMusicLibrary.shared.allTracks
@@ -732,6 +763,52 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             return
         }
 
+        if case .playlists = top.node {
+            let pls = IPodMusicLibrary.shared.playlists
+            screenView.showPlaylistsCoverFlow(
+                title: "Playlists",
+                playlists: pls,
+                selectedIndex: restoreIndex,
+                transitionDirection: transitionDirection
+            )
+            return
+        }
+
+        if case .playlistTracks(let group) = top.node {
+            let latestGroup = IPodMusicLibrary.shared.playlist(withId: group.id) ?? group
+            screenView.showSongsCoverFlow(
+                title: latestGroup.name,
+                tracks: latestGroup.tracks,
+                selectedIndex: restoreIndex,
+                animateFromNowPlaying: animateFromNowPlaying,
+                showStreamingRefresh: false,
+                isPickerMode: false,
+                emptyTitle: "No Songs",
+                emptySubtitle: "Hold Center to add songs",
+                transitionDirection: transitionDirection
+            )
+            return
+        }
+
+        if case .playlistSongPicker(let playlistId) = top.node {
+            let songs = IPodMusicLibrary.shared.allTracks
+            let group = IPodMusicLibrary.shared.playlist(withId: playlistId)
+            let selectedIds = Set((group?.tracks ?? []).map { $0.id })
+            screenView.showSongsCoverFlow(
+                title: group?.name ?? "Select Songs",
+                tracks: songs,
+                selectedIndex: restoreIndex,
+                animateFromNowPlaying: false,
+                showStreamingRefresh: false,
+                isPickerMode: true,
+                pickerSelectedTrackIds: selectedIds,
+                emptyTitle: "No Songs",
+                emptySubtitle: "Sync music to Library/Documents",
+                transitionDirection: transitionDirection
+            )
+            return
+        }
+
         if case .streamingSongs(let pageIndex) = top.node {
             let baseTitle = activeStreamingSearchQuery ?? "Streaming"
             if IPodStreamingLibrary.shared.isFetchingSongs {
@@ -785,61 +862,98 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         renderTopMenu(restoreIndex: 0, transitionDirection: 1)
     }
 
-    // MARK: - Create Playlist Synced to Apple Music
+    // MARK: - Create & Customize Playlists
     private func presentCreatePlaylistDialog() {
         screenView.presentLCDTextInputModal(
             title: "New Playlist",
-            message: "New playlist name:",
+            message: "Playlist name:",
             placeholder: "",
-            confirmTitle: "Choose Songs",
+            confirmTitle: "Create",
             cancelTitle: "Cancel",
-            returnKeyType: .next,
-            secondaryTitle: "Create Empty",
+            returnKeyType: .done,
+            showButtons: false,
+            hintText: nil,
             onConfirm: { [weak self] raw in
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                let name = trimmed.isEmpty ? "iPod Playlist" : trimmed
-                self?.presentTrackSelectionForNewPlaylist(playlistName: name)
-            },
-            onSecondary: { [weak self] raw in
-                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                let name = trimmed.isEmpty ? "iPod Playlist" : trimmed
-                IPodMusicLibrary.shared.createNativePlaylist(name: name, tracksToAdd: []) { _ in
-                    self?.renderTopMenu(restoreIndex: 1)
+                guard !trimmed.isEmpty else { return }
+                IPodMusicLibrary.shared.createPlaylist(name: trimmed) { created in
+                    guard let self = self else { return }
+                    let targetIdx: Int
+                    if let created = created,
+                       let plsIdx = IPodMusicLibrary.shared.playlists.firstIndex(where: { $0.id == created.id }) {
+                        targetIdx = plsIdx + 1
+                    } else {
+                        targetIdx = 1
+                    }
+                    if !self.menuStack.isEmpty, case .playlists = self.menuStack[self.menuStack.count - 1].node {
+                        self.menuStack[self.menuStack.count - 1].selectedIndex = targetIdx
+                        self.renderTopMenu(restoreIndex: targetIdx)
+                    }
+                    self.screenView.showStatusBanner("Playlist created")
                 }
             }
         )
     }
 
-    private func presentTrackSelectionForNewPlaylist(playlistName: String) {
-        let allSongs = IPodMusicLibrary.shared.allTracks
-        guard !allSongs.isEmpty else {
-            IPodMusicLibrary.shared.createNativePlaylist(name: playlistName, tracksToAdd: []) { [weak self] _ in
-                self?.renderTopMenu(restoreIndex: 1)
-            }
-            return
-        }
-
-        let candidateTracks = Array(allSongs.prefix(15))
-        let itemTitles = candidateTracks.map { "\($0.title) - \($0.artist)" }
+    private func presentPlaylistCoverOptions(for group: IPodPlaylistGroup) {
+        pendingCoverEditPlaylistId = group.id
         screenView.presentLCDListPickerModal(
-            title: "Add to \"\(playlistName)\"",
-            message: "Select a song to add:",
-            items: itemTitles,
-            secondaryTitle: "Create Without Songs",
-            cancelTitle: "Cancel",
-            onSelectItem: { [weak self] selectedIdx in
-                guard candidateTracks.indices.contains(selectedIdx) else { return }
-                let chosen = candidateTracks[selectedIdx]
-                IPodMusicLibrary.shared.createNativePlaylist(name: playlistName, tracksToAdd: [chosen]) { _ in
-                    self?.renderTopMenu(restoreIndex: 1)
-                }
-            },
-            onSecondary: { [weak self] in
-                IPodMusicLibrary.shared.createNativePlaylist(name: playlistName, tracksToAdd: []) { _ in
-                    self?.renderTopMenu(restoreIndex: 1)
+            title: "Playlist Cover",
+            message: group.name,
+            items: ["Choose Color", "Photo Library", "Browse Files"],
+            secondaryTitle: nil,
+            showButtons: false,
+            hintText: nil,
+            onSelectItem: { [weak self] pickedIdx in
+                guard let self = self else { return }
+                switch pickedIdx {
+                case 0:
+                    self.presentPlaylistColorPicker(for: group)
+                case 1:
+                    self.presentPlaylistPhotoLibraryPicker()
+                case 2:
+                    self.presentPlaylistDocumentPicker()
+                default:
+                    break
                 }
             }
         )
+    }
+
+    private func presentPlaylistColorPicker(for group: IPodPlaylistGroup) {
+        let presets = IPodMusicLibrary.colorPresets
+        screenView.presentLCDListPickerModal(
+            title: "Album Color",
+            message: group.name,
+            items: presets.map { $0.name },
+            secondaryTitle: nil,
+            showButtons: false,
+            hintText: nil,
+            onSelectItem: { [weak self] colorIdx in
+                guard let self = self, presets.indices.contains(colorIdx) else { return }
+                IPodMusicLibrary.shared.setPlaylistCoverColor(playlistId: group.id, preset: presets[colorIdx])
+                self.screenView.showStatusBanner("Cover updated")
+            }
+        )
+    }
+
+    private func presentPlaylistPhotoLibraryPicker() {
+        guard UIImagePickerController.isSourceTypeAvailable(.photoLibrary) else {
+            screenView.showStatusBanner("Photo library unavailable")
+            return
+        }
+        let picker = UIImagePickerController()
+        picker.sourceType = .photoLibrary
+        picker.allowsEditing = true
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+
+    private func presentPlaylistDocumentPicker() {
+        let docPicker = UIDocumentPickerViewController(documentTypes: ["public.image"], in: .import)
+        docPicker.delegate = self
+        docPicker.allowsMultipleSelection = false
+        present(docPicker, animated: true)
     }
 
     // MARK: - ClickWheelDelegate
@@ -918,9 +1032,31 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             renderTopMenu(restoreIndex: activeIndex, animateFromNowPlaying: true)
             return
         }
+        if let top = menuStack.last, case .streamingSongs = top.node,
+           let query = activeStreamingSearchQuery, !query.isEmpty {
+            activeStreamingSearchQuery = nil
+            if IPodStreamingLibrary.shared.restoreMainCatalogAfterSearch() {
+                menuStack[menuStack.count - 1] = (.streamingSongs(pageIndex: 0), 1)
+                renderTopMenu(restoreIndex: 1, transitionDirection: -1)
+            } else {
+                menuStack[menuStack.count - 1] = (.streamingSongs(pageIndex: 0), 0)
+                loadStreamingCatalog(showLoading: true, transitionDirection: -1)
+            }
+            return
+        }
         if menuStack.count > 1 {
             menuStack.removeLast()
-            let prevIndex = menuStack.last?.selectedIndex ?? 0
+            var prevIndex = menuStack.last?.selectedIndex ?? 0
+            if let top = menuStack.last, case .root = top.node {
+                let entries = rootMenuEntries()
+                if let action = lastSelectedRootAction,
+                   let mappedIdx = entries.firstIndex(where: { $0.action == action }) {
+                    prevIndex = mappedIdx
+                } else {
+                    prevIndex = min(max(0, prevIndex), max(0, entries.count - 1))
+                }
+                menuStack[menuStack.count - 1].selectedIndex = prevIndex
+            }
             renderTopMenu(restoreIndex: prevIndex, transitionDirection: -1)
         }
     }
@@ -929,6 +1065,34 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         screenView.dismissBootOverlayImmediatelyIfNeeded()
         guard !screenView.isModalPresented, !isWheelTimerMode else { return }
         pendingWheelSeekTarget = nil
+
+        if !isNowPlayingActive, let top = menuStack.last {
+            switch top.node {
+            case .allSongs:
+                let songs = IPodMusicLibrary.shared.allTracks
+                if let trackIdx = screenView.selectedCoverTrackIndex, songs.indices.contains(trackIdx) {
+                    handleCoverFlowSongDeleteRequest(for: songs[trackIdx])
+                }
+                return
+
+            case .streamingSongs, .playlistSongPicker:
+                return
+
+            case .playlists:
+                if let group = screenView.selectedPlaylistGroup {
+                    pushMenu(.playlistSongPicker(playlistId: group.id))
+                }
+                return
+
+            case .playlistTracks(let group):
+                pushMenu(.playlistSongPicker(playlistId: group.id))
+                return
+
+            case .root, .music, .settings:
+                break
+            }
+        }
+
         enterWheelTimerMode()
     }
 
@@ -960,24 +1124,27 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
 
         switch top.node {
         case .root:
-            if idx == 0 {
+            let entries = rootMenuEntries()
+            guard entries.indices.contains(idx) else { break }
+            let selectedAction = entries[idx].action
+            lastSelectedRootAction = selectedAction
+            switch selectedAction {
+            case .nowPlaying:
+                if hasActivePlaybackSession {
+                    if !menuStack.isEmpty {
+                        menuStack[menuStack.count - 1].selectedIndex = idx
+                    }
+                    openNowPlayingScreen(animateFromCoverFlow: false, animateFromMenu: true)
+                }
+            case .offlineMusic:
                 if isPlaylistsMenuEnabled {
                     pushMenu(.music)
                 } else {
                     pushMenu(.allSongs)
                 }
-            } else if idx == 1 {
+            case .streaming:
                 pushMenu(.streamingSongs(pageIndex: 0))
-            } else if idx == 2 {
-                if !currentQueue.isEmpty && currentQueue.indices.contains(currentTrackIndex) {
-                    if !menuStack.isEmpty {
-                        menuStack[menuStack.count - 1].selectedIndex = idx
-                    }
-                    openNowPlayingScreen(animateFromCoverFlow: false, animateFromMenu: true)
-                } else {
-                    screenView.showStatusBanner("No song playing")
-                }
-            } else if idx == 3 {
+            case .settings:
                 pushMenu(.settings)
             }
 
@@ -1017,25 +1184,30 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             }
 
         case .playlists:
-            if idx == 0 {
+            if screenView.isNewPlaylistItemSelected {
                 presentCreatePlaylistDialog()
-            } else {
-                let pls = IPodMusicLibrary.shared.playlists
-                let plIndex = idx - 1
-                if pls.indices.contains(plIndex) {
-                    pushMenu(.playlistTracks(pls[plIndex]))
-                }
+            } else if let group = screenView.selectedPlaylistGroup {
+                pushMenu(.playlistTracks(group))
             }
 
         case .playlistTracks(let group):
-            if group.tracks.indices.contains(idx) {
-                startQueue(tracks: group.tracks, at: idx, useRelatedOrder: false)
+            let latestTracks = IPodMusicLibrary.shared.playlist(withId: group.id)?.tracks ?? group.tracks
+            if let trackIdx = screenView.selectedCoverTrackIndex, latestTracks.indices.contains(trackIdx) {
+                startQueue(tracks: latestTracks, at: trackIdx, useRelatedOrder: false)
+            }
+
+        case .playlistSongPicker(let playlistId):
+            let allSongs = IPodMusicLibrary.shared.allTracks
+            if let trackIdx = screenView.selectedCoverTrackIndex, allSongs.indices.contains(trackIdx) {
+                let track = allSongs[trackIdx]
+                let nowSelected = IPodMusicLibrary.shared.toggleTrack(track, inPlaylistId: playlistId)
+                screenView.updateCoverTrackSelection(trackId: track.id, isSelected: nowSelected)
             }
 
         case .allSongs:
             let songs = IPodMusicLibrary.shared.allTracks
-            if songs.indices.contains(idx) {
-                startQueue(tracks: songs, at: idx, useRelatedOrder: false)
+            if let trackIdx = screenView.selectedCoverTrackIndex, songs.indices.contains(trackIdx) {
+                startQueue(tracks: songs, at: trackIdx, useRelatedOrder: false)
             }
 
         case .settings:
@@ -1197,54 +1369,90 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
                 screenView.showStatusBanner("Download cancelled")
             }
         case .downloaded:
-            screenView.presentLCDConfirmModal(
-                title: "Delete Song?",
-                message: "Remove \"\(track.title)\" from Music?",
-                confirmTitle: "Delete",
-                isDestructive: true,
-                cancelTitle: "Cancel"
-            ) { [weak self] in
-                if IPodStreamingLibrary.shared.deleteDownloadedTrack(for: track) {
-                    self?.screenView.showStatusBanner("Removed from Music")
-                }
-            }
+            break
         }
     }
 
-    private func handleArtworkDeleteRequest(for track: IPodTrack) {
+    private func handleNowPlayingArtworkDeleteRequest(for track: IPodTrack) {
         if track.id.hasPrefix("innertube_") {
-            if IPodStreamingLibrary.shared.downloadState(for: track) == .downloaded {
-                screenView.presentLCDConfirmModal(
-                    title: "Delete Song?",
-                    message: "Remove \"\(track.title)\" from Music?",
-                    confirmTitle: "Delete",
-                    isDestructive: true,
-                    cancelTitle: "Cancel"
-                ) { [weak self] in
-                    if IPodStreamingLibrary.shared.deleteDownloadedTrack(for: track) {
-                        self?.screenView.showStatusBanner("Removed from Music")
+            guard IPodStreamingLibrary.shared.downloadState(for: track) == .downloaded else {
+                screenView.setNowPlayingArtworkPressed(false, animated: true)
+                return
+            }
+            screenView.presentLCDConfirmModal(
+                title: "Delete Song?",
+                message: "Remove \"\(track.title)\" from Downloads?",
+                confirmTitle: "Delete",
+                isDestructive: true,
+                cancelTitle: "Cancel",
+                showButtons: false,
+                hintText: "Center: Delete  •  MENU: Cancel",
+                onCancel: { [weak self] in
+                    self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
+                },
+                onConfirm: { [weak self] in
+                    self?.screenView.shatterNowPlayingArtwork {
+                        if IPodStreamingLibrary.shared.deleteDownloadedTrack(for: track) {
+                            self?.screenView.showStatusBanner("Removed from Downloads")
+                        }
                     }
                 }
-            } else {
-                screenView.showStatusBanner("Song not downloaded")
-            }
+            )
             return
         }
 
         guard let fileURL = track.assetURL, fileURL.isFileURL else {
+            screenView.setNowPlayingArtworkPressed(false, animated: true)
             screenView.showStatusBanner("Apple Music tracks cannot be deleted")
             return
         }
 
         screenView.presentLCDConfirmModal(
             title: "Delete Song?",
-            message: "Remove \"\(track.title)\" from Music?",
+            message: "Remove \"\(track.title)\" from Library?",
             confirmTitle: "Delete",
             isDestructive: true,
-            cancelTitle: "Cancel"
-        ) { [weak self] in
-            self?.deleteLocalMusicTrack(expectedTrackId: track.id, fileURL: fileURL)
+            cancelTitle: "Cancel",
+            showButtons: false,
+            hintText: "Center: Delete  •  MENU: Cancel",
+            onCancel: { [weak self] in
+                self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
+            },
+            onConfirm: { [weak self] in
+                self?.screenView.shatterNowPlayingArtwork {
+                    self?.deleteLocalMusicTrack(expectedTrackId: track.id, fileURL: fileURL)
+                }
+            }
+        )
+    }
+
+    private func handleCoverFlowSongDeleteRequest(for track: IPodTrack) {
+        guard let fileURL = track.assetURL, fileURL.isFileURL else {
+            screenView.showStatusBanner("Apple Music tracks cannot be deleted")
+            return
         }
+
+        let haptic = UIImpactFeedbackGenerator(style: .medium)
+        haptic.impactOccurred()
+        screenView.setCenteredCoverFlowArtworkPressed(true, animated: true)
+
+        screenView.presentLCDConfirmModal(
+            title: "Delete Song?",
+            message: "Remove \"\(track.title)\" from Library?",
+            confirmTitle: "Delete",
+            isDestructive: true,
+            cancelTitle: "Cancel",
+            showButtons: false,
+            hintText: "Center: Delete  •  MENU: Cancel",
+            onCancel: { [weak self] in
+                self?.screenView.setCenteredCoverFlowArtworkPressed(false, animated: true)
+            },
+            onConfirm: { [weak self] in
+                self?.screenView.shatterCenteredCoverFlowArtwork {
+                    self?.deleteLocalMusicTrack(expectedTrackId: track.id, fileURL: fileURL)
+                }
+            }
+        )
     }
 
     private func deleteLocalMusicTrack(expectedTrackId: String, fileURL: URL) {
@@ -1276,7 +1484,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             renderTopMenu(restoreIndex: preservedIdx)
         }
 
-        screenView.showStatusBanner("Removed from Music")
+        screenView.showStatusBanner("Removed from Library")
     }
 
     private func handleMusicLibraryUpdated() {
@@ -1287,7 +1495,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
 
         if !isNowPlayingActive, let top = menuStack.last {
             switch top.node {
-            case .allSongs, .playlists, .playlistTracks:
+            case .allSongs, .playlists, .playlistTracks, .playlistSongPicker:
                 renderTopMenu(restoreIndex: max(0, screenView.selectedIndex))
             default:
                 break
@@ -1298,10 +1506,16 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
     private func refreshPlaylistNodesInMenuStack() {
         for i in menuStack.indices {
             if case .playlistTracks(let group) = menuStack[i].node {
-                if let refreshed = IPodMusicLibrary.shared.playlists.first(where: { $0.name == group.name }) {
+                if let refreshed = IPodMusicLibrary.shared.playlist(withId: group.id) {
                     menuStack[i].node = .playlistTracks(refreshed)
                 } else {
-                    let emptyGroup = IPodPlaylistGroup(name: group.name, tracks: [], nativePlaylist: group.nativePlaylist)
+                    let emptyGroup = IPodPlaylistGroup(
+                        id: group.id,
+                        name: group.name,
+                        tracks: [],
+                        nativePlaylist: group.nativePlaylist,
+                        coverImage: group.coverImage
+                    )
                     menuStack[i].node = .playlistTracks(emptyGroup)
                 }
             }
@@ -1331,6 +1545,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
             updateAmbientGlow(from: nil)
             if isNowPlayingActive {
                 renderTopMenu(restoreIndex: 0, animateFromNowPlaying: true)
+            } else if let top = menuStack.last, case .root = top.node {
+                let entries = rootMenuEntries()
+                let clampedIdx = min(max(0, screenView.selectedIndex), max(0, entries.count - 1))
+                renderTopMenu(restoreIndex: clampedIdx)
             }
             return
         }
@@ -1957,6 +2175,53 @@ class IPodViewController: UIViewController, ClickWheelDelegate {
         cc.previousTrackCommand.addTarget { [weak self] _ in
             self?.playPreviousTrack()
             return .success
+        }
+    }
+
+    // MARK: - Playlist Cover Image Pickers
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        pendingCoverEditPlaylistId = nil
+        picker.dismiss(animated: true)
+    }
+
+    func imagePickerController(
+        _ picker: UIImagePickerController,
+        didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+    ) {
+        let chosenImage = (info[.editedImage] as? UIImage) ?? (info[.originalImage] as? UIImage)
+        let pid = pendingCoverEditPlaylistId
+        pendingCoverEditPlaylistId = nil
+        picker.dismiss(animated: true) { [weak self] in
+            guard let self = self, let pid = pid, let img = chosenImage else { return }
+            if IPodMusicLibrary.shared.setPlaylistCoverImage(playlistId: pid, image: img) {
+                self.screenView.showStatusBanner("Cover updated")
+            } else {
+                self.screenView.showStatusBanner("Failed to save cover")
+            }
+        }
+    }
+
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        pendingCoverEditPlaylistId = nil
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        let pid = pendingCoverEditPlaylistId
+        pendingCoverEditPlaylistId = nil
+        guard let pid = pid, let url = urls.first else { return }
+
+        let didStartScope = url.startAccessingSecurityScopedResource()
+        defer {
+            if didStartScope { url.stopAccessingSecurityScopedResource() }
+        }
+        guard let data = try? Data(contentsOf: url), let img = UIImage(data: data) else {
+            screenView.showStatusBanner("Invalid image file")
+            return
+        }
+        if IPodMusicLibrary.shared.setPlaylistCoverImage(playlistId: pid, image: img) {
+            screenView.showStatusBanner("Cover updated")
+        } else {
+            screenView.showStatusBanner("Failed to save cover")
         }
     }
 }

@@ -191,6 +191,7 @@ final class IPodStreamingLibrary {
     static let pageSize: Int = 50
 
     private(set) var allStreamingTracks: [IPodTrack] = []
+    private var mainCatalogTracksBeforeSearch: [IPodTrack] = []
     private(set) var isFetchingSongs: Bool = false
     private(set) var lastFetchWasNetworkError: Bool = false
     var onTrackArtworkLoaded: ((String, UIImage) -> Void)?
@@ -1115,11 +1116,20 @@ final class IPodStreamingLibrary {
                 self.lastFetchWasNetworkError = tracks.isEmpty && !anyHTTP200
                 for (k, v) in idMap { self.videoIdByTrackId[k] = v }
                 for (k, v) in thumbMap { self.thumbnailURLByTrackId[k] = v }
+                self.mainCatalogTracksBeforeSearch = tracks
                 self.allStreamingTracks = tracks
                 self.loadLowResThumbnailsAsync(for: self.allStreamingTracks, updateMainCatalog: true)
                 completion(!tracks.isEmpty)
             }
         }
+    }
+
+    @discardableResult
+    func restoreMainCatalogAfterSearch() -> Bool {
+        guard !mainCatalogTracksBeforeSearch.isEmpty else { return false }
+        allStreamingTracks = mainCatalogTracksBeforeSearch
+        loadLowResThumbnailsAsync(for: allStreamingTracks, updateMainCatalog: true)
+        return true
     }
 
     private func collectSongsBatch(

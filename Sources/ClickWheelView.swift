@@ -34,7 +34,7 @@ class ClickWheelView: UIView {
     private let prevIconView = UIImageView()
     private let playPauseIconView = UIImageView()
 
-    private var currentTheme: IPodColorTheme = .darkPod
+    private var currentTheme: IPodColorTheme = .obsidian
     private var sleepSetMinutes: Int = 0
     private var sleepElapsedSeconds: Int = 0
     private var isSleepTimerActive: Bool = false
@@ -52,7 +52,7 @@ class ClickWheelView: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         setupWheel()
-        applyTheme(.darkPod)
+        applyTheme(.obsidian)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -159,17 +159,17 @@ class ClickWheelView: UIView {
         currentTheme = theme
         let iconTint: UIColor
         switch theme {
-        case .darkPod:
+        case .obsidian:
             wheelLayer.fillColor = UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0).cgColor
             centerButton.backgroundColor = UIColor(red: 0.15, green: 0.15, blue: 0.17, alpha: 1.0)
             iconTint = UIColor(white: 0.90, alpha: 1.0)
 
-        case .sepiaPod:
+        case .sandstone:
             wheelLayer.fillColor = UIColor(red: 0.96, green: 0.93, blue: 0.87, alpha: 1.0).cgColor
             centerButton.backgroundColor = UIColor(red: 0.86, green: 0.80, blue: 0.70, alpha: 1.0)
             iconTint = UIColor(red: 0.34, green: 0.25, blue: 0.16, alpha: 1.0)
 
-        case .classicBlue:
+        case .glacier:
             wheelLayer.fillColor = UIColor(white: 0.96, alpha: 1.0).cgColor
             centerButton.backgroundColor = UIColor(white: 0.84, alpha: 1.0)
             iconTint = UIColor(white: 0.32, alpha: 1.0)
@@ -193,17 +193,17 @@ class ClickWheelView: UIView {
 
     private func centerButtonTextColor() -> UIColor {
         switch currentTheme {
-        case .darkPod:     return UIColor(white: 0.94, alpha: 1.0)
-        case .sepiaPod:    return UIColor(red: 0.28, green: 0.19, blue: 0.11, alpha: 1.0)
-        case .classicBlue: return UIColor(white: 0.16, alpha: 1.0)
+        case .obsidian:  return UIColor(white: 0.94, alpha: 1.0)
+        case .sandstone: return UIColor(red: 0.28, green: 0.19, blue: 0.11, alpha: 1.0)
+        case .glacier:   return UIColor(white: 0.16, alpha: 1.0)
         }
     }
 
     private func centerButtonIconTintColor() -> UIColor {
         switch currentTheme {
-        case .darkPod:     return UIColor(white: 0.78, alpha: 1.0)
-        case .sepiaPod:    return UIColor(red: 0.42, green: 0.31, blue: 0.20, alpha: 1.0)
-        case .classicBlue: return UIColor(white: 0.34, alpha: 1.0)
+        case .obsidian:  return UIColor(white: 0.78, alpha: 1.0)
+        case .sandstone: return UIColor(red: 0.42, green: 0.31, blue: 0.20, alpha: 1.0)
+        case .glacier:   return UIColor(white: 0.34, alpha: 1.0)
         }
     }
 
@@ -215,12 +215,12 @@ class ClickWheelView: UIView {
     private func renderSleepTimer(previousSetMinutes: Int, animated: Bool) {
         let accent = currentTheme.highlightTop
         timerTicksLayer.strokeColor = centerButtonIconTintColor().withAlphaComponent(0.32).cgColor
-        timerTrackLayer.strokeColor = (currentTheme == .darkPod
+        timerTrackLayer.strokeColor = (currentTheme == .obsidian
             ? UIColor(white: 1.0, alpha: 0.14)
             : UIColor(white: 0.0, alpha: 0.11)).cgColor
         timerArcLayer.strokeColor = accent.cgColor
 
-        if currentTheme == .darkPod {
+        if currentTheme == .obsidian {
             timerArcLayer.shadowColor = accent.cgColor
             timerArcLayer.shadowRadius = 6.0
             timerArcLayer.shadowOpacity = (sleepSetMinutes > 0) ? 0.65 : 0.0

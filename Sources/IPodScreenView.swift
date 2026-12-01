@@ -6,79 +6,79 @@ enum IPodNowPlayingBarMode {
 }
 
 enum IPodColorTheme: CaseIterable {
-    case darkPod
-    case sepiaPod
-    case classicBlue
+    case obsidian
+    case sandstone
+    case glacier
 
     var displayName: String {
         switch self {
-        case .darkPod:     return "Obsidian"
-        case .sepiaPod:    return "Sandstone"
-        case .classicBlue: return "Glacier"
+        case .obsidian:  return "Obsidian"
+        case .sandstone: return "Sandstone"
+        case .glacier:   return "Glacier"
         }
     }
 
     var storageKey: String {
         switch self {
-        case .darkPod:     return "darkPod"
-        case .sepiaPod:    return "sepiaPod"
-        case .classicBlue: return "classicBlue"
+        case .obsidian:  return "obsidian"
+        case .sandstone: return "sandstone"
+        case .glacier:   return "glacier"
         }
     }
 
     static func from(storageKey: String?) -> IPodColorTheme {
         switch storageKey {
-        case "sepiaPod":    return .sepiaPod
-        case "classicBlue": return .classicBlue
-        default:            return .darkPod
+        case "sandstone": return .sandstone
+        case "glacier":   return .glacier
+        default:          return .obsidian
         }
     }
 
     var bootAppleLogoColor: UIColor {
         switch self {
-        case .darkPod:     return .white
-        case .classicBlue: return .black
-        case .sepiaPod:    return UIColor(red: 0.42, green: 0.25, blue: 0.12, alpha: 1.0)
+        case .obsidian:  return .white
+        case .glacier:   return .black
+        case .sandstone: return UIColor(red: 0.42, green: 0.25, blue: 0.12, alpha: 1.0)
         }
     }
 
     var screenBackground: UIColor {
         switch self {
-        case .darkPod:     return UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0)
-        case .sepiaPod:    return UIColor(red: 0.96, green: 0.92, blue: 0.83, alpha: 1.0)
-        case .classicBlue: return UIColor(red: 0.96, green: 0.97, blue: 0.99, alpha: 1.0)
+        case .obsidian:  return UIColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1.0)
+        case .sandstone: return UIColor(red: 0.96, green: 0.92, blue: 0.83, alpha: 1.0)
+        case .glacier:   return UIColor(red: 0.96, green: 0.97, blue: 0.99, alpha: 1.0)
         }
     }
 
     var primaryText: UIColor {
         switch self {
-        case .darkPod:     return UIColor(white: 0.96, alpha: 1.0)
-        case .sepiaPod:    return UIColor(red: 0.24, green: 0.17, blue: 0.10, alpha: 1.0)
-        case .classicBlue: return UIColor(white: 0.10, alpha: 1.0)
+        case .obsidian:  return UIColor(white: 0.96, alpha: 1.0)
+        case .sandstone: return UIColor(red: 0.24, green: 0.17, blue: 0.10, alpha: 1.0)
+        case .glacier:   return UIColor(white: 0.10, alpha: 1.0)
         }
     }
 
     var secondaryText: UIColor {
         switch self {
-        case .darkPod:     return UIColor(white: 0.62, alpha: 1.0)
-        case .sepiaPod:    return UIColor(red: 0.48, green: 0.37, blue: 0.25, alpha: 1.0)
-        case .classicBlue: return UIColor(white: 0.42, alpha: 1.0)
+        case .obsidian:  return UIColor(white: 0.62, alpha: 1.0)
+        case .sandstone: return UIColor(red: 0.48, green: 0.37, blue: 0.25, alpha: 1.0)
+        case .glacier:   return UIColor(white: 0.42, alpha: 1.0)
         }
     }
 
     var highlightTop: UIColor {
         switch self {
-        case .darkPod:     return UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0)
-        case .sepiaPod:    return UIColor(red: 0.62, green: 0.42, blue: 0.22, alpha: 1.0)
-        case .classicBlue: return UIColor(red: 0.24, green: 0.56, blue: 0.94, alpha: 1.0)
+        case .obsidian:  return UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0)
+        case .sandstone: return UIColor(red: 0.62, green: 0.42, blue: 0.22, alpha: 1.0)
+        case .glacier:   return UIColor(red: 0.24, green: 0.56, blue: 0.94, alpha: 1.0)
         }
     }
 
     var highlightBottom: UIColor {
         switch self {
-        case .darkPod:     return UIColor(red: 0.14, green: 0.36, blue: 0.74, alpha: 1.0)
-        case .sepiaPod:    return UIColor(red: 0.44, green: 0.28, blue: 0.13, alpha: 1.0)
-        case .classicBlue: return UIColor(red: 0.11, green: 0.38, blue: 0.80, alpha: 1.0)
+        case .obsidian:  return UIColor(red: 0.14, green: 0.36, blue: 0.74, alpha: 1.0)
+        case .sandstone: return UIColor(red: 0.44, green: 0.28, blue: 0.13, alpha: 1.0)
+        case .glacier:   return UIColor(red: 0.11, green: 0.38, blue: 0.80, alpha: 1.0)
         }
     }
 }
@@ -186,7 +186,7 @@ class IPodMenuCell: UITableViewCell {
         arrowLabel.isHidden = !row.hasSubmenu || hasBadge
 
         if isModernSettings {
-            cardBackground.backgroundColor = theme == .darkPod
+            cardBackground.backgroundColor = theme == .obsidian
                 ? UIColor(white: 1.0, alpha: 0.06)
                 : UIColor(white: 0.0, alpha: 0.045)
         } else {
@@ -213,9 +213,9 @@ class IPodMenuCell: UITableViewCell {
             if let isOn = row.isPositiveToggle {
                 let offBg: UIColor
                 switch theme {
-                case .darkPod:     offBg = UIColor(white: 1.0, alpha: 0.12)
-                case .sepiaPod:    offBg = theme.highlightTop.withAlphaComponent(0.14)
-                case .classicBlue: offBg = UIColor(white: 0.0, alpha: 0.09)
+                case .obsidian:  offBg = UIColor(white: 1.0, alpha: 0.12)
+                case .sandstone: offBg = theme.highlightTop.withAlphaComponent(0.14)
+                case .glacier:   offBg = UIColor(white: 0.0, alpha: 0.09)
                 }
                 badgeContainer.backgroundColor = isOn ? theme.highlightTop : offBg
                 badgeLabel.textColor = isOn ? .white : theme.secondaryText
@@ -241,6 +241,8 @@ class IPodCoverFlowCell: UICollectionViewCell {
     let coverImageView = UIImageView()
     let reflectionImageView = UIImageView()
     private let reflectionMask = CAGradientLayer()
+    private let selectionDimView = UIView()
+    private let selectionCheckBadge = UIImageView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -253,6 +255,22 @@ class IPodCoverFlowCell: UICollectionViewCell {
         coverImageView.layer.borderColor = nil
         coverImageView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(coverImageView)
+
+        selectionDimView.backgroundColor = UIColor.black.withAlphaComponent(0.46)
+        selectionDimView.isHidden = true
+        selectionDimView.alpha = 0.0
+        selectionDimView.translatesAutoresizingMaskIntoConstraints = false
+        coverImageView.addSubview(selectionDimView)
+
+        selectionCheckBadge.contentMode = .scaleAspectFit
+        selectionCheckBadge.isHidden = true
+        selectionCheckBadge.alpha = 0.0
+        selectionCheckBadge.layer.shadowColor = UIColor.black.cgColor
+        selectionCheckBadge.layer.shadowOpacity = 0.40
+        selectionCheckBadge.layer.shadowRadius = 4.0
+        selectionCheckBadge.layer.shadowOffset = CGSize(width: 0, height: 1.5)
+        selectionCheckBadge.translatesAutoresizingMaskIntoConstraints = false
+        coverImageView.addSubview(selectionCheckBadge)
 
         reflectionImageView.contentMode = .scaleAspectFill
         reflectionImageView.clipsToBounds = true
@@ -275,6 +293,16 @@ class IPodCoverFlowCell: UICollectionViewCell {
             coverImageView.widthAnchor.constraint(equalToConstant: 100),
             coverImageView.heightAnchor.constraint(equalToConstant: 100),
 
+            selectionDimView.topAnchor.constraint(equalTo: coverImageView.topAnchor),
+            selectionDimView.bottomAnchor.constraint(equalTo: coverImageView.bottomAnchor),
+            selectionDimView.leadingAnchor.constraint(equalTo: coverImageView.leadingAnchor),
+            selectionDimView.trailingAnchor.constraint(equalTo: coverImageView.trailingAnchor),
+
+            selectionCheckBadge.centerXAnchor.constraint(equalTo: coverImageView.centerXAnchor),
+            selectionCheckBadge.centerYAnchor.constraint(equalTo: coverImageView.centerYAnchor),
+            selectionCheckBadge.widthAnchor.constraint(equalToConstant: 30),
+            selectionCheckBadge.heightAnchor.constraint(equalToConstant: 30),
+
             reflectionImageView.topAnchor.constraint(equalTo: coverImageView.bottomAnchor, constant: 1),
             reflectionImageView.centerXAnchor.constraint(equalTo: coverImageView.centerXAnchor),
             reflectionImageView.widthAnchor.constraint(equalToConstant: 100),
@@ -282,15 +310,112 @@ class IPodCoverFlowCell: UICollectionViewCell {
         ])
     }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        coverImageView.transform = .identity
+        coverImageView.alpha = 1.0
+        reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
+        reflectionImageView.alpha = 0.34
+        selectionDimView.isHidden = true
+        selectionDimView.alpha = 0.0
+        selectionCheckBadge.isHidden = true
+        selectionCheckBadge.alpha = 0.0
+        selectionCheckBadge.transform = .identity
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         reflectionMask.frame = reflectionImageView.bounds
     }
 
-    func configure(image: UIImage?, showReflection: Bool = true) {
+    func configure(
+        image: UIImage?,
+        showReflection: Bool = true,
+        isPickerSelected: Bool = false,
+        accentColor: UIColor = .systemBlue
+    ) {
+        coverImageView.transform = .identity
+        coverImageView.alpha = 1.0
         coverImageView.image = image
         reflectionImageView.isHidden = !showReflection
+        reflectionImageView.alpha = showReflection ? 0.34 : 0.0
+        reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
         reflectionImageView.image = showReflection ? image : nil
+        setSelectionOverlay(isSelected: isPickerSelected, accentColor: accentColor, animated: false)
+    }
+
+    func setSelectionOverlay(isSelected: Bool, accentColor: UIColor, animated: Bool) {
+        if isSelected {
+            selectionCheckBadge.image = makeCheckBadgeImage(accentColor: accentColor)
+        }
+        let applyState = {
+            self.selectionDimView.isHidden = !isSelected
+            self.selectionDimView.alpha = isSelected ? 1.0 : 0.0
+            self.selectionCheckBadge.isHidden = !isSelected
+            self.selectionCheckBadge.alpha = isSelected ? 1.0 : 0.0
+            self.selectionCheckBadge.transform = .identity
+        }
+        guard animated else {
+            applyState()
+            return
+        }
+        if isSelected {
+            selectionDimView.isHidden = false
+            selectionCheckBadge.isHidden = false
+            selectionCheckBadge.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0,
+                usingSpringWithDamping: 0.72,
+                initialSpringVelocity: 0.5,
+                options: [.curveEaseOut, .allowUserInteraction]
+            ) {
+                applyState()
+            }
+        } else {
+            UIView.animate(
+                withDuration: 0.16,
+                delay: 0,
+                options: [.curveEaseOut, .allowUserInteraction],
+                animations: {
+                    self.selectionDimView.alpha = 0.0
+                    self.selectionCheckBadge.alpha = 0.0
+                    self.selectionCheckBadge.transform = CGAffineTransform(scaleX: 0.75, y: 0.75)
+                },
+                completion: { _ in
+                    self.selectionDimView.isHidden = true
+                    self.selectionCheckBadge.isHidden = true
+                    self.selectionCheckBadge.transform = .identity
+                }
+            )
+        }
+    }
+
+    private func makeCheckBadgeImage(accentColor: UIColor) -> UIImage? {
+        let size = CGSize(width: 30, height: 30)
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        defer { UIGraphicsEndImageContext() }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
+
+        let circleRect = CGRect(origin: .zero, size: size).insetBy(dx: 1.5, dy: 1.5)
+        ctx.setFillColor(accentColor.cgColor)
+        ctx.fillEllipse(in: circleRect)
+
+        ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.92).cgColor)
+        ctx.setLineWidth(1.6)
+        ctx.strokeEllipse(in: circleRect)
+
+        let tick = UIBezierPath()
+        tick.move(to: CGPoint(x: 9.2, y: 15.2))
+        tick.addLine(to: CGPoint(x: 13.4, y: 19.6))
+        tick.addLine(to: CGPoint(x: 21.0, y: 11.2))
+        tick.lineWidth = 2.6
+        tick.lineCapStyle = .round
+        tick.lineJoinStyle = .round
+        UIColor.white.setStroke()
+        tick.stroke()
+
+        return UIGraphicsGetImageFromCurrentImageContext()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -354,7 +479,7 @@ final class IPodDownloadStatusButton: UIControl {
     private let iconImageView = UIImageView()
     private let progressRing = IPodCircularLoadingView()
     private var currentState: IPodTrackDownloadState = .notDownloaded
-    private var currentTheme: IPodColorTheme = .darkPod
+    private var currentTheme: IPodColorTheme = .obsidian
 
     override var isHighlighted: Bool {
         didSet {
@@ -406,6 +531,7 @@ final class IPodDownloadStatusButton: UIControl {
     private func renderState() {
         switch currentState {
         case .notDownloaded:
+            isUserInteractionEnabled = true
             progressRing.isHidden = true
             progressRing.setProgress(0.0)
             iconImageView.isHidden = false
@@ -413,13 +539,15 @@ final class IPodDownloadStatusButton: UIControl {
             iconImageView.tintColor = currentTheme.secondaryText
 
         case .downloading(let progress):
+            isUserInteractionEnabled = true
             iconImageView.isHidden = true
             progressRing.isHidden = false
-            let ringColor = currentTheme == .darkPod ? UIColor.white : currentTheme.highlightTop
+            let ringColor = currentTheme == .obsidian ? UIColor.white : currentTheme.highlightTop
             progressRing.setColor(ringColor)
             progressRing.setProgress(CGFloat(progress))
 
         case .downloaded:
+            isUserInteractionEnabled = false
             progressRing.isHidden = true
             progressRing.setProgress(0.0)
             iconImageView.isHidden = false
@@ -500,8 +628,9 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
     private let clearTextButton = UIButton(type: .system)
     private let listTableView = UITableView()
     private let actionsStack = UIStackView()
+    private let hintLabel = UILabel()
 
-    private var currentTheme: IPodColorTheme = .darkPod
+    private var currentTheme: IPodColorTheme = .obsidian
     private var actions: [IPodLCDModalAction] = []
     private var actionButtons: [UIButton] = []
     private var listItems: [String] = []
@@ -510,6 +639,8 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
     private var hasTextField: Bool = false
     private var hasListPicker: Bool = false
     private var onListItemSelected: ((Int) -> Void)?
+    private var onKeyboardSubmitHandler: ((String?) -> Void)?
+    private var onWheelConfirmHandler: (() -> Void)?
     private var onCancelHandler: (() -> Void)?
     private var modalToken: Int = 0
     private var listHeightConstraint: NSLayoutConstraint!
@@ -590,6 +721,12 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         actionsStack.spacing = 7
         contentStack.addArrangedSubview(actionsStack)
 
+        hintLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .medium)
+        hintLabel.textAlignment = .center
+        hintLabel.numberOfLines = 1
+        hintLabel.isHidden = true
+        contentStack.addArrangedSubview(hintLabel)
+
         NSLayoutConstraint.activate([
             cardView.centerXAnchor.constraint(equalTo: centerXAnchor),
             cardView.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -610,10 +747,10 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
 
     func applyTheme(_ theme: IPodColorTheme) {
         currentTheme = theme
-        backgroundColor = UIColor.black.withAlphaComponent(theme == .darkPod ? 0.56 : 0.34)
+        backgroundColor = UIColor.black.withAlphaComponent(theme == .obsidian ? 0.56 : 0.34)
 
         switch theme {
-        case .darkPod:
+        case .obsidian:
             cardView.backgroundColor = UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 0.97)
             cardView.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
             textField.backgroundColor = UIColor(white: 1.0, alpha: 0.14)
@@ -622,7 +759,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             clearTextButton.tintColor = UIColor(white: 0.74, alpha: 1.0)
             listTableView.backgroundColor = UIColor(white: 1.0, alpha: 0.05)
             listTableView.layer.borderColor = UIColor(white: 1.0, alpha: 0.12).cgColor
-        case .sepiaPod:
+        case .sandstone:
             cardView.backgroundColor = UIColor(red: 0.98, green: 0.95, blue: 0.88, alpha: 0.98)
             cardView.layer.borderColor = theme.highlightTop.withAlphaComponent(0.32).cgColor
             textField.backgroundColor = UIColor(red: 0.93, green: 0.88, blue: 0.78, alpha: 0.85)
@@ -631,7 +768,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             clearTextButton.tintColor = theme.secondaryText.withAlphaComponent(0.85)
             listTableView.backgroundColor = UIColor(red: 0.94, green: 0.89, blue: 0.80, alpha: 0.75)
             listTableView.layer.borderColor = theme.highlightTop.withAlphaComponent(0.24).cgColor
-        case .classicBlue:
+        case .glacier:
             cardView.backgroundColor = UIColor(white: 0.99, alpha: 0.98)
             cardView.layer.borderColor = UIColor(white: 0.0, alpha: 0.12).cgColor
             textField.backgroundColor = UIColor(white: 0.94, alpha: 1.0)
@@ -644,6 +781,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
 
         titleLabel.textColor = theme.primaryText
         messageLabel.textColor = theme.secondaryText
+        hintLabel.textColor = theme.secondaryText.withAlphaComponent(0.82)
         textField.textColor = theme.primaryText
         textField.tintColor = theme.highlightTop
         if let ph = textField.placeholder {
@@ -663,12 +801,16 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         returnKeyType: UIReturnKeyType,
         actions: [IPodLCDModalAction],
         defaultFocusIndex: Int,
+        onKeyboardSubmit: ((String?) -> Void)? = nil,
+        hintText: String? = nil,
         onCancel: (() -> Void)?
     ) {
         hasTextField = true
         hasListPicker = false
         listItems = []
         onListItemSelected = nil
+        onKeyboardSubmitHandler = onKeyboardSubmit
+        onWheelConfirmHandler = nil
         textField.isHidden = false
         textField.text = ""
         clearTextButton.isHidden = true
@@ -676,7 +818,14 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         textField.returnKeyType = returnKeyType
         textField.autocapitalizationType = .words
         listTableView.isHidden = true
-        presentCommon(title: title, message: message, actions: actions, defaultFocusIndex: defaultFocusIndex, onCancel: onCancel)
+        presentCommon(
+            title: title,
+            message: message,
+            actions: actions,
+            defaultFocusIndex: defaultFocusIndex,
+            hintText: hintText,
+            onCancel: onCancel
+        )
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
             guard let self = self, !self.isHidden else { return }
             self.textField.becomeFirstResponder()
@@ -688,16 +837,27 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         message: String?,
         actions: [IPodLCDModalAction],
         defaultFocusIndex: Int = 0,
+        onWheelConfirm: (() -> Void)? = nil,
+        hintText: String? = nil,
         onCancel: (() -> Void)?
     ) {
         hasTextField = false
         hasListPicker = false
         listItems = []
         onListItemSelected = nil
+        onKeyboardSubmitHandler = nil
+        onWheelConfirmHandler = onWheelConfirm
         textField.isHidden = true
         textField.resignFirstResponder()
         listTableView.isHidden = true
-        presentCommon(title: title, message: message, actions: actions, defaultFocusIndex: defaultFocusIndex, onCancel: onCancel)
+        presentCommon(
+            title: title,
+            message: message,
+            actions: actions,
+            defaultFocusIndex: defaultFocusIndex,
+            hintText: hintText,
+            onCancel: onCancel
+        )
     }
 
     func presentListPicker(
@@ -705,6 +865,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         message: String?,
         items: [String],
         actions: [IPodLCDModalAction],
+        hintText: String? = nil,
         onSelectItem: @escaping (Int) -> Void,
         onCancel: (() -> Void)?
     ) {
@@ -713,6 +874,8 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         listItems = items
         selectedListIndex = 0
         onListItemSelected = onSelectItem
+        onKeyboardSubmitHandler = nil
+        onWheelConfirmHandler = nil
         textField.isHidden = true
         textField.resignFirstResponder()
         listTableView.isHidden = items.isEmpty
@@ -721,7 +884,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         if !items.isEmpty {
             listTableView.scrollToRow(at: IndexPath(row: 0, section: 0), at: .top, animated: false)
         }
-        presentCommon(title: title, message: message, actions: actions, defaultFocusIndex: 0, onCancel: onCancel)
+        presentCommon(title: title, message: message, actions: actions, defaultFocusIndex: 0, hintText: hintText, onCancel: onCancel)
     }
 
     private func presentCommon(
@@ -729,6 +892,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         message: String?,
         actions: [IPodLCDModalAction],
         defaultFocusIndex: Int,
+        hintText: String?,
         onCancel: (() -> Void)?
     ) {
         self.actions = actions
@@ -743,8 +907,15 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         } else {
             messageLabel.isHidden = true
         }
+        if let hint = hintText, !hint.isEmpty {
+            hintLabel.text = hint
+            hintLabel.isHidden = false
+        } else {
+            hintLabel.isHidden = true
+        }
 
         rebuildActionButtons()
+        actionsStack.isHidden = actions.isEmpty
         applyTheme(currentTheme)
 
         modalToken &+= 1
@@ -806,9 +977,9 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             case .cancel:
                 let neutralBg: UIColor
                 switch currentTheme {
-                case .darkPod:     neutralBg = UIColor(white: 1.0, alpha: 0.20)
-                case .sepiaPod:    neutralBg = currentTheme.highlightTop.withAlphaComponent(0.13)
-                case .classicBlue: neutralBg = UIColor(white: 0.0, alpha: 0.07)
+                case .obsidian:  neutralBg = UIColor(white: 1.0, alpha: 0.20)
+                case .sandstone: neutralBg = currentTheme.highlightTop.withAlphaComponent(0.13)
+                case .glacier:   neutralBg = UIColor(white: 0.0, alpha: 0.07)
                 }
                 btn.backgroundColor = neutralBg
                 btn.setTitleColor(currentTheme.primaryText, for: .normal)
@@ -821,7 +992,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             }
 
             if isFocused {
-                let ringColor: UIColor = (currentTheme == .darkPod) ? UIColor(white: 1.0, alpha: 0.55) : currentTheme.highlightBottom.withAlphaComponent(0.65)
+                let ringColor: UIColor = (currentTheme == .obsidian) ? UIColor(white: 1.0, alpha: 0.55) : currentTheme.highlightBottom.withAlphaComponent(0.65)
                 btn.layer.borderColor = ringColor.cgColor
                 btn.layer.borderWidth = 1.4
             } else {
@@ -856,6 +1027,12 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             }
             return
         }
+        if actions.isEmpty, let wheelConfirm = onWheelConfirmHandler {
+            dismiss(animated: true) {
+                wheelConfirm()
+            }
+            return
+        }
         guard actions.indices.contains(focusedActionIndex) else { return }
         executeAction(at: focusedActionIndex)
     }
@@ -877,6 +1054,8 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             self.actions.removeAll()
             self.listItems.removeAll()
             self.onListItemSelected = nil
+            self.onKeyboardSubmitHandler = nil
+            self.onWheelConfirmHandler = nil
             self.onCancelHandler = nil
             cancelCb?()
             completion?()
@@ -940,6 +1119,10 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
     private func executeAction(at index: Int) {
         guard actions.indices.contains(index) else { return }
         let action = actions[index]
+        if action.style == .cancel && action.handler == nil {
+            dismiss(animated: true, notifyCancel: true)
+            return
+        }
         let inputText = hasTextField ? textField.text : nil
         dismiss(animated: true) {
             action.handler?(inputText)
@@ -954,6 +1137,13 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        if let submit = onKeyboardSubmitHandler {
+            let inputText = textField.text
+            dismiss(animated: true) {
+                submit(inputText)
+            }
+            return true
+        }
         if let primaryIdx = actions.firstIndex(where: { $0.style == .primary }) {
             executeAction(at: primaryIdx)
         } else if !actions.isEmpty {
@@ -991,15 +1181,214 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
     }
 }
 
+final class IPodCDDiscView: UIView {
+    private let spinnerContainer = UIView()
+    private let discTextureView = UIImageView()
+    private let centerArtworkView = UIImageView()
+    private let spindleHoleView = UIView()
+    private var isSpinningActive = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+
+        spinnerContainer.backgroundColor = .clear
+        spinnerContainer.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(spinnerContainer)
+
+        discTextureView.contentMode = .scaleAspectFit
+        discTextureView.image = makeDarkGrayGroovedCDImage(diameter: 114)
+        discTextureView.translatesAutoresizingMaskIntoConstraints = false
+        spinnerContainer.addSubview(discTextureView)
+
+        centerArtworkView.contentMode = .scaleAspectFill
+        centerArtworkView.clipsToBounds = true
+        centerArtworkView.layer.cornerRadius = 22
+        centerArtworkView.layer.borderWidth = 1.4
+        centerArtworkView.layer.borderColor = UIColor(white: 0.34, alpha: 0.95).cgColor
+        centerArtworkView.backgroundColor = UIColor(white: 0.24, alpha: 1.0)
+        centerArtworkView.translatesAutoresizingMaskIntoConstraints = false
+        spinnerContainer.addSubview(centerArtworkView)
+
+        spindleHoleView.backgroundColor = UIColor(white: 0.08, alpha: 1.0)
+        spindleHoleView.layer.cornerRadius = 6
+        spindleHoleView.layer.borderWidth = 1.2
+        spindleHoleView.layer.borderColor = UIColor(white: 0.48, alpha: 0.90).cgColor
+        spindleHoleView.translatesAutoresizingMaskIntoConstraints = false
+        spinnerContainer.addSubview(spindleHoleView)
+
+        NSLayoutConstraint.activate([
+            spinnerContainer.topAnchor.constraint(equalTo: topAnchor),
+            spinnerContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
+            spinnerContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
+            spinnerContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            discTextureView.topAnchor.constraint(equalTo: spinnerContainer.topAnchor),
+            discTextureView.bottomAnchor.constraint(equalTo: spinnerContainer.bottomAnchor),
+            discTextureView.leadingAnchor.constraint(equalTo: spinnerContainer.leadingAnchor),
+            discTextureView.trailingAnchor.constraint(equalTo: spinnerContainer.trailingAnchor),
+
+            centerArtworkView.centerXAnchor.constraint(equalTo: spinnerContainer.centerXAnchor),
+            centerArtworkView.centerYAnchor.constraint(equalTo: spinnerContainer.centerYAnchor),
+            centerArtworkView.widthAnchor.constraint(equalToConstant: 44),
+            centerArtworkView.heightAnchor.constraint(equalToConstant: 44),
+
+            spindleHoleView.centerXAnchor.constraint(equalTo: spinnerContainer.centerXAnchor),
+            spindleHoleView.centerYAnchor.constraint(equalTo: spinnerContainer.centerYAnchor),
+            spindleHoleView.widthAnchor.constraint(equalToConstant: 12),
+            spindleHoleView.heightAnchor.constraint(equalToConstant: 12)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func updateArtwork(_ image: UIImage?) {
+        centerArtworkView.image = image
+    }
+
+    func setSpinning(_ running: Bool) {
+        let animKey = "ipod_cd_spin"
+        let layer = spinnerContainer.layer
+        if running {
+            if layer.animation(forKey: animKey) == nil {
+                let anim = CABasicAnimation(keyPath: "transform.rotation.z")
+                anim.fromValue = 0.0
+                anim.toValue = CGFloat.pi * 2.0
+                anim.duration = 7.5
+                anim.repeatCount = .infinity
+                anim.isRemovedOnCompletion = false
+                layer.speed = 1.0
+                layer.timeOffset = 0.0
+                layer.beginTime = 0.0
+                layer.add(anim, forKey: animKey)
+            } else if layer.speed == 0.0 {
+                let pausedTime = layer.timeOffset
+                layer.speed = 1.0
+                layer.timeOffset = 0.0
+                layer.beginTime = 0.0
+                let timeSincePause = layer.convertTime(CACurrentMediaTime(), from: nil) - pausedTime
+                layer.beginTime = timeSincePause
+            }
+            isSpinningActive = true
+        } else {
+            guard isSpinningActive || layer.speed != 0.0 else { return }
+            if layer.animation(forKey: animKey) != nil && layer.speed > 0.0 {
+                let pausedTime = layer.convertTime(CACurrentMediaTime(), from: nil)
+                layer.speed = 0.0
+                layer.timeOffset = pausedTime
+            }
+            isSpinningActive = false
+        }
+    }
+
+    func resetRotation() {
+        spinnerContainer.layer.removeAnimation(forKey: "ipod_cd_spin")
+        spinnerContainer.layer.speed = 1.0
+        spinnerContainer.layer.timeOffset = 0.0
+        spinnerContainer.layer.beginTime = 0.0
+        isSpinningActive = false
+    }
+
+    private func makeDarkGrayGroovedCDImage(diameter: CGFloat) -> UIImage? {
+        let size = CGSize(width: diameter, height: diameter)
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        defer { UIGraphicsEndImageContext() }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
+
+        let center = CGPoint(x: size.width / 2.0, y: size.height / 2.0)
+        let outerRadius = min(size.width, size.height) / 2.0 - 1.0
+        let outerRect = CGRect(
+            x: center.x - outerRadius,
+            y: center.y - outerRadius,
+            width: outerRadius * 2.0,
+            height: outerRadius * 2.0
+        )
+
+        // Base dark slate-gray disc visible against black Obsidian LCD as well as light themes
+        ctx.addEllipse(in: outerRect)
+        ctx.clip()
+
+        let bgColors = [
+            UIColor(white: 0.21, alpha: 1.0).cgColor,
+            UIColor(white: 0.14, alpha: 1.0).cgColor,
+            UIColor(white: 0.20, alpha: 1.0).cgColor
+        ] as CFArray
+        if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: bgColors, locations: [0.0, 0.55, 1.0]) {
+            ctx.drawLinearGradient(
+                grad,
+                start: CGPoint(x: 0, y: 0),
+                end: CGPoint(x: size.width, y: size.height),
+                options: []
+            )
+        }
+
+        // Subtle diagonal sheen wedges so disc rotation is unmistakable
+        for startDeg in [CGFloat(22), CGFloat(202)] {
+            let path = UIBezierPath()
+            path.move(to: center)
+            path.addArc(
+                withCenter: center,
+                radius: outerRadius,
+                startAngle: startDeg * .pi / 180.0,
+                endAngle: (startDeg + 34.0) * .pi / 180.0,
+                clockwise: true
+            )
+            path.close()
+            UIColor(white: 1.0, alpha: 0.09).setFill()
+            path.fill()
+        }
+
+        // Lighter concentric pressed music grooves
+        let minGrooveRadius: CGFloat = 25.0
+        let maxGrooveRadius: CGFloat = outerRadius - 2.0
+        var r = minGrooveRadius
+        var idx = 0
+        while r <= maxGrooveRadius {
+            let groovePath = UIBezierPath(
+                arcCenter: center,
+                radius: r,
+                startAngle: 0,
+                endAngle: .pi * 2.0,
+                clockwise: true
+            )
+            let isBrightTrackGap = (idx % 4 == 0)
+            groovePath.lineWidth = isBrightTrackGap ? 0.9 : 0.65
+            let grooveColor = isBrightTrackGap
+                ? UIColor(white: 0.52, alpha: 0.55)
+                : UIColor(white: 0.37, alpha: 0.48)
+            grooveColor.setStroke()
+            groovePath.stroke()
+            r += 2.1
+            idx += 1
+        }
+
+        // Outer metallic gray edge rim
+        let rim = UIBezierPath(arcCenter: center, radius: outerRadius - 0.5, startAngle: 0, endAngle: .pi * 2.0, clockwise: true)
+        rim.lineWidth = 1.2
+        UIColor(white: 0.44, alpha: 0.85).setStroke()
+        rim.stroke()
+
+        // Inner clamping ring around the center artwork
+        let innerRing = UIBezierPath(arcCenter: center, radius: 23.5, startAngle: 0, endAngle: .pi * 2.0, clockwise: true)
+        innerRing.lineWidth = 1.4
+        UIColor(white: 0.40, alpha: 0.90).setStroke()
+        innerRing.stroke()
+
+        return UIGraphicsGetImageFromCurrentImageContext()
+    }
+}
+
 class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
-    var theme: IPodColorTheme = .darkPod {
+    var theme: IPodColorTheme = .obsidian {
         didSet { applyTheme() }
     }
 
     var onActiveCoverImageChanged: ((UIImage?) -> Void)?
     var onDownloadButtonTapped: (() -> Void)?
+    var canLongPressDeleteNowPlayingArtwork: (() -> Bool)?
     var onNowPlayingArtworkLongPressed: (() -> Void)?
-    var onCoverFlowArtworkLongPressed: ((IPodTrack) -> Void)?
+    var onCoverFlowPlaylistLongPressed: ((IPodPlaylistGroup) -> Void)?
 
     // Modern Seamless Status Bar
     private let headerBar = UIView()
@@ -1044,6 +1433,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     // Horizontal Cover Flow View
     private enum CoverFlowItem {
         case track(IPodTrack)
+        case playlist(IPodPlaylistGroup)
+        case newPlaylist
         case search
         case refresh
     }
@@ -1057,8 +1448,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let coverLoadingSpinner = UIActivityIndicatorView(style: .whiteLarge)
     private let coverLoadingLabel = UILabel()
     private var coverTracks: [IPodTrack] = []
+    private var coverPlaylists: [IPodPlaylistGroup] = []
     private var coverItems: [CoverFlowItem] = []
     private var hasLeadingSearch = false
+    private var hasLeadingNewPlaylist = false
+    private var isCoverPlaylistMode = false
+    private var isCoverPickerMode = false
+    private var coverPickerSelectedIds = Set<String>()
+    private var coverEmptyTitle: String = "No Songs"
+    private var coverEmptySubtitle: String = "Sync music to Music/Documents"
     private var activeSearchQuery: String?
     private(set) var isCoverFlowActive = false
     private(set) var isCoverFlowOffline = false
@@ -1079,10 +1477,25 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         return false
     }
 
+    var isNewPlaylistItemSelected: Bool {
+        guard isCoverFlowActive, coverItems.indices.contains(selectedIndex) else { return false }
+        if case .newPlaylist = coverItems[selectedIndex] { return true }
+        return false
+    }
+
+    var selectedPlaylistGroup: IPodPlaylistGroup? {
+        guard isCoverFlowActive, coverItems.indices.contains(selectedIndex) else { return nil }
+        if case .playlist(let group) = coverItems[selectedIndex] {
+            return group
+        }
+        return nil
+    }
+
     var selectedCoverTrackIndex: Int? {
         guard isCoverFlowActive, coverItems.indices.contains(selectedIndex) else { return nil }
         if case .track = coverItems[selectedIndex] {
-            let idx = selectedIndex - (hasLeadingSearch ? 1 : 0)
+            let leadingOffset = (hasLeadingSearch || hasLeadingNewPlaylist) ? 1 : 0
+            let idx = selectedIndex - leadingOffset
             return coverTracks.indices.contains(idx) ? idx : nil
         }
         return nil
@@ -1090,6 +1503,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
     // Now Playing View
     private let nowPlayingContainer = UIView()
+    private let cdDiscView = IPodCDDiscView()
+    private var cdDiscCenterXConstraint: NSLayoutConstraint!
     private let artworkView = UIImageView()
     private let artworkReflectionView = UIImageView()
     private let artworkReflectionMask = CAGradientLayer()
@@ -1286,6 +1701,11 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         nowPlayingContainer.isHidden = true
         nowPlayingContainer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(nowPlayingContainer)
+
+        cdDiscView.isHidden = true
+        cdDiscView.alpha = 0.0
+        cdDiscView.translatesAutoresizingMaskIntoConstraints = false
+        nowPlayingContainer.addSubview(cdDiscView)
 
         artworkView.contentMode = .scaleAspectFill
         artworkView.clipsToBounds = true
@@ -1540,6 +1960,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             artworkView.widthAnchor.constraint(equalToConstant: 124),
             artworkView.heightAnchor.constraint(equalToConstant: 124),
 
+            cdDiscView.centerYAnchor.constraint(equalTo: artworkView.centerYAnchor),
+            cdDiscView.widthAnchor.constraint(equalToConstant: 114),
+            cdDiscView.heightAnchor.constraint(equalToConstant: 114),
+            {
+                let c = cdDiscView.centerXAnchor.constraint(equalTo: artworkView.centerXAnchor, constant: 0)
+                cdDiscCenterXConstraint = c
+                return c
+            }(),
+
             artworkReflectionView.topAnchor.constraint(equalTo: artworkView.bottomAnchor, constant: 1),
             artworkReflectionView.centerXAnchor.constraint(equalTo: artworkView.centerXAnchor),
             artworkReflectionView.widthAnchor.constraint(equalToConstant: 124),
@@ -1656,19 +2085,19 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         statusBannerLabel.textColor = theme.primaryText
 
         switch theme {
-        case .darkPod:
+        case .obsidian:
             statusBannerPillView.backgroundColor = UIColor(red: 0.13, green: 0.14, blue: 0.18, alpha: 0.96)
             statusBannerPillView.layer.borderColor = (statusBannerIsError
                 ? errorAccent.withAlphaComponent(0.45)
                 : UIColor(white: 1.0, alpha: 0.18)).cgColor
             statusBannerContainer.layer.shadowOpacity = 0.34
-        case .sepiaPod:
+        case .sandstone:
             statusBannerPillView.backgroundColor = UIColor(red: 0.99, green: 0.96, blue: 0.90, alpha: 0.98)
             statusBannerPillView.layer.borderColor = (statusBannerIsError
                 ? errorAccent.withAlphaComponent(0.38)
                 : theme.highlightTop.withAlphaComponent(0.36)).cgColor
             statusBannerContainer.layer.shadowOpacity = 0.16
-        case .classicBlue:
+        case .glacier:
             statusBannerPillView.backgroundColor = UIColor(red: 0.98, green: 0.99, blue: 1.0, alpha: 0.98)
             statusBannerPillView.layer.borderColor = (statusBannerIsError
                 ? errorAccent.withAlphaComponent(0.38)
@@ -1888,7 +2317,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         headerTitleLabel.textColor = theme.primaryText
         clockLabel.textColor = theme.primaryText
 
-        if theme == .darkPod {
+        if theme == .obsidian {
             headerSubtleTint.colors = [UIColor(white: 1.0, alpha: 0.06).cgColor, UIColor.clear.cgColor]
             playStateIcon.textColor = .white
             coverLoadingSpinner.color = .white
@@ -1896,7 +2325,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             batteryCapView.backgroundColor = UIColor(white: 0.90, alpha: 1.0)
             batteryFill.backgroundColor = UIColor(white: 0.42, alpha: 1.0)
             batteryPercentLabel.textColor = .white
-        } else if theme == .classicBlue {
+        } else if theme == .glacier {
             headerSubtleTint.colors = [UIColor(white: 0.0, alpha: 0.05).cgColor, UIColor.clear.cgColor]
             playStateIcon.textColor = theme.primaryText
             coverLoadingSpinner.color = theme.primaryText
@@ -1923,15 +2352,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         trackArtistLabel.textColor = theme.secondaryText
         elapsedLabel.textColor = theme.secondaryText
         remainingLabel.textColor = theme.secondaryText
-        progressTrack.backgroundColor = theme == .darkPod ? UIColor(white: 0.28, alpha: 1.0) : UIColor(white: 0.78, alpha: 1.0)
-        progressFill.backgroundColor = theme == .darkPod ? .white : theme.highlightTop
-        progressKnob.backgroundColor = theme == .darkPod ? .white : theme.highlightBottom
+        progressTrack.backgroundColor = theme == .obsidian ? UIColor(white: 0.28, alpha: 1.0) : UIColor(white: 0.78, alpha: 1.0)
+        progressFill.backgroundColor = theme == .obsidian ? .white : theme.highlightTop
+        progressKnob.backgroundColor = theme == .obsidian ? .white : theme.highlightBottom
         tableView.reloadData()
         coverCollectionView.reloadData()
         downloadStatusButton.applyTheme(theme)
         applyStatusBannerTheme()
         lyricStyledActiveByIndex.removeAll()
-        instrumentalSpinnerView.setColor(theme == .darkPod ? .white : theme.highlightBottom)
+        instrumentalSpinnerView.setColor(theme == .obsidian ? .white : theme.highlightBottom)
         renderLyricSlots(animatedDirection: 0)
 
         bootOverlayView.backgroundColor = theme.screenBackground
@@ -1950,30 +2379,36 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         confirmTitle: String,
         cancelTitle: String = "Cancel",
         returnKeyType: UIReturnKeyType = .done,
+        showButtons: Bool = true,
+        hintText: String? = nil,
         secondaryTitle: String? = nil,
         onConfirm: @escaping (String) -> Void,
         onSecondary: ((String) -> Void)? = nil
     ) {
         dismissBootOverlayImmediatelyIfNeeded()
         bringSubviewToFront(modalView)
-        var actions: [IPodLCDModalAction] = [
-            IPodLCDModalAction(title: cancelTitle, style: .cancel, handler: nil),
-            IPodLCDModalAction(title: confirmTitle, style: .primary) { text in
-                onConfirm(text ?? "")
-            }
-        ]
-        var defaultFocus = 1
-        if let secondaryTitle = secondaryTitle, let onSecondary = onSecondary {
+        var actions: [IPodLCDModalAction] = []
+        var defaultFocus = 0
+        if showButtons {
             actions = [
+                IPodLCDModalAction(title: cancelTitle, style: .cancel, handler: nil),
                 IPodLCDModalAction(title: confirmTitle, style: .primary) { text in
                     onConfirm(text ?? "")
-                },
-                IPodLCDModalAction(title: secondaryTitle, style: .cancel) { text in
-                    onSecondary(text ?? "")
-                },
-                IPodLCDModalAction(title: cancelTitle, style: .cancel, handler: nil)
+                }
             ]
-            defaultFocus = 0
+            defaultFocus = 1
+            if let secondaryTitle = secondaryTitle, let onSecondary = onSecondary {
+                actions = [
+                    IPodLCDModalAction(title: confirmTitle, style: .primary) { text in
+                        onConfirm(text ?? "")
+                    },
+                    IPodLCDModalAction(title: secondaryTitle, style: .cancel) { text in
+                        onSecondary(text ?? "")
+                    },
+                    IPodLCDModalAction(title: cancelTitle, style: .cancel, handler: nil)
+                ]
+                defaultFocus = 0
+            }
         }
         modalView.presentTextInput(
             title: title,
@@ -1982,6 +2417,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             returnKeyType: returnKeyType,
             actions: actions,
             defaultFocusIndex: defaultFocus,
+            onKeyboardSubmit: { text in
+                onConfirm(text ?? "")
+            },
+            hintText: hintText,
             onCancel: nil
         )
     }
@@ -1992,22 +2431,27 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         confirmTitle: String,
         isDestructive: Bool = false,
         cancelTitle: String = "Cancel",
+        showButtons: Bool = true,
+        hintText: String? = nil,
+        onCancel: (() -> Void)? = nil,
         onConfirm: @escaping () -> Void
     ) {
         dismissBootOverlayImmediatelyIfNeeded()
         bringSubviewToFront(modalView)
-        let actions: [IPodLCDModalAction] = [
+        let actions: [IPodLCDModalAction] = showButtons ? [
             IPodLCDModalAction(title: cancelTitle, style: .cancel, handler: nil),
             IPodLCDModalAction(title: confirmTitle, style: isDestructive ? .destructive : .primary) { _ in
                 onConfirm()
             }
-        ]
+        ] : []
         modalView.presentConfirm(
             title: title,
             message: message,
             actions: actions,
             defaultFocusIndex: 0,
-            onCancel: nil
+            onWheelConfirm: showButtons ? nil : onConfirm,
+            hintText: hintText,
+            onCancel: onCancel
         )
     }
 
@@ -2017,25 +2461,31 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         items: [String],
         secondaryTitle: String?,
         cancelTitle: String = "Cancel",
+        showButtons: Bool = true,
+        hintText: String? = nil,
+        onCancel: (() -> Void)? = nil,
         onSelectItem: @escaping (Int) -> Void,
         onSecondary: (() -> Void)? = nil
     ) {
         dismissBootOverlayImmediatelyIfNeeded()
         bringSubviewToFront(modalView)
         var actions: [IPodLCDModalAction] = []
-        if let secondaryTitle = secondaryTitle, let onSecondary = onSecondary {
-            actions.append(IPodLCDModalAction(title: secondaryTitle, style: .primary) { _ in
-                onSecondary()
-            })
+        if showButtons {
+            if let secondaryTitle = secondaryTitle, let onSecondary = onSecondary {
+                actions.append(IPodLCDModalAction(title: secondaryTitle, style: .primary) { _ in
+                    onSecondary()
+                })
+            }
+            actions.append(IPodLCDModalAction(title: cancelTitle, style: .cancel, handler: nil))
         }
-        actions.append(IPodLCDModalAction(title: cancelTitle, style: .cancel, handler: nil))
         modalView.presentListPicker(
             title: title,
             message: message,
             items: items,
             actions: actions,
+            hintText: hintText,
             onSelectItem: onSelectItem,
-            onCancel: nil
+            onCancel: onCancel
         )
     }
 
@@ -2235,6 +2685,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         if isPlaying {
             lastLyricsSyncTimestamp = CACurrentMediaTime()
         }
+        updateCDDiscSpinState()
         updateLyricsDisplayLinkState()
     }
 
@@ -2251,6 +2702,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         self.isCoverFlowOffline = false
         tableView.rowHeight = 40
         nowPlayingContainer.isHidden = true
+        updateCDDiscSpinState()
         updateLyricsDisplayLinkState()
         coverFlowContainer.isHidden = true
         tableView.isHidden = false
@@ -2277,13 +2729,19 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         stopSmoothScrollDisplayLink()
         setBaseHeaderTitle(title, animated: transitionDirection != 0)
         coverTracks = []
+        coverPlaylists = []
         coverItems = []
         hasLeadingSearch = false
+        hasLeadingNewPlaylist = false
+        isCoverPlaylistMode = false
+        isCoverPickerMode = false
+        coverPickerSelectedIds = []
         selectedIndex = 0
         isCoverFlowActive = true
         isCoverFlowOffline = false
 
         nowPlayingContainer.isHidden = true
+        updateCDDiscSpinState()
         updateLyricsDisplayLinkState()
         tableView.isHidden = true
         coverFlowContainer.isHidden = false
@@ -2306,13 +2764,19 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         stopSmoothScrollDisplayLink()
         setBaseHeaderTitle(title, animated: transitionDirection != 0)
         coverTracks = []
+        coverPlaylists = []
         coverItems = []
         hasLeadingSearch = false
+        hasLeadingNewPlaylist = false
+        isCoverPlaylistMode = false
+        isCoverPickerMode = false
+        coverPickerSelectedIds = []
         selectedIndex = 0
         isCoverFlowActive = true
         isCoverFlowOffline = true
 
         nowPlayingContainer.isHidden = true
+        updateCDDiscSpinState()
         updateLyricsDisplayLinkState()
         tableView.isHidden = true
         coverFlowContainer.isHidden = false
@@ -2339,6 +2803,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         animateFromNowPlaying: Bool = false,
         showStreamingRefresh: Bool = false,
         searchQuery: String? = nil,
+        isPickerMode: Bool = false,
+        pickerSelectedTrackIds: Set<String> = [],
+        emptyTitle: String = "No Songs",
+        emptySubtitle: String = "Sync music to Music/Documents",
         transitionDirection: Int = 0
     ) {
         let slideDir = animateFromNowPlaying ? 0 : transitionDirection
@@ -2351,7 +2819,14 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         setBaseHeaderTitle(title, animated: slideDir != 0)
         self.coverTracks = tracks
+        self.coverPlaylists = []
         self.hasLeadingSearch = showStreamingRefresh
+        self.hasLeadingNewPlaylist = false
+        self.isCoverPlaylistMode = false
+        self.isCoverPickerMode = isPickerMode
+        self.coverPickerSelectedIds = pickerSelectedTrackIds
+        self.coverEmptyTitle = emptyTitle
+        self.coverEmptySubtitle = emptySubtitle
         self.activeSearchQuery = searchQuery
         self.isCoverFlowOffline = false
         if showStreamingRefresh {
@@ -2364,10 +2839,83 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             self.coverItems = tracks.map { .track($0) }
         }
 
+        presentCoverFlowItems(
+            selectedIndex: selectedIndex,
+            slideDir: slideDir,
+            outgoingSnapshot: outgoingSnapshot,
+            animateFromNowPlaying: animateFromNowPlaying,
+            wasNowPlaying: wasNowPlaying,
+            wasLoading: wasLoading,
+            sourceArtworkFrame: sourceArtworkFrame,
+            sourceArtworkImage: sourceArtworkImage
+        )
+    }
+
+    func showPlaylistsCoverFlow(
+        title: String = "Playlists",
+        playlists: [IPodPlaylistGroup],
+        selectedIndex: Int = 0,
+        transitionDirection: Int = 0
+    ) {
+        let outgoingSnapshot = captureContentSnapshotIfPossible(direction: transitionDirection)
+        stopSmoothScrollDisplayLink()
+        setBaseHeaderTitle(title, animated: transitionDirection != 0)
+        self.coverTracks = []
+        self.coverPlaylists = playlists
+        self.hasLeadingSearch = false
+        self.hasLeadingNewPlaylist = true
+        self.isCoverPlaylistMode = true
+        self.isCoverPickerMode = false
+        self.coverPickerSelectedIds = []
+        self.coverEmptyTitle = "No Playlists"
+        self.coverEmptySubtitle = "Create a playlist"
+        self.activeSearchQuery = nil
+        self.isCoverFlowOffline = false
+        self.coverItems = [.newPlaylist] + playlists.map { .playlist($0) }
+
+        presentCoverFlowItems(
+            selectedIndex: selectedIndex,
+            slideDir: transitionDirection,
+            outgoingSnapshot: outgoingSnapshot,
+            animateFromNowPlaying: false,
+            wasNowPlaying: false,
+            wasLoading: false,
+            sourceArtworkFrame: .zero,
+            sourceArtworkImage: nil
+        )
+    }
+
+    func updateCoverTrackSelection(trackId: String, isSelected: Bool) {
+        if isSelected {
+            coverPickerSelectedIds.insert(trackId)
+        } else {
+            coverPickerSelectedIds.remove(trackId)
+        }
+        guard isCoverFlowActive, isCoverPickerMode,
+              let tIdx = coverTracks.firstIndex(where: { $0.id == trackId }) else { return }
+        let leadingOffset = (hasLeadingSearch || hasLeadingNewPlaylist) ? 1 : 0
+        let itemIdx = tIdx + leadingOffset
+        let ip = IndexPath(item: itemIdx, section: 0)
+        if let cell = coverCollectionView.cellForItem(at: ip) as? IPodCoverFlowCell {
+            cell.setSelectionOverlay(isSelected: isSelected, accentColor: theme.highlightTop, animated: true)
+        }
+    }
+
+    private func presentCoverFlowItems(
+        selectedIndex: Int,
+        slideDir: Int,
+        outgoingSnapshot: UIView?,
+        animateFromNowPlaying: Bool,
+        wasNowPlaying: Bool,
+        wasLoading: Bool,
+        sourceArtworkFrame: CGRect,
+        sourceArtworkImage: UIImage?
+    ) {
         self.selectedIndex = min(max(0, selectedIndex), max(0, coverItems.count - 1))
         self.isCoverFlowActive = true
 
         nowPlayingContainer.isHidden = true
+        updateCDDiscSpinState()
         updateLyricsDisplayLinkState()
         tableView.isHidden = true
         coverFlowContainer.isHidden = false
@@ -2391,8 +2939,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         if !coverItems.isEmpty {
             updateCoverFlowCaption(for: self.selectedIndex)
         } else {
-            coverTitleLabel.text = "No Songs"
-            coverArtistLabel.text = "Sync music to Music/Documents"
+            coverTitleLabel.text = coverEmptyTitle
+            coverArtistLabel.text = coverEmptySubtitle
+            onActiveCoverImageChanged?(nil)
         }
 
         if slideDir != 0 && !animateFromNowPlaying {
@@ -2561,6 +3110,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             coverTitleLabel.text = track.title
             coverArtistLabel.text = track.artist
             onActiveCoverImageChanged?(track.artworkImage)
+        case .playlist(let group):
+            coverTitleLabel.text = group.name
+            let count = group.tracks.count
+            coverArtistLabel.text = "\(count) song\(count == 1 ? "" : "s")"
+            onActiveCoverImageChanged?(group.coverImage ?? group.tracks.first?.artworkImage)
+        case .newPlaylist:
+            coverTitleLabel.text = "New Playlist"
+            coverArtistLabel.text = "Create a new playlist"
+            onActiveCoverImageChanged?(nil)
         case .search:
             if let q = activeSearchQuery, !q.isEmpty {
                 coverTitleLabel.text = q
@@ -2624,7 +3182,13 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     func updateNowPlayingArtwork(_ image: UIImage) {
         artworkView.image = image
         artworkReflectionView.image = image
+        cdDiscView.updateArtwork(image)
         onActiveCoverImageChanged?(image)
+    }
+
+    private func updateCDDiscSpinState() {
+        let shouldSpin = (barMode == .lyrics) && !nowPlayingContainer.isHidden && isPlaybackRunningForLyrics
+        cdDiscView.setSpinning(shouldSpin)
     }
 
     func showNowPlaying(
@@ -2660,8 +3224,16 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         applyLyricsLayout(active: isLyricsMode, animated: false)
 
         let nextImage = track.artworkImage ?? makeDefaultNoteArtwork()
+        artworkView.transform = .identity
+        artworkView.alpha = 1.0
         artworkView.image = nextImage
+        artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
         artworkReflectionView.image = nextImage
+        cdDiscView.updateArtwork(nextImage)
+        if lastDisplayedTrackId != track.id {
+            cdDiscView.resetRotation()
+        }
+        updateCDDiscSpinState()
         onActiveCoverImageChanged?(track.artworkImage)
 
         let targetReflectionAlpha: CGFloat = isLyricsMode ? 0.18 : 0.28
@@ -2813,11 +3385,16 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
     // MARK: - Lyrics Layout & Sync Engine
     private func applyLyricsLayout(active: Bool, animated: Bool) {
+        nowPlayingContainer.insertSubview(cdDiscView, belowSubview: artworkView)
+        nowPlayingContainer.bringSubviewToFront(lyricsContainerView)
         nowPlayingContainer.bringSubviewToFront(trackTitleLabel)
 
         if animated {
             nowPlayingContainer.layoutIfNeeded()
         }
+
+        let cdPeekOffset: CGFloat = active ? 58.0 : 0.0
+        cdDiscCenterXConstraint.constant = cdPeekOffset
 
         if active {
             NSLayoutConstraint.deactivate(titleNormalConstraints)
@@ -2841,6 +3418,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         if animated {
             if active {
+                cdDiscView.isHidden = false
+                cdDiscView.alpha = 1.0
+                updateCDDiscSpinState()
                 lyricsContainerView.isHidden = false
                 lyricsContainerView.alpha = 0.0
                 lyricsContainerView.transform = CGAffineTransform(translationX: 0, y: 10)
@@ -2854,6 +3434,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                     options: [.curveEaseInOut, .beginFromCurrentState],
                     animations: {
                         self.nowPlayingContainer.layoutIfNeeded()
+                        self.cdDiscView.alpha = 1.0
                         self.trackArtistLabel.alpha = 0.0
                         self.trackArtistLabel.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
                         self.trackIndexLabel.alpha = 0.0
@@ -2887,12 +3468,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                     options: [.curveEaseInOut, .beginFromCurrentState],
                     animations: {
                         self.nowPlayingContainer.layoutIfNeeded()
+                        self.cdDiscView.alpha = 0.0
                         self.artworkReflectionView.alpha = 0.28
                         self.lyricsContainerView.alpha = 0.0
                         self.lyricsContainerView.transform = CGAffineTransform(translationX: 0, y: 8)
                     },
                     completion: { _ in
                         if self.barMode != .lyrics {
+                            self.cdDiscView.isHidden = true
+                            self.updateCDDiscSpinState()
                             self.lyricsContainerView.isHidden = true
                             self.lyricsContainerView.transform = .identity
                         }
@@ -2912,6 +3496,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 )
             }
         } else {
+            cdDiscView.isHidden = !active
+            cdDiscView.alpha = active ? 1.0 : 0.0
+            updateCDDiscSpinState()
             trackArtistLabel.isHidden = active
             trackArtistLabel.alpha = active ? 0.0 : 1.0
             trackArtistLabel.transform = .identity
@@ -3576,10 +4163,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
 
         let isSynced = (currentLyrics?.isSynced == true)
-        let litColor = theme == .darkPod ? UIColor.white : theme.highlightBottom
-        let dimmedColor = (theme == .darkPod ? UIColor.white : theme.primaryText).withAlphaComponent(0.36)
-        let glowColor = (theme == .darkPod ? UIColor.white : theme.highlightTop).cgColor
-        let baseGlow: Float = theme == .darkPod ? 0.80 : 0.48
+        let litColor = theme == .obsidian ? UIColor.white : theme.highlightBottom
+        let dimmedColor = (theme == .obsidian ? UIColor.white : theme.primaryText).withAlphaComponent(0.36)
+        let glowColor = (theme == .obsidian ? UIColor.white : theme.highlightTop).cgColor
+        let baseGlow: Float = theme == .obsidian ? 0.80 : 0.48
         let staticColor = isSynced
             ? theme.secondaryText.withAlphaComponent(0.76)
             : theme.primaryText.withAlphaComponent(0.88)
@@ -3671,7 +4258,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
 
         if let spinner = chosenSpinnerState {
-            instrumentalSpinnerView.setColor(theme == .darkPod ? .white : theme.highlightBottom)
+            instrumentalSpinnerView.setColor(theme == .obsidian ? .white : theme.highlightBottom)
             instrumentalSpinnerView.setProgress(spinner.progress)
             instrumentalSpinnerView.center = CGPoint(x: centerX, y: spinner.y)
             instrumentalSpinnerView.transform = CGAffineTransform(scaleX: spinner.scale, y: spinner.scale)
@@ -3707,15 +4294,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         guard gesture.state == .began,
               !nowPlayingContainer.isHidden,
               !isModalPresented else { return }
+        if let canDelete = canLongPressDeleteNowPlayingArtwork, !canDelete() {
+            return
+        }
         let haptic = UIImpactFeedbackGenerator(style: .medium)
         haptic.impactOccurred()
-        UIView.animate(withDuration: 0.10, animations: {
-            self.artworkView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
-        }, completion: { _ in
-            UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
-                self.artworkView.transform = .identity
-            }
-        })
+        setNowPlayingArtworkPressed(true, animated: true)
         onNowPlayingArtworkLongPressed?()
     }
 
@@ -3724,8 +4308,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
               isCoverFlowActive,
               !isCoverFlowOffline,
               !isModalPresented,
+              isCoverPlaylistMode,
               coverItems.indices.contains(selectedIndex),
-              case .track(let track) = coverItems[selectedIndex] else { return }
+              case .playlist(let group) = coverItems[selectedIndex] else { return }
 
         let pt = gesture.location(in: self)
         guard currentCoverFlowCenterFrame().insetBy(dx: -12, dy: -12).contains(pt) else { return }
@@ -3741,7 +4326,232 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 }
             })
         }
-        onCoverFlowArtworkLongPressed?(track)
+        onCoverFlowPlaylistLongPressed?(group)
+    }
+
+    func setNowPlayingArtworkPressed(_ pressed: Bool, animated: Bool) {
+        let targetArtworkTransform = pressed ? CGAffineTransform(scaleX: 0.88, y: 0.88) : .identity
+        let targetReflectionTransform = pressed
+            ? CGAffineTransform(scaleX: 0.88, y: -0.88)
+            : CGAffineTransform(scaleX: 1.0, y: -1.0)
+        guard animated else {
+            artworkView.transform = targetArtworkTransform
+            artworkReflectionView.transform = targetReflectionTransform
+            return
+        }
+        if pressed {
+            UIView.animate(
+                withDuration: 0.18,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState]
+            ) {
+                self.artworkView.transform = targetArtworkTransform
+                self.artworkReflectionView.transform = targetReflectionTransform
+            }
+        } else {
+            UIView.animate(
+                withDuration: 0.30,
+                delay: 0,
+                usingSpringWithDamping: 0.72,
+                initialSpringVelocity: 0.45,
+                options: [.curveEaseOut, .beginFromCurrentState]
+            ) {
+                self.artworkView.transform = targetArtworkTransform
+                self.artworkReflectionView.transform = targetReflectionTransform
+            }
+        }
+    }
+
+    func setCenteredCoverFlowArtworkPressed(_ pressed: Bool, animated: Bool) {
+        guard isCoverFlowActive,
+              let cell = coverCollectionView.cellForItem(at: IndexPath(item: selectedIndex, section: 0)) as? IPodCoverFlowCell else {
+            return
+        }
+        let targetCoverTransform = pressed ? CGAffineTransform(scaleX: 0.88, y: 0.88) : .identity
+        let targetReflectionTransform = pressed
+            ? CGAffineTransform(scaleX: 0.88, y: -0.88)
+            : CGAffineTransform(scaleX: 1.0, y: -1.0)
+        guard animated else {
+            cell.coverImageView.transform = targetCoverTransform
+            cell.reflectionImageView.transform = targetReflectionTransform
+            return
+        }
+        if pressed {
+            UIView.animate(
+                withDuration: 0.18,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState]
+            ) {
+                cell.coverImageView.transform = targetCoverTransform
+                cell.reflectionImageView.transform = targetReflectionTransform
+            }
+        } else {
+            UIView.animate(
+                withDuration: 0.30,
+                delay: 0,
+                usingSpringWithDamping: 0.72,
+                initialSpringVelocity: 0.45,
+                options: [.curveEaseOut, .beginFromCurrentState]
+            ) {
+                cell.coverImageView.transform = targetCoverTransform
+                cell.reflectionImageView.transform = targetReflectionTransform
+            }
+        }
+    }
+
+    func shatterNowPlayingArtwork(completion: @escaping () -> Void) {
+        layoutIfNeeded()
+        let frameInScreen = artworkView.convert(artworkView.bounds, to: self)
+        let img = artworkView.image ?? makeDefaultNoteArtwork()
+        performShatterAnimation(
+            image: img,
+            frameInScreen: frameInScreen,
+            onHideSource: {
+                self.artworkView.alpha = 0.0
+                self.artworkReflectionView.alpha = 0.0
+            },
+            onCleanupSource: {
+                self.artworkView.transform = .identity
+                self.artworkView.alpha = 1.0
+                self.artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
+                self.artworkReflectionView.alpha = (self.barMode == .lyrics) ? 0.18 : 0.28
+            },
+            completion: completion
+        )
+    }
+
+    func shatterCenteredCoverFlowArtwork(completion: @escaping () -> Void) {
+        layoutIfNeeded()
+        guard isCoverFlowActive,
+              let cell = coverCollectionView.cellForItem(at: IndexPath(item: selectedIndex, section: 0)) as? IPodCoverFlowCell else {
+            completion()
+            return
+        }
+        let frameInScreen = cell.coverImageView.convert(cell.coverImageView.bounds, to: self)
+        let img = cell.coverImageView.image ?? makeDefaultNoteArtwork()
+        performShatterAnimation(
+            image: img,
+            frameInScreen: frameInScreen,
+            onHideSource: {
+                cell.coverImageView.alpha = 0.0
+                cell.reflectionImageView.alpha = 0.0
+            },
+            onCleanupSource: {
+                cell.coverImageView.transform = .identity
+                cell.coverImageView.alpha = 1.0
+                cell.reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
+                cell.reflectionImageView.alpha = 0.34
+            },
+            completion: completion
+        )
+    }
+
+    private func performShatterAnimation(
+        image: UIImage?,
+        frameInScreen: CGRect,
+        onHideSource: () -> Void,
+        onCleanupSource: @escaping () -> Void,
+        completion: @escaping () -> Void
+    ) {
+        guard frameInScreen.width > 8, frameInScreen.height > 8 else {
+            completion()
+            return
+        }
+
+        let gridRows = 5
+        let gridCols = 5
+        let rendererFormat = UIGraphicsImageRendererFormat()
+        rendererFormat.scale = UIScreen.main.scale
+        rendererFormat.opaque = false
+        let squareImg = UIGraphicsImageRenderer(size: frameInScreen.size, format: rendererFormat).image { _ in
+            if let image = image {
+                image.draw(in: CGRect(origin: .zero, size: frameInScreen.size))
+            } else {
+                UIColor(white: 0.30, alpha: 1.0).setFill()
+                UIRectFill(CGRect(origin: .zero, size: frameInScreen.size))
+            }
+        }
+
+        guard let cgImg = squareImg.cgImage else {
+            completion()
+            return
+        }
+
+        let shardOverlay = UIView(frame: bounds)
+        shardOverlay.isUserInteractionEnabled = false
+        shardOverlay.clipsToBounds = false
+        addSubview(shardOverlay)
+        bringSubviewToFront(headerBar)
+
+        onHideSource()
+
+        let tileW = frameInScreen.width / CGFloat(gridCols)
+        let tileH = frameInScreen.height / CGFloat(gridRows)
+        let cgTileW = CGFloat(cgImg.width) / CGFloat(gridCols)
+        let cgTileH = CGFloat(cgImg.height) / CGFloat(gridRows)
+        let centerOffset = CGFloat(gridCols - 1) / 2.0
+
+        var shardViews: [(view: UIImageView, dx: CGFloat, dy: CGFloat, angle: CGFloat, endScale: CGFloat, delay: TimeInterval)] = []
+
+        for r in 0..<gridRows {
+            for c in 0..<gridCols {
+                let cropRect = CGRect(
+                    x: CGFloat(c) * cgTileW,
+                    y: CGFloat(r) * cgTileH,
+                    width: cgTileW,
+                    height: cgTileH
+                )
+                guard let shardCG = cgImg.cropping(to: cropRect) else { continue }
+                let shardFrame = CGRect(
+                    x: frameInScreen.minX + CGFloat(c) * tileW,
+                    y: frameInScreen.minY + CGFloat(r) * tileH,
+                    width: tileW + 0.5,
+                    height: tileH + 0.5
+                )
+                let iv = UIImageView(frame: shardFrame)
+                iv.image = UIImage(cgImage: shardCG, scale: squareImg.scale, orientation: .up)
+                iv.contentMode = .scaleToFill
+                shardOverlay.addSubview(iv)
+
+                let nx = CGFloat(c) - centerOffset
+                let ny = CGFloat(r) - centerOffset
+                let jitterX = CGFloat(((r * 7 + c * 13) % 11) - 5) * 3.2
+                let jitterY = CGFloat(((r * 11 + c * 5) % 11) - 5) * 2.8
+                let dx = nx * 16.0 + jitterX
+                let dy = ny * 14.0 + 26.0 + jitterY
+                let signRot: CGFloat = ((r + c) % 2 == 0) ? 1.0 : -1.0
+                let angle = signRot * (0.45 + 0.16 * CGFloat((r + c * 2) % 5))
+                let endScale = 0.25 + 0.06 * CGFloat((r * 3 + c) % 4)
+                let delay = 0.012 * Double(r + c)
+                shardViews.append((iv, dx, dy, angle, endScale, delay))
+            }
+        }
+
+        let group = DispatchGroup()
+        for shard in shardViews {
+            group.enter()
+            UIView.animate(
+                withDuration: 0.44,
+                delay: shard.delay,
+                options: [.curveEaseOut],
+                animations: {
+                    let t = CGAffineTransform(translationX: shard.dx, y: shard.dy)
+                        .rotated(by: shard.angle)
+                        .scaledBy(x: shard.endScale, y: shard.endScale)
+                    shard.view.transform = t
+                    shard.view.alpha = 0.0
+                },
+                completion: { _ in
+                    group.leave()
+                }
+            )
+        }
+
+        group.notify(queue: .main) {
+            shardOverlay.removeFromSuperview()
+            onCleanupSource()
+            completion()
+        }
     }
 
     func updateProgress(elapsed: TimeInterval, duration: TimeInterval, previewSeekTarget: TimeInterval? = nil) {
@@ -3802,7 +4612,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         UIGraphicsBeginImageContextWithOptions(size, false, 0)
         defer { UIGraphicsEndImageContext() }
 
-        let glyphColor: UIColor = theme == .darkPod
+        let glyphColor: UIColor = theme == .obsidian
             ? UIColor(white: 0.92, alpha: 1.0)
             : theme.primaryText
 
@@ -3838,7 +4648,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         UIGraphicsBeginImageContextWithOptions(size, false, 0)
         defer { UIGraphicsEndImageContext() }
 
-        let glyphColor: UIColor = theme == .darkPod
+        let glyphColor: UIColor = theme == .obsidian
             ? UIColor(white: 0.92, alpha: 1.0)
             : theme.primaryText
 
@@ -3877,6 +4687,34 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         return UIGraphicsGetImageFromCurrentImageContext()
     }
 
+    private func makeNewPlaylistCoverImage() -> UIImage? {
+        let size = CGSize(width: 100, height: 100)
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        defer { UIGraphicsEndImageContext() }
+
+        let glyphColor: UIColor = theme == .obsidian
+            ? UIColor(white: 0.92, alpha: 1.0)
+            : theme.primaryText
+
+        let ringRect = CGRect(x: 24.0, y: 24.0, width: 52.0, height: 52.0)
+        let ringPath = UIBezierPath(ovalIn: ringRect)
+        ringPath.lineWidth = 2.6
+        glyphColor.withAlphaComponent(0.28).setStroke()
+        ringPath.stroke()
+
+        let plusPath = UIBezierPath()
+        plusPath.move(to: CGPoint(x: 50.0, y: 36.0))
+        plusPath.addLine(to: CGPoint(x: 50.0, y: 64.0))
+        plusPath.move(to: CGPoint(x: 36.0, y: 50.0))
+        plusPath.addLine(to: CGPoint(x: 64.0, y: 50.0))
+        plusPath.lineWidth = 3.8
+        plusPath.lineCapStyle = .round
+        glyphColor.setStroke()
+        plusPath.stroke()
+
+        return UIGraphicsGetImageFromCurrentImageContext()
+    }
+
     // MARK: - UICollectionViewDataSource & Delegate (Cover Flow)
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         return coverItems.count
@@ -3886,7 +4724,18 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "CoverCell", for: indexPath) as! IPodCoverFlowCell
         switch coverItems[indexPath.item] {
         case .track(let track):
-            cell.configure(image: track.artworkImage ?? makeDefaultNoteArtwork(), showReflection: true)
+            let picked = isCoverPickerMode && coverPickerSelectedIds.contains(track.id)
+            cell.configure(
+                image: track.artworkImage ?? makeDefaultNoteArtwork(),
+                showReflection: true,
+                isPickerSelected: picked,
+                accentColor: theme.highlightTop
+            )
+        case .playlist(let group):
+            let img = group.coverImage ?? group.tracks.first?.artworkImage ?? makeDefaultNoteArtwork()
+            cell.configure(image: img, showReflection: true)
+        case .newPlaylist:
+            cell.configure(image: makeNewPlaylistCoverImage(), showReflection: false)
         case .search:
             cell.configure(image: makeSearchCoverImage(), showReflection: false)
         case .refresh:
