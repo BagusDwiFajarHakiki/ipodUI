@@ -32,6 +32,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     private var lastSelectedRootAction: IPodRootMenuAction?
     private var pendingCoverEditPlaylistId: String?
+    private var trackChangeSequenceToken: Int = 0
     private var isNowPlayingActive = false
     private var nowPlayingBarMode: IPodNowPlayingBarMode = .duration
     private var activeStreamingSearchQuery: String?
@@ -747,6 +748,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     private func renderTopMenu(restoreIndex: Int, animateFromNowPlaying: Bool = false, transitionDirection: Int = 0) {
         guard let top = menuStack.last else { return }
+        trackChangeSequenceToken &+= 1
         isNowPlayingActive = false
         updateIdleTimerForLyrics()
 
@@ -1374,15 +1376,15 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
                 },
                 onConfirm: { [weak self] in
-                    self?.screenView.shatterNowPlayingArtwork {
-                        if IPodStreamingLibrary.shared.deleteDownloadedTrack(for: track) {
-                            self?.screenView.showStatusBanner("Removed from Downloads")
-                        }
+                self?.screenView.shatterNowPlayingArtwork(keepHiddenForTrackChange: false) {
+                    if IPodStreamingLibrary.shared.deleteDownloadedTrack(for: track) {
+                        self?.screenView.showStatusBanner("Removed from Downloads")
                     }
                 }
-            )
-            return
-        }
+            }
+        )
+        return
+    }
 
         guard let fileURL = track.assetURL, fileURL.isFileURL else {
             screenView.setNowPlayingArtworkPressed(false, animated: true)
@@ -1402,7 +1404,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
             },
             onConfirm: { [weak self] in
-                self?.screenView.shatterNowPlayingArtwork {
+                self?.screenView.shatterNowPlayingArtwork(keepHiddenForTrackChange: true) {
                     self?.deleteLocalMusicTrack(expectedTrackId: track.id, fileURL: fileURL)
                 }
             }
@@ -1432,7 +1434,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             },
             onConfirm: { [weak self] in
                 self?.screenView.shatterCenteredCoverFlowArtwork {
-                    self?.deleteLocalMusicTrack(expectedTrackId: track.id, fileURL: fileURL)
+                    guard let self = self else { return }
+                    if self.deleteLocalMusicTrack(expectedTrackId: track.id, fileURL: fileURL, skipMenuReload: true) {
+                        self.screenView.removeCenteredCoverFlowSongsAfterDelete(updatedTracks: IPodMusicLibrary.shared.allTracks)
+                        if !self.menuStack.isEmpty {
+                            self.menuStack[self.menuStack.count - 1].selectedIndex = self.screenView.selectedIndex
+                        }
+                    }
                 }
             }
         )
@@ -1457,13 +1465,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             onConfirm: { [weak self] in
                 self?.screenView.shatterCenteredCoverFlowArtwork {
                     guard let self = self else { return }
-                    let prevIdx = self.screenView.selectedIndex
                     if IPodMusicLibrary.shared.deletePlaylist(id: group.id) {
-                        let pls = IPodMusicLibrary.shared.playlists
-                        let nextIdx = pls.isEmpty ? 0 : min(max(1, prevIdx), pls.count)
+                        self.screenView.removeCenteredCoverFlowPlaylistsAfterDelete(updatedPlaylists: IPodMusicLibrary.shared.playlists)
                         if !self.menuStack.isEmpty, case .playlists = self.menuStack[self.menuStack.count - 1].node {
-                            self.menuStack[self.menuStack.count - 1].selectedIndex = nextIdx
-                            self.renderTopMenu(restoreIndex: nextIdx)
+                            self.menuStack[self.menuStack.count - 1].selectedIndex = self.screenView.selectedIndex
                         }
                         self.screenView.showStatusBanner("Playlist deleted")
                     }
@@ -1472,7 +1477,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         )
     }
 
-    private func deleteLocalMusicTrack(expectedTrackId: String, fileURL: URL) {
+    @discardableResult
+    private func deleteLocalMusicTrack(expectedTrackId: String, fileURL: URL, skipMenuReload: Bool = false) -> Bool {
         let wasPlayingTarget = currentQueue.indices.contains(currentTrackIndex)
             && currentQueue[currentTrackIndex].id == expectedTrackId
         if wasPlayingTarget {
@@ -1487,7 +1493,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             }
         } catch {
             screenView.showStatusBanner("Failed to delete song")
-            return
+            return false
         }
 
         IPodStreamingLibrary.shared.unregisterDownloadedFile(at: fileURL)
@@ -1496,12 +1502,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         refreshPlaylistNodesInMenuStack()
         removeTracksFromQueue { $0.id == expectedTrackId }
 
-        if !isNowPlayingActive {
+        if !isNowPlayingActive && !skipMenuReload {
             let preservedIdx = max(0, screenView.selectedIndex)
             renderTopMenu(restoreIndex: preservedIdx)
         }
 
         screenView.showStatusBanner("Removed from Library")
+        return true
     }
 
     private func handleMusicLibraryUpdated() {
@@ -2051,12 +2058,14 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             appendRecommendations(for: active, replaceUpcoming: currentQueue.count == 1, playNextOnArrival: true)
             return
         }
-        currentTrackIndex = (currentTrackIndex + 1) % currentQueue.count
-        playTrack(at: currentTrackIndex, transitionDirection: 1)
-        if isShuffleActive && currentTrackIndex == currentQueue.count - 1 {
-            let active = currentQueue[currentTrackIndex]
-            if active.id.hasPrefix("innertube_") {
-                appendRecommendations(for: active, replaceUpcoming: false)
+        let nextIdx = (currentTrackIndex + 1) % currentQueue.count
+        switchToTrack(at: nextIdx, transitionDirection: 1) { [weak self] in
+            guard let self = self else { return }
+            if self.isShuffleActive && self.currentTrackIndex == self.currentQueue.count - 1 {
+                let active = self.currentQueue[self.currentTrackIndex]
+                if active.id.hasPrefix("innertube_") {
+                    self.appendRecommendations(for: active, replaceUpcoming: false)
+                }
             }
         }
     }
@@ -2068,8 +2077,28 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             resetWatchdogState()
             return
         }
-        currentTrackIndex = (currentTrackIndex - 1 + currentQueue.count) % currentQueue.count
-        playTrack(at: currentTrackIndex, transitionDirection: -1)
+        let prevIdx = (currentTrackIndex - 1 + currentQueue.count) % currentQueue.count
+        switchToTrack(at: prevIdx, transitionDirection: -1)
+    }
+
+    private func switchToTrack(at targetIndex: Int, transitionDirection: Int, afterPlay: (() -> Void)? = nil) {
+        guard currentQueue.indices.contains(targetIndex) else { return }
+        currentTrackIndex = targetIndex
+        trackChangeSequenceToken &+= 1
+        let seq = trackChangeSequenceToken
+
+        if isNowPlayingActive && nowPlayingBarMode == .lyrics {
+            player?.pause()
+            screenView.retractCDForTrackChange { [weak self] in
+                guard let self = self, self.trackChangeSequenceToken == seq else { return }
+                self.playTrack(at: self.currentTrackIndex, transitionDirection: transitionDirection)
+                afterPlay?()
+            }
+            return
+        }
+
+        playTrack(at: currentTrackIndex, transitionDirection: transitionDirection)
+        afterPlay?()
     }
 
     private func prefetchLyricsIfNeeded(for track: IPodTrack) {

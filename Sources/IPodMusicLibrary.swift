@@ -335,7 +335,7 @@ class IPodMusicLibrary {
         }
     }
 
-    // Membuat playlist baru di library iPod lokal & menyinkronkan ke Apple Music bila diizinkan
+    // Membuat playlist baru di library iPod lokal
     func createPlaylist(name: String, completion: @escaping (IPodPlaylistGroup?) -> Void) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let finalName = trimmed.isEmpty ? "iPod Playlist" : trimmed
@@ -345,22 +345,22 @@ class IPodMusicLibrary {
         existing.insert(StoredCustomPlaylist(id: newId, name: finalName, trackIds: []), at: 0)
         saveCustomPlaylists(existing)
 
-        // Pick a pleasant default palette color deterministically from the playlist name
         let presetIdx = abs(finalName.hashValue) % Self.colorPresets.count
+        let coverMeta = StoredPlaylistCover(colorHex: Self.colorPresets[presetIdx].hex, imageFilename: nil)
         var covers = loadCoversMap()
-        covers[newId] = StoredPlaylistCover(colorHex: Self.colorPresets[presetIdx].hex, imageFilename: nil)
+        covers[newId] = coverMeta
         saveCoversMap(covers)
         renderedCoverCache.removeValue(forKey: newId)
 
-        reloadAllSources()
-        let created = playlists.first(where: { $0.id == newId })
-        onLibraryUpdated?()
-
-        if MPMediaLibrary.authorizationStatus() == .authorized {
-            let metadata = MPMediaPlaylistCreationMetadata(name: finalName)
-            metadata.authorDisplayName = "iPod"
-            MPMediaLibrary.default().getPlaylist(with: UUID(), creationMetadata: metadata) { _, _ in }
-        }
+        let cover = resolveCoverImage(playlistId: newId, name: finalName, tracks: [], coverMeta: coverMeta)
+        let created = IPodPlaylistGroup(
+            id: newId,
+            name: finalName,
+            tracks: [],
+            nativePlaylist: nil,
+            coverImage: cover
+        )
+        playlists.insert(created, at: 0)
 
         DispatchQueue.main.async {
             completion(created)

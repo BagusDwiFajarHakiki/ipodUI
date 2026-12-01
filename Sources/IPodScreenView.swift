@@ -312,6 +312,8 @@ class IPodCoverFlowCell: UICollectionViewCell {
 
     override func prepareForReuse() {
         super.prepareForReuse()
+        contentView.transform = .identity
+        contentView.alpha = 1.0
         coverImageView.transform = .identity
         coverImageView.alpha = 1.0
         reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
@@ -334,6 +336,8 @@ class IPodCoverFlowCell: UICollectionViewCell {
         isPickerSelected: Bool = false,
         accentColor: UIColor = .systemBlue
     ) {
+        contentView.transform = .identity
+        contentView.alpha = 1.0
         coverImageView.transform = .identity
         coverImageView.alpha = 1.0
         coverImageView.image = image
@@ -1041,21 +1045,23 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             return
         }
         let cancelCb = notifyCancel ? onCancelHandler : nil
+        onListItemSelected = nil
+        onKeyboardSubmitHandler = nil
+        onWheelConfirmHandler = nil
+        onCancelHandler = nil
+        actions.removeAll()
+        listItems.removeAll()
         textField.resignFirstResponder()
         modalToken &+= 1
         let token = modalToken
+
+        // Trigger cancel callback immediately so underlying artwork restores in sync with modal dismissal
+        cancelCb?()
 
         let finish = {
             guard self.modalToken == token else { return }
             self.isHidden = true
             self.cardView.transform = .identity
-            self.actions.removeAll()
-            self.listItems.removeAll()
-            self.onListItemSelected = nil
-            self.onKeyboardSubmitHandler = nil
-            self.onWheelConfirmHandler = nil
-            self.onCancelHandler = nil
-            cancelCb?()
             completion?()
         }
 
@@ -1386,13 +1392,13 @@ private final class IPodColorSwatchCell: UICollectionViewCell {
         super.init(frame: frame)
         backgroundColor = .clear
 
-        ringView.layer.cornerRadius = 14
+        ringView.layer.cornerRadius = 13.5
         ringView.layer.borderWidth = 2.0
         ringView.layer.borderColor = UIColor.clear.cgColor
         ringView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(ringView)
 
-        swatchView.layer.cornerRadius = 11
+        swatchView.layer.cornerRadius = 10.5
         swatchView.clipsToBounds = true
         swatchView.translatesAutoresizingMaskIntoConstraints = false
         swatchGradient.startPoint = CGPoint(x: 0, y: 0)
@@ -1403,13 +1409,13 @@ private final class IPodColorSwatchCell: UICollectionViewCell {
         NSLayoutConstraint.activate([
             ringView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
             ringView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            ringView.widthAnchor.constraint(equalToConstant: 28),
-            ringView.heightAnchor.constraint(equalToConstant: 28),
+            ringView.widthAnchor.constraint(equalToConstant: 27),
+            ringView.heightAnchor.constraint(equalToConstant: 27),
 
             swatchView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
             swatchView.centerYAnchor.constraint(equalTo: contentView.centerYAnchor),
-            swatchView.widthAnchor.constraint(equalToConstant: 22),
-            swatchView.heightAnchor.constraint(equalToConstant: 22)
+            swatchView.widthAnchor.constraint(equalToConstant: 21),
+            swatchView.heightAnchor.constraint(equalToConstant: 21)
         ])
     }
 
@@ -1440,7 +1446,6 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
     private let cardView = UIView()
     private let previewArtworkView = UIImageView()
     private let playlistNameLabel = UILabel()
-    private let photoHintLabel = UILabel()
     private var colorCollectionView: UICollectionView!
 
     private var presets: [IPodPlaylistColorPreset] = IPodMusicLibrary.colorPresets
@@ -1476,7 +1481,7 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
 
         previewArtworkView.contentMode = .scaleAspectFill
         previewArtworkView.clipsToBounds = true
-        previewArtworkView.layer.cornerRadius = 7
+        previewArtworkView.layer.cornerRadius = 8
         previewArtworkView.layer.borderWidth = 1.0
         previewArtworkView.isUserInteractionEnabled = true
         previewArtworkView.translatesAutoresizingMaskIntoConstraints = false
@@ -1491,18 +1496,12 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         playlistNameLabel.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(playlistNameLabel)
 
-        photoHintLabel.text = "Tap cover: Photo"
-        photoHintLabel.font = UIFont.systemFont(ofSize: 9.5, weight: .medium)
-        photoHintLabel.textAlignment = .center
-        photoHintLabel.translatesAutoresizingMaskIntoConstraints = false
-        cardView.addSubview(photoHintLabel)
-
         let flow = UICollectionViewFlowLayout()
         flow.scrollDirection = .vertical
-        flow.itemSize = CGSize(width: 28, height: 28)
+        flow.itemSize = CGSize(width: 27, height: 27)
         flow.minimumInteritemSpacing = 6
-        flow.minimumLineSpacing = 8
-        flow.sectionInset = UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
+        flow.minimumLineSpacing = 7
+        flow.sectionInset = UIEdgeInsets(top: 3, left: 4, bottom: 3, right: 4)
 
         colorCollectionView = UICollectionView(frame: .zero, collectionViewLayout: flow)
         colorCollectionView.dataSource = self
@@ -1518,31 +1517,27 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
             cardView.centerYAnchor.constraint(equalTo: centerYAnchor),
             cardView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
             cardView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
-            {
-                let c = cardView.widthAnchor.constraint(equalToConstant: 280)
-                c.priority = .defaultHigh
-                return c
-            }(),
 
-            previewArtworkView.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 14),
-            previewArtworkView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 16),
-            previewArtworkView.widthAnchor.constraint(equalToConstant: 88),
-            previewArtworkView.heightAnchor.constraint(equalToConstant: 88),
+            previewArtworkView.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
+            previewArtworkView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 14),
+            previewArtworkView.widthAnchor.constraint(equalToConstant: 106),
+            previewArtworkView.heightAnchor.constraint(equalToConstant: 106),
 
-            playlistNameLabel.topAnchor.constraint(equalTo: previewArtworkView.bottomAnchor, constant: 7),
-            playlistNameLabel.centerXAnchor.constraint(equalTo: previewArtworkView.centerXAnchor),
-            playlistNameLabel.widthAnchor.constraint(equalToConstant: 96),
-
-            photoHintLabel.topAnchor.constraint(equalTo: playlistNameLabel.bottomAnchor, constant: 2),
-            photoHintLabel.centerXAnchor.constraint(equalTo: previewArtworkView.centerXAnchor),
-            photoHintLabel.bottomAnchor.constraint(lessThanOrEqualTo: cardView.bottomAnchor, constant: -10),
+            playlistNameLabel.topAnchor.constraint(equalTo: previewArtworkView.bottomAnchor, constant: 6),
+            playlistNameLabel.leadingAnchor.constraint(equalTo: previewArtworkView.leadingAnchor),
+            playlistNameLabel.trailingAnchor.constraint(equalTo: previewArtworkView.trailingAnchor),
+            playlistNameLabel.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -12),
 
             colorCollectionView.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
             colorCollectionView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -12),
-            colorCollectionView.leadingAnchor.constraint(equalTo: previewArtworkView.trailingAnchor, constant: 16),
+            colorCollectionView.leadingAnchor.constraint(equalTo: previewArtworkView.trailingAnchor, constant: 10),
             colorCollectionView.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -12),
-            colorCollectionView.widthAnchor.constraint(equalToConstant: 140),
-            colorCollectionView.heightAnchor.constraint(equalToConstant: 138)
+            colorCollectionView.widthAnchor.constraint(equalToConstant: 136),
+            {
+                let h = colorCollectionView.heightAnchor.constraint(equalToConstant: 135)
+                h.priority = .defaultHigh
+                return h
+            }()
         ])
     }
 
@@ -1564,7 +1559,6 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
             previewArtworkView.layer.borderColor = UIColor(white: 0.0, alpha: 0.12).cgColor
         }
         playlistNameLabel.textColor = theme.primaryText
-        photoHintLabel.textColor = theme.secondaryText.withAlphaComponent(0.84)
         colorCollectionView.reloadData()
     }
 
@@ -1618,7 +1612,7 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
 
     func moveSelection(by steps: Int) {
         guard !presets.isEmpty else { return }
-        let next = (selectedColorIndex + steps % presets.count + presets.count) % presets.count
+        let next = min(max(0, selectedColorIndex + steps), presets.count - 1)
         guard next != selectedColorIndex else { return }
         selectedColorIndex = next
         colorCollectionView.reloadData()
@@ -1754,6 +1748,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private var isBootOverlayDismissed = false
     private var menuTransitionToken: Int = 0
     private var trackTransitionToken: Int = 0
+    private var suppressNextOutgoingArtworkSnapshot = false
+    private var isRetractingCD = false
+    private var cdRetractedBeforeTrackChange = false
+    private var pendingCDRetractCompletion: (() -> Void)?
     private var activeTransitionSnapshot: UIView?
 
     // Menu List View
@@ -3373,6 +3371,99 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
     }
 
+    func removeCenteredCoverFlowSongsAfterDelete(updatedTracks: [IPodTrack]) {
+        let removedItemIdx = selectedIndex
+        coverTracks = updatedTracks
+        let newItems = updatedTracks.map { CoverFlowItem.track($0) }
+        performSmoothCoverFlowRemoval(
+            atItemIndex: removedItemIdx,
+            newItems: newItems,
+            newSelectedIndex: newItems.isEmpty ? 0 : min(removedItemIdx, newItems.count - 1)
+        )
+    }
+
+    func removeCenteredCoverFlowPlaylistsAfterDelete(updatedPlaylists: [IPodPlaylistGroup]) {
+        let removedItemIdx = selectedIndex
+        coverPlaylists = updatedPlaylists
+        let newItems: [CoverFlowItem] = [.newPlaylist] + updatedPlaylists.map { .playlist($0) }
+        let nextSel = updatedPlaylists.isEmpty ? 0 : min(max(1, removedItemIdx), newItems.count - 1)
+        performSmoothCoverFlowRemoval(
+            atItemIndex: removedItemIdx,
+            newItems: newItems,
+            newSelectedIndex: nextSel
+        )
+    }
+
+    private func performSmoothCoverFlowRemoval(
+        atItemIndex removedItemIdx: Int,
+        newItems: [CoverFlowItem],
+        newSelectedIndex: Int
+    ) {
+        guard isCoverFlowActive else { return }
+        stopSmoothScrollDisplayLink()
+        let oldItemsCount = coverItems.count
+        coverItems = newItems
+        selectedIndex = min(max(0, newSelectedIndex), max(0, newItems.count - 1))
+
+        let deletedLastItem = (removedItemIdx >= newItems.count) || (oldItemsCount > 0 && newSelectedIndex < removedItemIdx)
+        let stepStride = coverItemWidth + coverItemSpacing
+        targetCoverOffsetX = CGFloat(selectedIndex) * stepStride
+
+        setNeedsLayout()
+        layoutIfNeeded()
+        coverCollectionView.reloadData()
+        coverCollectionView.contentOffset = CGPoint(x: targetCoverOffsetX, y: 0)
+        coverCollectionView.layoutIfNeeded()
+        applyCoverFlowTransforms()
+
+        if !coverItems.isEmpty {
+            updateCoverFlowCaption(for: selectedIndex)
+        } else {
+            coverTitleLabel.text = coverEmptyTitle
+            coverArtistLabel.text = coverEmptySubtitle
+            onActiveCoverImageChanged?(nil)
+        }
+
+        guard !newItems.isEmpty else {
+            coverCaptionStack.alpha = 0.0
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut]) {
+                self.coverCaptionStack.alpha = 1.0
+            }
+            return
+        }
+
+        // Slide neighboring items smoothly into the vacated slot from where they sat before deletion
+        let shiftX: CGFloat = deletedLastItem ? -stepStride : stepStride
+        var animatedCells: [UICollectionViewCell] = []
+        for cell in coverCollectionView.visibleCells {
+            guard let ip = coverCollectionView.indexPath(for: cell) else { continue }
+            let shouldShift = deletedLastItem ? (ip.item <= selectedIndex) : (ip.item >= selectedIndex)
+            if shouldShift {
+                cell.contentView.transform = CGAffineTransform(translationX: shiftX, y: 0)
+                if ip.item == selectedIndex {
+                    cell.contentView.alpha = 0.72
+                }
+                animatedCells.append(cell)
+            }
+        }
+
+        coverCaptionStack.alpha = 0.0
+        UIView.animate(
+            withDuration: 0.36,
+            delay: 0,
+            usingSpringWithDamping: 0.86,
+            initialSpringVelocity: 0.18,
+            options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState],
+            animations: {
+                for cell in animatedCells {
+                    cell.contentView.transform = .identity
+                    cell.contentView.alpha = 1.0
+                }
+                self.coverCaptionStack.alpha = 1.0
+            }
+        )
+    }
+
     func updateCoverPlaylistArtwork(playlistId: String, image: UIImage?) {
         guard isCoverFlowActive, isCoverPlaylistMode,
               let pIdx = coverPlaylists.firstIndex(where: { $0.id == playlistId }) else { return }
@@ -3588,8 +3679,60 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     private func updateCDDiscSpinState() {
-        let shouldSpin = (barMode == .lyrics) && !nowPlayingContainer.isHidden && isPlaybackRunningForLyrics
+        let shouldSpin = (barMode == .lyrics) && !nowPlayingContainer.isHidden && isPlaybackRunningForLyrics && !isRetractingCD && !cdRetractedBeforeTrackChange
         cdDiscView.setSpinning(shouldSpin)
+    }
+
+    func retractCDForTrackChange(completion: @escaping () -> Void) {
+        guard !nowPlayingContainer.isHidden, barMode == .lyrics else {
+            cdRetractedBeforeTrackChange = false
+            isRetractingCD = false
+            pendingCDRetractCompletion = nil
+            completion()
+            return
+        }
+        if isRetractingCD {
+            pendingCDRetractCompletion = completion
+            return
+        }
+        if cdRetractedBeforeTrackChange || cdDiscView.isHidden || cdDiscCenterXConstraint.constant <= 1.0 {
+            cdRetractedBeforeTrackChange = true
+            cdDiscCenterXConstraint.constant = 0.0
+            cdDiscView.isHidden = true
+            cdDiscView.alpha = 0.0
+            completion()
+            return
+        }
+
+        trackTransitionToken &+= 1
+        let token = trackTransitionToken
+        isRetractingCD = true
+        cdRetractedBeforeTrackChange = false
+        pendingCDRetractCompletion = completion
+        cdDiscView.setSpinning(false)
+
+        nowPlayingContainer.insertSubview(cdDiscView, belowSubview: artworkView)
+        nowPlayingContainer.layoutIfNeeded()
+        cdDiscCenterXConstraint.constant = 0.0
+        UIView.animate(
+            withDuration: 0.25,
+            delay: 0,
+            options: [.curveEaseInOut, .beginFromCurrentState],
+            animations: {
+                self.nowPlayingContainer.layoutIfNeeded()
+                self.cdDiscView.alpha = 0.0
+            },
+            completion: { _ in
+                self.isRetractingCD = false
+                let cb = self.pendingCDRetractCompletion
+                self.pendingCDRetractCompletion = nil
+                guard self.trackTransitionToken == token,
+                      !self.nowPlayingContainer.isHidden else { return }
+                self.cdRetractedBeforeTrackChange = true
+                self.cdDiscView.isHidden = true
+                cb?()
+            }
+        )
     }
 
     func showNowPlaying(
@@ -3607,6 +3750,11 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         let outgoingSnapshot = shouldSlideFromMenu ? captureContentSnapshotIfPossible(direction: 1) : nil
         let previousArtworkImage = artworkView.image
         let isSwitchingTrackInPlace = wasNowPlaying && !wasCoverFlow && !shouldSlideFromMenu && transitionDirection != 0 && lastDisplayedTrackId != nil && lastDisplayedTrackId != track.id
+
+        let wasPreRetracted = cdRetractedBeforeTrackChange
+        cdRetractedBeforeTrackChange = false
+        isRetractingCD = false
+        pendingCDRetractCompletion = nil
 
         trackTransitionToken &+= 1
         let transitionToken = trackTransitionToken
@@ -3705,93 +3853,161 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         if isSwitchingTrackInPlace {
             let dir: CGFloat = transitionDirection > 0 ? 1.0 : -1.0
+            let skipOutgoing = suppressNextOutgoingArtworkSnapshot
+            suppressNextOutgoingArtworkSnapshot = false
             nowPlayingContainer.layoutIfNeeded()
             nowPlayingContainer.insertSubview(cdDiscView, belowSubview: artworkView)
             nowPlayingContainer.bringSubviewToFront(lyricsContainerView)
             nowPlayingContainer.bringSubviewToFront(trackTitleLabel)
 
-            // Outgoing cover snapshot sits in front of CD while CD tucks back inside sleeve
-            let outgoingCover = UIImageView(frame: artworkView.frame)
-            outgoingCover.image = previousArtworkImage ?? nextImage
-            outgoingCover.contentMode = .scaleAspectFill
-            outgoingCover.clipsToBounds = true
-            nowPlayingContainer.insertSubview(outgoingCover, aboveSubview: artworkView)
+            var outgoingCover: UIImageView?
+            if !skipOutgoing {
+                let oc = UIImageView(frame: artworkView.frame)
+                oc.image = previousArtworkImage ?? nextImage
+                oc.contentMode = .scaleAspectFill
+                oc.clipsToBounds = true
+                nowPlayingContainer.insertSubview(oc, aboveSubview: artworkView)
+                outgoingCover = oc
+            }
 
             artworkView.layer.transform = CATransform3DIdentity
             artworkView.image = nextImage
             artworkView.alpha = 0.0
-            artworkView.transform = CGAffineTransform(translationX: dir * 24.0, y: 0).scaledBy(x: 0.92, y: 0.92)
+            artworkView.transform = skipOutgoing
+                ? CGAffineTransform(scaleX: 0.88, y: 0.88)
+                : CGAffineTransform(translationX: dir * 24.0, y: 0).scaledBy(x: 0.92, y: 0.92)
             artworkReflectionView.image = nextImage
             artworkReflectionView.alpha = 0.0
 
             if isLyricsMode {
-                cdDiscCenterXConstraint.constant = 0.0
-                UIView.animate(
-                    withDuration: 0.16,
-                    delay: 0,
-                    options: [.curveEaseIn, .beginFromCurrentState],
-                    animations: {
-                        self.nowPlayingContainer.layoutIfNeeded()
-                        self.cdDiscView.alpha = 0.0
-                        outgoingCover.transform = CGAffineTransform(translationX: -dir * 20.0, y: 0).scaledBy(x: 0.92, y: 0.92)
-                        outgoingCover.alpha = 0.0
-                    },
-                    completion: { _ in
-                        outgoingCover.removeFromSuperview()
-                        guard self.trackTransitionToken == transitionToken else { return }
-                        self.cdDiscView.resetRotation()
-                        self.cdDiscView.updateArtwork(nextImage)
-                        guard self.barMode == .lyrics, !self.nowPlayingContainer.isHidden else { return }
-                        self.cdDiscCenterXConstraint.constant = 58.0
-                        self.cdDiscView.isHidden = false
+                if wasPreRetracted {
+                    cdDiscCenterXConstraint.constant = 0.0
+                    cdDiscView.isHidden = true
+                    cdDiscView.alpha = 0.0
+                    cdDiscView.resetRotation()
+                    cdDiscView.updateArtwork(nextImage)
+
+                    if let oc = outgoingCover {
                         UIView.animate(
-                            withDuration: 0.42,
-                            delay: 0.04,
-                            usingSpringWithDamping: 0.88,
-                            initialSpringVelocity: 0.16,
-                            options: [.curveEaseOut, .beginFromCurrentState],
+                            withDuration: 0.18,
+                            delay: 0,
+                            options: [.curveEaseIn, .beginFromCurrentState],
                             animations: {
-                                guard self.trackTransitionToken == transitionToken, self.barMode == .lyrics else { return }
-                                self.nowPlayingContainer.layoutIfNeeded()
-                                self.cdDiscView.alpha = 1.0
+                                oc.transform = CGAffineTransform(translationX: -dir * 22.0, y: 0).scaledBy(x: 0.92, y: 0.92)
+                                oc.alpha = 0.0
                             },
                             completion: { _ in
-                                guard self.trackTransitionToken == transitionToken else { return }
-                                self.updateCDDiscSpinState()
+                                oc.removeFromSuperview()
                             }
                         )
                     }
-                )
 
-                UIView.animate(
-                    withDuration: 0.28,
-                    delay: 0.06,
-                    usingSpringWithDamping: 0.88,
-                    initialSpringVelocity: 0.25,
-                    options: [.curveEaseOut, .beginFromCurrentState],
-                    animations: {
-                        self.artworkView.transform = .identity
-                        self.artworkView.alpha = 1.0
-                        self.artworkReflectionView.alpha = targetReflectionAlpha
-                    }
-                )
+                    UIView.animate(
+                        withDuration: 0.28,
+                        delay: skipOutgoing ? 0.0 : 0.04,
+                        usingSpringWithDamping: 0.88,
+                        initialSpringVelocity: 0.25,
+                        options: [.curveEaseOut, .beginFromCurrentState],
+                        animations: {
+                            self.artworkView.transform = .identity
+                            self.artworkView.alpha = 1.0
+                            self.artworkReflectionView.alpha = targetReflectionAlpha
+                        },
+                        completion: { _ in
+                            guard self.trackTransitionToken == transitionToken,
+                                  self.barMode == .lyrics,
+                                  !self.nowPlayingContainer.isHidden else { return }
+                            self.cdDiscCenterXConstraint.constant = 58.0
+                            self.cdDiscView.isHidden = false
+                            UIView.animate(
+                                withDuration: 0.42,
+                                delay: 0.02,
+                                usingSpringWithDamping: 0.88,
+                                initialSpringVelocity: 0.16,
+                                options: [.curveEaseOut, .beginFromCurrentState],
+                                animations: {
+                                    guard self.trackTransitionToken == transitionToken, self.barMode == .lyrics else { return }
+                                    self.nowPlayingContainer.layoutIfNeeded()
+                                    self.cdDiscView.alpha = 1.0
+                                },
+                                completion: { _ in
+                                    guard self.trackTransitionToken == transitionToken else { return }
+                                    self.updateCDDiscSpinState()
+                                }
+                            )
+                        }
+                    )
+                } else {
+                    cdDiscCenterXConstraint.constant = 0.0
+                    UIView.animate(
+                        withDuration: 0.20,
+                        delay: 0,
+                        options: [.curveEaseInOut, .beginFromCurrentState],
+                        animations: {
+                            self.nowPlayingContainer.layoutIfNeeded()
+                            self.cdDiscView.alpha = 0.0
+                            outgoingCover?.transform = CGAffineTransform(translationX: -dir * 20.0, y: 0).scaledBy(x: 0.92, y: 0.92)
+                            outgoingCover?.alpha = 0.0
+                        },
+                        completion: { _ in
+                            outgoingCover?.removeFromSuperview()
+                            guard self.trackTransitionToken == transitionToken else { return }
+                            self.cdDiscView.resetRotation()
+                            self.cdDiscView.updateArtwork(nextImage)
+                            guard self.barMode == .lyrics, !self.nowPlayingContainer.isHidden else { return }
+                            self.cdDiscCenterXConstraint.constant = 58.0
+                            self.cdDiscView.isHidden = false
+                            UIView.animate(
+                                withDuration: 0.42,
+                                delay: 0.04,
+                                usingSpringWithDamping: 0.88,
+                                initialSpringVelocity: 0.16,
+                                options: [.curveEaseOut, .beginFromCurrentState],
+                                animations: {
+                                    guard self.trackTransitionToken == transitionToken, self.barMode == .lyrics else { return }
+                                    self.nowPlayingContainer.layoutIfNeeded()
+                                    self.cdDiscView.alpha = 1.0
+                                },
+                                completion: { _ in
+                                    guard self.trackTransitionToken == transitionToken else { return }
+                                    self.updateCDDiscSpinState()
+                                }
+                            )
+                        }
+                    )
+
+                    UIView.animate(
+                        withDuration: 0.28,
+                        delay: skipOutgoing ? 0.0 : 0.06,
+                        usingSpringWithDamping: 0.88,
+                        initialSpringVelocity: 0.25,
+                        options: [.curveEaseOut, .beginFromCurrentState],
+                        animations: {
+                            self.artworkView.transform = .identity
+                            self.artworkView.alpha = 1.0
+                            self.artworkReflectionView.alpha = targetReflectionAlpha
+                        }
+                    )
+                }
             } else {
-                UIView.animate(
-                    withDuration: 0.18,
-                    delay: 0,
-                    options: [.curveEaseIn, .beginFromCurrentState],
-                    animations: {
-                        outgoingCover.transform = CGAffineTransform(translationX: -dir * 22.0, y: 0).scaledBy(x: 0.92, y: 0.92)
-                        outgoingCover.alpha = 0.0
-                    },
-                    completion: { _ in
-                        outgoingCover.removeFromSuperview()
-                    }
-                )
+                if let oc = outgoingCover {
+                    UIView.animate(
+                        withDuration: 0.18,
+                        delay: 0,
+                        options: [.curveEaseIn, .beginFromCurrentState],
+                        animations: {
+                            oc.transform = CGAffineTransform(translationX: -dir * 22.0, y: 0).scaledBy(x: 0.92, y: 0.92)
+                            oc.alpha = 0.0
+                        },
+                        completion: { _ in
+                            oc.removeFromSuperview()
+                        }
+                    )
+                }
 
                 UIView.animate(
                     withDuration: 0.28,
-                    delay: 0.04,
+                    delay: skipOutgoing ? 0.0 : 0.04,
                     usingSpringWithDamping: 0.86,
                     initialSpringVelocity: 0.25,
                     options: [.curveEaseOut, .beginFromCurrentState],
@@ -3803,6 +4019,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 )
             }
         } else {
+            suppressNextOutgoingArtworkSnapshot = false
             artworkView.layer.transform = CATransform3DIdentity
             artworkView.transform = .identity
             artworkView.alpha = 1.0
@@ -4890,7 +5107,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
     }
 
-    func shatterNowPlayingArtwork(completion: @escaping () -> Void) {
+    func shatterNowPlayingArtwork(keepHiddenForTrackChange: Bool = false, completion: @escaping () -> Void) {
         layoutIfNeeded()
         let frameInScreen = artworkView.convert(artworkView.bounds, to: self)
         let img = artworkView.image ?? makeDefaultNoteArtwork()
@@ -4903,9 +5120,17 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             },
             onCleanupSource: {
                 self.artworkView.transform = .identity
-                self.artworkView.alpha = 1.0
                 self.artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
-                self.artworkReflectionView.alpha = (self.barMode == .lyrics) ? 0.18 : 0.28
+                if keepHiddenForTrackChange {
+                    self.suppressNextOutgoingArtworkSnapshot = true
+                } else {
+                    self.artworkView.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+                    UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut]) {
+                        self.artworkView.transform = .identity
+                        self.artworkView.alpha = 1.0
+                        self.artworkReflectionView.alpha = (self.barMode == .lyrics) ? 0.18 : 0.28
+                    }
+                }
             },
             completion: completion
         )
@@ -4929,9 +5154,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             },
             onCleanupSource: {
                 cell.coverImageView.transform = .identity
-                cell.coverImageView.alpha = 1.0
                 cell.reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
-                cell.reflectionImageView.alpha = 0.34
             },
             completion: completion
         )
