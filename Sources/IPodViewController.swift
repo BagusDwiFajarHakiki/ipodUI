@@ -52,6 +52,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var isAmbientGlowEnabled: Bool = true
     private var currentGlowColor = UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0)
     private var playingTrackArtwork: UIImage?
+    private let dominantColorCache = NSMapTable<UIImage, UIColor>.weakToStrongObjects()
+    private var pendingGlowWorkItem: DispatchWorkItem?
     private var lastGlowSize: CGSize = .zero
     private var lastMirrorSize: CGSize = .zero
     private var hasStartedLaunchBoot = false
@@ -478,25 +480,38 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         if mirrorReflectionImageView.image !== reflectionImage {
             UIView.transition(
                 with: mirrorReflectionImageView,
-                duration: 0.35,
-                options: [.transitionCrossDissolve]
+                duration: 0.28,
+                options: [.transitionCrossDissolve, .beginFromCurrentState, .allowUserInteraction]
             ) {
                 self.mirrorReflectionImageView.image = reflectionImage
             }
         }
 
-        let glowColor = extractDominantColor(from: reflectionImage) ?? (screenView.theme == .obsidian
-            ? UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0)
-            : UIColor(red: 0.62, green: 0.42, blue: 0.22, alpha: 1.0))
+        pendingGlowWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            let glowColor = self.extractDominantColor(from: reflectionImage) ?? (self.screenView.theme == .obsidian
+                ? UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0)
+                : UIColor(red: 0.62, green: 0.42, blue: 0.22, alpha: 1.0))
 
-        currentGlowColor = glowColor
-        UIView.animate(withDuration: 0.40) {
-            self.applyGlowColors(glowColor)
+            self.currentGlowColor = glowColor
+            UIView.animate(withDuration: 0.36, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.applyGlowColors(glowColor)
+            }
+        }
+        pendingGlowWorkItem = work
+        if screenView.isCoverFlowActive && !isNowPlayingActive {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06, execute: work)
+        } else {
+            work.perform()
         }
     }
 
     private func extractDominantColor(from image: UIImage?) -> UIColor? {
-        guard let cgImage = image?.cgImage else { return nil }
+        guard let image = image, let cgImage = image.cgImage else { return nil }
+        if let cached = dominantColorCache.object(forKey: image) {
+            return cached
+        }
         let width = 12
         let height = 12
         let colorSpace = CGColorSpaceCreateDeviceRGB()
@@ -526,10 +541,14 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
         let avgColor = UIColor(red: rTotal / count, green: gTotal / count, blue: bTotal / count, alpha: 1.0)
         var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        let result: UIColor
         if avgColor.getHue(&h, saturation: &s, brightness: &b, alpha: &a) {
-            return UIColor(hue: h, saturation: min(0.78, max(s * 1.15, 0.24)), brightness: min(0.92, max(b * 1.18, 0.66)), alpha: 1.0)
+            result = UIColor(hue: h, saturation: min(0.78, max(s * 1.15, 0.24)), brightness: min(0.92, max(b * 1.18, 0.66)), alpha: 1.0)
+        } else {
+            result = avgColor
         }
-        return avgColor
+        dominantColorCache.setObject(result, forKey: image)
+        return result
     }
 
     private func setupAudioSession() {

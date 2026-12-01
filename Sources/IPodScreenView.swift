@@ -236,27 +236,6 @@ class IPodMenuCell: UITableViewCell {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-private func makeBottomMirrorImage(from image: UIImage?, visibleRatio: CGFloat) -> UIImage? {
-    guard let image = image else { return nil }
-    let clampedRatio = min(max(visibleRatio, 0.1), 1.0)
-    let outW: CGFloat = 240
-    let outH: CGFloat = max(1, (outW * clampedRatio).rounded())
-    let fmt = UIGraphicsImageRendererFormat()
-    fmt.scale = 1.0
-    fmt.opaque = false
-    return UIGraphicsImageRenderer(size: CGSize(width: outW, height: outH), format: fmt).image { ctx in
-        ctx.cgContext.translateBy(x: 0, y: outH)
-        ctx.cgContext.scaleBy(x: 1.0, y: -1.0)
-        let side = outW
-        let scale = max(side / max(image.size.width, 1), side / max(image.size.height, 1))
-        let drawW = image.size.width * scale
-        let drawH = image.size.height * scale
-        let drawX = (side - drawW) / 2.0
-        let drawY = (outH - drawH) - (side - drawH) / 2.0
-        image.draw(in: CGRect(x: drawX, y: drawY, width: drawW, height: drawH))
-    }
-}
-
 // MARK: - Cover Flow Cell
 class IPodCoverFlowCell: UICollectionViewCell {
     let coverImageView = UIImageView()
@@ -303,7 +282,7 @@ class IPodCoverFlowCell: UICollectionViewCell {
         reflectionImageView.contentMode = .scaleAspectFill
         reflectionImageView.clipsToBounds = true
         reflectionImageView.alpha = 0.34
-        reflectionImageView.transform = .identity
+        reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
         reflectionImageView.translatesAutoresizingMaskIntoConstraints = false
         reflectionClipView.addSubview(reflectionImageView)
 
@@ -313,7 +292,7 @@ class IPodCoverFlowCell: UICollectionViewCell {
             UIColor.clear.cgColor
         ]
         reflectionMask.locations = [0.0, 0.45, 0.95]
-        reflectionImageView.layer.mask = reflectionMask
+        reflectionClipView.layer.mask = reflectionMask
 
         reflectionClipHeightConstraint = reflectionClipView.heightAnchor.constraint(equalToConstant: 76)
 
@@ -341,7 +320,7 @@ class IPodCoverFlowCell: UICollectionViewCell {
             reflectionImageView.topAnchor.constraint(equalTo: reflectionClipView.topAnchor),
             reflectionImageView.centerXAnchor.constraint(equalTo: reflectionClipView.centerXAnchor),
             reflectionImageView.widthAnchor.constraint(equalToConstant: 100),
-            reflectionImageView.heightAnchor.constraint(equalToConstant: 76)
+            reflectionImageView.heightAnchor.constraint(equalToConstant: 100)
         ])
     }
 
@@ -353,7 +332,7 @@ class IPodCoverFlowCell: UICollectionViewCell {
         coverImageView.alpha = 1.0
         reflectionClipView.transform = .identity
         reflectionClipHeightConstraint.constant = 76
-        reflectionImageView.transform = .identity
+        reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
         reflectionImageView.alpha = 0.34
         selectionDimView.isHidden = true
         selectionDimView.alpha = 0.0
@@ -383,8 +362,8 @@ class IPodCoverFlowCell: UICollectionViewCell {
         reflectionClipHeightConstraint.constant = 76
         reflectionImageView.isHidden = !showReflection
         reflectionImageView.alpha = showReflection ? 0.34 : 0.0
-        reflectionImageView.transform = .identity
-        reflectionImageView.image = showReflection ? makeBottomMirrorImage(from: image, visibleRatio: 0.76) : nil
+        reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
+        reflectionImageView.image = showReflection ? image : nil
         setSelectionOverlay(isSelected: isPickerSelected, accentColor: accentColor, animated: false)
     }
 
@@ -2115,7 +2094,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         artworkReflectionView.contentMode = .scaleAspectFill
         artworkReflectionView.clipsToBounds = true
         artworkReflectionView.alpha = 0.28
-        artworkReflectionView.transform = .identity
+        artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
         artworkReflectionView.translatesAutoresizingMaskIntoConstraints = false
         artworkReflectionClipView.addSubview(artworkReflectionView)
 
@@ -2126,7 +2105,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             UIColor.clear.cgColor
         ]
         artworkReflectionMask.locations = [0.0, 0.22, 0.58, 0.94]
-        artworkReflectionView.layer.mask = artworkReflectionMask
+        artworkReflectionClipView.layer.mask = artworkReflectionMask
 
         artworkReflectionClipHeightConstraint = artworkReflectionClipView.heightAnchor.constraint(equalToConstant: nowPlayingReflectionHeight)
 
@@ -2375,7 +2354,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             artworkReflectionView.topAnchor.constraint(equalTo: artworkReflectionClipView.topAnchor),
             artworkReflectionView.centerXAnchor.constraint(equalTo: artworkReflectionClipView.centerXAnchor),
             artworkReflectionView.widthAnchor.constraint(equalToConstant: 124),
-            artworkReflectionView.heightAnchor.constraint(equalToConstant: nowPlayingReflectionHeight),
+            artworkReflectionView.heightAnchor.constraint(equalToConstant: 124),
 
             trackArtistLabel.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 14),
             trackArtistLabel.trailingAnchor.constraint(equalTo: nowPlayingContainer.trailingAnchor, constant: -18),
@@ -3473,9 +3452,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             let hasVisibleReflection = (centerCell?.reflectionImageView.isHidden == false)
             centerCell?.coverImageView.alpha = 0.0
             if hasVisibleReflection {
-                centerCell?.reflectionClipHeightConstraint.constant = 76.0
+                centerCell?.reflectionClipHeightConstraint.constant = 0.0
                 centerCell?.reflectionImageView.alpha = 0.34
-                centerCell?.reflectionImageView.transform = CGAffineTransform(translationX: 0, y: -76.0)
+                centerCell?.reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
                 centerCell?.contentView.layoutIfNeeded()
             }
             coverCollectionView.alpha = 0.0
@@ -3497,13 +3476,13 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                     flyingCover.removeFromSuperview()
                     self.applyCoverFlowTransforms()
                     if let cell = settledCell, !cell.reflectionImageView.isHidden {
+                        cell.reflectionClipHeightConstraint.constant = 76.0
                         UIView.animate(
                             withDuration: 0.30,
                             delay: 0.02,
                             options: [.curveEaseOut, .allowUserInteraction],
                             animations: {
-                                cell.reflectionImageView.transform = .identity
-                                cell.reflectionImageView.alpha = 0.34
+                                cell.contentView.layoutIfNeeded()
                             }
                         )
                     }
@@ -3769,7 +3748,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                     if !cell.reflectionImageView.isHidden {
                         cell.reflectionClipHeightConstraint.constant = 76.0
                         cell.reflectionClipView.transform = .identity
-                        cell.reflectionImageView.transform = .identity
+                        cell.reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
                         cell.reflectionImageView.alpha = 0.34
                         cell.contentView.layoutIfNeeded()
                     }
@@ -3837,38 +3816,44 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         let stepStride = coverItemWidth + coverItemSpacing
 
         for cell in coverCollectionView.visibleCells {
-            let distance = cell.center.x - centerX
-            let slotOffset = max(-3.6, min(3.6, distance / stepStride))
-            let absSlot = abs(slotOffset)
-            let sign: CGFloat = slotOffset >= 0 ? 1.0 : -1.0
-
-            var transform = CATransform3DIdentity
-            transform.m34 = -1.0 / 360.0
-
-            let angle: CGFloat
-            if absSlot < 0.20 {
-                angle = -slotOffset * 2.2
-            } else {
-                angle = -sign * min(.pi / 2.35, 0.84 + (absSlot - 0.20) * 0.10)
-            }
-
-            let scale = max(0.76, 1.0 - (absSlot * 0.065))
-
-            let pullIn: CGFloat
-            if absSlot <= 1.0 {
-                pullIn = sign * absSlot * 16.0
-            } else {
-                pullIn = sign * (16.0 + (absSlot - 1.0) * 6.5)
-            }
-
-            transform = CATransform3DTranslate(transform, pullIn, 0, -absSlot * 24.0)
-            transform = CATransform3DRotate(transform, angle, 0, 1, 0)
-            transform = CATransform3DScale(transform, scale, scale, 1.0)
-
-            cell.layer.transform = transform
-            cell.layer.zPosition = 200 - (absSlot * 30)
-            cell.alpha = absSlot > 3.25 ? max(0, 1.0 - (absSlot - 3.25) * 2.5) : 1.0
+            applyCoverFlowTransform(for: cell, centerX: centerX, stepStride: stepStride)
         }
+    }
+
+    private func applyCoverFlowTransform(for cell: UICollectionViewCell, centerX: CGFloat? = nil, stepStride: CGFloat? = nil) {
+        let resolvedCenterX = centerX ?? (coverCollectionView.contentOffset.x + coverCollectionView.bounds.width / 2.0)
+        let resolvedStride = stepStride ?? (coverItemWidth + coverItemSpacing)
+        let distance = cell.center.x - resolvedCenterX
+        let slotOffset = max(-3.6, min(3.6, distance / resolvedStride))
+        let absSlot = abs(slotOffset)
+        let sign: CGFloat = slotOffset >= 0 ? 1.0 : -1.0
+
+        var transform = CATransform3DIdentity
+        transform.m34 = -1.0 / 360.0
+
+        let angle: CGFloat
+        if absSlot < 0.20 {
+            angle = -slotOffset * 2.2
+        } else {
+            angle = -sign * min(.pi / 2.35, 0.84 + (absSlot - 0.20) * 0.10)
+        }
+
+        let scale = max(0.76, 1.0 - (absSlot * 0.065))
+
+        let pullIn: CGFloat
+        if absSlot <= 1.0 {
+            pullIn = sign * absSlot * 16.0
+        } else {
+            pullIn = sign * (16.0 + (absSlot - 1.0) * 6.5)
+        }
+
+        transform = CATransform3DTranslate(transform, pullIn, 0, -absSlot * 24.0)
+        transform = CATransform3DRotate(transform, angle, 0, 1, 0)
+        transform = CATransform3DScale(transform, scale, scale, 1.0)
+
+        cell.layer.transform = transform
+        cell.layer.zPosition = 200 - (absSlot * 30)
+        cell.alpha = absSlot > 3.25 ? max(0, 1.0 - (absSlot - 3.25) * 2.5) : 1.0
     }
 
     func updateNowPlayingTrackIndex(_ index: Int, total: Int) {
@@ -3877,7 +3862,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
     func updateNowPlayingArtwork(_ image: UIImage) {
         artworkView.image = image
-        artworkReflectionView.image = makeBottomMirrorImage(from: image, visibleRatio: nowPlayingReflectionHeight / 124.0)
+        artworkReflectionView.image = image
         cdDiscView.updateArtwork(image)
         onActiveCoverImageChanged?(image)
     }
@@ -3992,8 +3977,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             artworkView.image = nextImage
             artworkReflectionClipView.transform = .identity
             artworkReflectionClipHeightConstraint.constant = nowPlayingReflectionHeight
-            artworkReflectionView.transform = .identity
-            artworkReflectionView.image = makeBottomMirrorImage(from: nextImage, visibleRatio: nowPlayingReflectionHeight / 124.0)
+            artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
+            artworkReflectionView.image = nextImage
             cdDiscView.updateArtwork(nextImage)
             if lastDisplayedTrackId != track.id {
                 cdDiscView.resetRotation()
@@ -4014,9 +3999,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             addSubview(flyingCover)
 
             artworkView.alpha = 0.0
-            artworkReflectionClipHeightConstraint.constant = nowPlayingReflectionHeight
+            artworkReflectionClipHeightConstraint.constant = 0.0
             artworkReflectionView.alpha = targetReflectionAlpha
-            artworkReflectionView.transform = CGAffineTransform(translationX: 0, y: -nowPlayingReflectionHeight)
+            artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
             nowPlayingContainer.layoutIfNeeded()
             trackTitleLabel.alpha = 0.0
             trackIndexLabel.alpha = 0.0
@@ -4045,16 +4030,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 completion: { _ in
                     self.artworkView.alpha = 1.0
                     flyingCover.removeFromSuperview()
-                    guard self.trackTransitionToken == transitionToken else { return }
-                    UIView.animate(
-                        withDuration: 0.30,
-                        delay: 0.02,
-                        options: [.curveEaseOut, .allowUserInteraction],
-                        animations: {
-                            self.artworkReflectionView.transform = .identity
-                            self.artworkReflectionView.alpha = targetReflectionAlpha
-                        }
-                    )
+                    self.revealNowPlayingReflectionDownward(transitionToken: transitionToken)
                 }
             )
             lastDisplayedTrackId = track.id
@@ -4066,6 +4042,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             artworkView.alpha = 1.0
             artworkReflectionClipView.transform = .identity
             artworkReflectionClipHeightConstraint.constant = nowPlayingReflectionHeight
+            artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
             artworkReflectionView.alpha = targetReflectionAlpha
             layoutIfNeeded()
             performMenuSlideTransition(incomingView: nowPlayingContainer, snapshot: outgoingSnapshot, direction: 1)
@@ -4078,7 +4055,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             let skipOutgoing = suppressNextOutgoingArtworkSnapshot
             suppressNextOutgoingArtworkSnapshot = false
             artworkReflectionClipView.transform = .identity
-            artworkReflectionClipHeightConstraint.constant = nowPlayingReflectionHeight
+            artworkReflectionView.image = nextImage
+            artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
+            artworkReflectionClipHeightConstraint.constant = 0.0
+            artworkReflectionView.alpha = targetReflectionAlpha
             nowPlayingContainer.layoutIfNeeded()
             nowPlayingContainer.insertSubview(cdDiscView, belowSubview: artworkView)
             nowPlayingContainer.bringSubviewToFront(lyricsContainerView)
@@ -4100,8 +4080,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             artworkView.transform = skipOutgoing
                 ? CGAffineTransform(scaleX: 0.88, y: 0.88)
                 : CGAffineTransform(translationX: dir * 24.0, y: 0).scaledBy(x: 0.92, y: 0.92)
-            artworkReflectionView.image = makeBottomMirrorImage(from: nextImage, visibleRatio: nowPlayingReflectionHeight / 124.0)
-            artworkReflectionView.alpha = 0.0
 
             if isLyricsMode {
                 if wasPreRetracted {
@@ -4135,12 +4113,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                         animations: {
                             self.artworkView.transform = .identity
                             self.artworkView.alpha = 1.0
-                            self.artworkReflectionView.alpha = targetReflectionAlpha
                         },
                         completion: { _ in
                             guard self.trackTransitionToken == transitionToken,
                                   self.barMode == .lyrics,
                                   !self.nowPlayingContainer.isHidden else { return }
+                            self.revealNowPlayingReflectionDownward(transitionToken: transitionToken)
                             self.cdDiscCenterXConstraint.constant = 58.0
                             self.cdDiscView.isHidden = false
                             UIView.animate(
@@ -4209,7 +4187,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                         animations: {
                             self.artworkView.transform = .identity
                             self.artworkView.alpha = 1.0
-                            self.artworkReflectionView.alpha = targetReflectionAlpha
+                        },
+                        completion: { _ in
+                            self.revealNowPlayingReflectionDownward(transitionToken: transitionToken)
                         }
                     )
                 }
@@ -4238,7 +4218,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                     animations: {
                         self.artworkView.transform = .identity
                         self.artworkView.alpha = 1.0
-                        self.artworkReflectionView.alpha = targetReflectionAlpha
+                    },
+                    completion: { _ in
+                        self.revealNowPlayingReflectionDownward(transitionToken: transitionToken)
                     }
                 )
             }
@@ -4251,6 +4233,19 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
 
         lastDisplayedTrackId = track.id
+    }
+
+    private func revealNowPlayingReflectionDownward(transitionToken: Int) {
+        guard trackTransitionToken == transitionToken else { return }
+        artworkReflectionClipHeightConstraint.constant = nowPlayingReflectionHeight
+        UIView.animate(
+            withDuration: 0.30,
+            delay: 0.02,
+            options: [.curveEaseOut, .allowUserInteraction],
+            animations: {
+                self.nowPlayingContainer.layoutIfNeeded()
+            }
+        )
     }
 
     private func setBaseHeaderTitle(_ title: String, animated: Bool = false) {
@@ -5340,7 +5335,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 self.artworkView.transform = .identity
                 self.artworkReflectionClipView.transform = .identity
                 self.artworkReflectionClipHeightConstraint.constant = self.nowPlayingReflectionHeight
-                self.artworkReflectionView.transform = .identity
+                self.artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
                 if keepHiddenForTrackChange {
                     self.suppressNextOutgoingArtworkSnapshot = true
                 } else {
@@ -5376,7 +5371,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 cell.coverImageView.transform = .identity
                 cell.reflectionClipView.transform = .identity
                 cell.reflectionClipHeightConstraint.constant = 76.0
-                cell.reflectionImageView.transform = .identity
+                cell.reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
             },
             completion: completion
         )
@@ -5734,9 +5729,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         if hiddenCoverReturnIndex == indexPath.item {
             cell.coverImageView.alpha = 0.0
             if !cell.reflectionImageView.isHidden {
-                cell.reflectionClipHeightConstraint.constant = 76.0
+                cell.reflectionClipHeightConstraint.constant = 0.0
                 cell.reflectionImageView.alpha = 0.34
-                cell.reflectionImageView.transform = CGAffineTransform(translationX: 0, y: -76.0)
+                cell.reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
                 cell.contentView.layoutIfNeeded()
             }
         }
@@ -5744,7 +5739,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     func collectionView(_ collectionView: UICollectionView, willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
-        applyCoverFlowTransforms()
+        guard isCoverFlowActive else { return }
+        applyCoverFlowTransform(for: cell)
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
