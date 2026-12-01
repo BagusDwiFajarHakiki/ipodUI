@@ -317,7 +317,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             mirrorContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             mirrorContainerView.bottomAnchor.constraint(equalTo: clickWheel.centerYAnchor, constant: 14),
 
-            mirrorReflectionImageView.topAnchor.constraint(equalTo: mirrorContainerView.topAnchor, constant: -44),
+            mirrorReflectionImageView.topAnchor.constraint(equalTo: mirrorContainerView.topAnchor, constant: -16),
             mirrorReflectionImageView.leadingAnchor.constraint(equalTo: mirrorContainerView.leadingAnchor),
             mirrorReflectionImageView.trailingAnchor.constraint(equalTo: mirrorContainerView.trailingAnchor),
             mirrorReflectionImageView.bottomAnchor.constraint(equalTo: mirrorContainerView.bottomAnchor),
