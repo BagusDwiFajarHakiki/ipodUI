@@ -39,10 +39,34 @@ class IPodMusicLibrary {
             bottomColor: UIColor(red: 0.62, green: 0.13, blue: 0.20, alpha: 1.0)
         ),
         IPodPlaylistColorPreset(
-            name: "Cobalt Blue",
-            hex: "#2E6BE6",
-            topColor: UIColor(red: 0.26, green: 0.54, blue: 0.95, alpha: 1.0),
-            bottomColor: UIColor(red: 0.11, green: 0.31, blue: 0.72, alpha: 1.0)
+            name: "Scarlet Coral",
+            hex: "#E85445",
+            topColor: UIColor(red: 0.95, green: 0.38, blue: 0.31, alpha: 1.0),
+            bottomColor: UIColor(red: 0.72, green: 0.18, blue: 0.15, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Tangerine Orange",
+            hex: "#EC7328",
+            topColor: UIColor(red: 0.96, green: 0.50, blue: 0.20, alpha: 1.0),
+            bottomColor: UIColor(red: 0.74, green: 0.28, blue: 0.08, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Sunset Amber",
+            hex: "#E6A022",
+            topColor: UIColor(red: 0.96, green: 0.69, blue: 0.18, alpha: 1.0),
+            bottomColor: UIColor(red: 0.72, green: 0.42, blue: 0.08, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Honey Gold",
+            hex: "#C9AD24",
+            topColor: UIColor(red: 0.85, green: 0.74, blue: 0.20, alpha: 1.0),
+            bottomColor: UIColor(red: 0.58, green: 0.48, blue: 0.08, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Lime Mint",
+            hex: "#58B847",
+            topColor: UIColor(red: 0.40, green: 0.78, blue: 0.34, alpha: 1.0),
+            bottomColor: UIColor(red: 0.19, green: 0.50, blue: 0.16, alpha: 1.0)
         ),
         IPodPlaylistColorPreset(
             name: "Emerald Green",
@@ -51,22 +75,10 @@ class IPodMusicLibrary {
             bottomColor: UIColor(red: 0.08, green: 0.46, blue: 0.28, alpha: 1.0)
         ),
         IPodPlaylistColorPreset(
-            name: "Sunset Amber",
-            hex: "#E68422",
-            topColor: UIColor(red: 0.96, green: 0.59, blue: 0.18, alpha: 1.0),
-            bottomColor: UIColor(red: 0.72, green: 0.34, blue: 0.08, alpha: 1.0)
-        ),
-        IPodPlaylistColorPreset(
-            name: "Royal Violet",
-            hex: "#7D4CE0",
-            topColor: UIColor(red: 0.58, green: 0.36, blue: 0.94, alpha: 1.0),
-            bottomColor: UIColor(red: 0.35, green: 0.17, blue: 0.68, alpha: 1.0)
-        ),
-        IPodPlaylistColorPreset(
-            name: "Rose Coral",
-            hex: "#E05288",
-            topColor: UIColor(red: 0.94, green: 0.39, blue: 0.59, alpha: 1.0),
-            bottomColor: UIColor(red: 0.66, green: 0.18, blue: 0.38, alpha: 1.0)
+            name: "Forest Pine",
+            hex: "#1D7F5D",
+            topColor: UIColor(red: 0.16, green: 0.58, blue: 0.43, alpha: 1.0),
+            bottomColor: UIColor(red: 0.07, green: 0.33, blue: 0.24, alpha: 1.0)
         ),
         IPodPlaylistColorPreset(
             name: "Teal Ocean",
@@ -75,10 +87,70 @@ class IPodMusicLibrary {
             bottomColor: UIColor(red: 0.07, green: 0.41, blue: 0.48, alpha: 1.0)
         ),
         IPodPlaylistColorPreset(
+            name: "Sky Cyan",
+            hex: "#24A5E0",
+            topColor: UIColor(red: 0.22, green: 0.72, blue: 0.94, alpha: 1.0),
+            bottomColor: UIColor(red: 0.09, green: 0.46, blue: 0.70, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Cobalt Blue",
+            hex: "#2E6BE6",
+            topColor: UIColor(red: 0.26, green: 0.54, blue: 0.95, alpha: 1.0),
+            bottomColor: UIColor(red: 0.11, green: 0.31, blue: 0.72, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Deep Indigo",
+            hex: "#4A4FE0",
+            topColor: UIColor(red: 0.36, green: 0.39, blue: 0.93, alpha: 1.0),
+            bottomColor: UIColor(red: 0.19, green: 0.20, blue: 0.66, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Royal Violet",
+            hex: "#7D4CE0",
+            topColor: UIColor(red: 0.58, green: 0.36, blue: 0.94, alpha: 1.0),
+            bottomColor: UIColor(red: 0.35, green: 0.17, blue: 0.68, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Orchid Purple",
+            hex: "#A84CE0",
+            topColor: UIColor(red: 0.73, green: 0.36, blue: 0.92, alpha: 1.0),
+            bottomColor: UIColor(red: 0.46, green: 0.16, blue: 0.66, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Magenta Rose",
+            hex: "#D9469B",
+            topColor: UIColor(red: 0.90, green: 0.34, blue: 0.66, alpha: 1.0),
+            bottomColor: UIColor(red: 0.62, green: 0.14, blue: 0.42, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Blush Pink",
+            hex: "#E66489",
+            topColor: UIColor(red: 0.95, green: 0.47, blue: 0.60, alpha: 1.0),
+            bottomColor: UIColor(red: 0.70, green: 0.22, blue: 0.36, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Bronze Espresso",
+            hex: "#8F5F42",
+            topColor: UIColor(red: 0.64, green: 0.44, blue: 0.32, alpha: 1.0),
+            bottomColor: UIColor(red: 0.38, green: 0.24, blue: 0.16, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Silver Mist",
+            hex: "#8E96A4",
+            topColor: UIColor(red: 0.66, green: 0.69, blue: 0.75, alpha: 1.0),
+            bottomColor: UIColor(red: 0.42, green: 0.45, blue: 0.51, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
             name: "Graphite Slate",
             hex: "#4A5260",
             topColor: UIColor(red: 0.38, green: 0.42, blue: 0.49, alpha: 1.0),
             bottomColor: UIColor(red: 0.20, green: 0.23, blue: 0.28, alpha: 1.0)
+        ),
+        IPodPlaylistColorPreset(
+            name: "Midnight Onyx",
+            hex: "#282C36",
+            topColor: UIColor(red: 0.24, green: 0.26, blue: 0.32, alpha: 1.0),
+            bottomColor: UIColor(red: 0.11, green: 0.12, blue: 0.16, alpha: 1.0)
         )
     ]
 
@@ -103,6 +175,7 @@ class IPodMusicLibrary {
     private let customPlaylistsDefaultsKey = "ipod_custom_playlists_v1"
     private let addedTracksDefaultsKey = "ipod_playlist_added_tracks_v1"
     private let removedTracksDefaultsKey = "ipod_playlist_removed_tracks_v1"
+    private let deletedNativePlaylistsDefaultsKey = "ipod_deleted_native_playlists_v1"
     private let playlistCoversDefaultsKey = "ipod_playlist_covers_v1"
     private var renderedCoverCache: [String: UIImage] = [:]
 
@@ -201,6 +274,7 @@ class IPodMusicLibrary {
         let trackById = Dictionary(sortedAllTracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let addedMap = loadStringListMap(forKey: addedTracksDefaultsKey)
         let removedMap = loadStringListMap(forKey: removedTracksDefaultsKey)
+        let deletedNativeIds = Set(UserDefaults.standard.stringArray(forKey: deletedNativePlaylistsDefaultsKey) ?? [])
         let customPlaylists = loadCustomPlaylists()
         let coversMap = loadCoversMap()
 
@@ -225,7 +299,7 @@ class IPodMusicLibrary {
             ))
         }
 
-        for nativeGroup in nativeGroups {
+        for nativeGroup in nativeGroups where !deletedNativeIds.contains(nativeGroup.id) {
             let removedIds = Set(removedMap[nativeGroup.id] ?? [])
             var mergedTracks = nativeGroup.tracks.filter { !removedIds.contains($0.id) }
             var seenIds = Set(mergedTracks.map { $0.id })
@@ -337,7 +411,9 @@ class IPodMusicLibrary {
                 }
                 addedMap[playlistId] = added
                 if let native = playlist(withId: playlistId)?.nativePlaylist, let item = track.mediaItem {
-                    native.add([item]) { _ in }
+                    DispatchQueue.global(qos: .utility).async {
+                        native.add([item]) { _ in }
+                    }
                 }
                 nowSelected = true
             }
@@ -346,28 +422,100 @@ class IPodMusicLibrary {
             saveStringListMap(removedMap, forKey: removedTracksDefaultsKey)
         }
 
-        renderedCoverCache.removeValue(forKey: playlistId)
-        reloadAllSources()
-        onLibraryUpdated?()
+        // Fast in-memory update to keep checkbox feedback instantaneous
+        if let pIdx = playlists.firstIndex(where: { $0.id == playlistId }) {
+            let old = playlists[pIdx]
+            var updatedTracks = old.tracks
+            if nowSelected {
+                if !updatedTracks.contains(where: { $0.id == track.id }) {
+                    updatedTracks.append(track)
+                }
+            } else {
+                updatedTracks.removeAll(where: { $0.id == track.id })
+            }
+            let coversMap = loadCoversMap()
+            let updatedCover = resolveCoverImage(
+                playlistId: old.id,
+                name: old.name,
+                tracks: updatedTracks,
+                coverMeta: coversMap[old.id]
+            )
+            playlists[pIdx] = IPodPlaylistGroup(
+                id: old.id,
+                name: old.name,
+                tracks: updatedTracks,
+                nativePlaylist: old.nativePlaylist,
+                coverImage: updatedCover
+            )
+        }
+
         return nowSelected
     }
 
-    func setPlaylistCoverColor(playlistId: String, preset: IPodPlaylistColorPreset) {
+    @discardableResult
+    func deletePlaylist(id playlistId: String) -> Bool {
+        guard let pIdx = playlists.firstIndex(where: { $0.id == playlistId }) else { return false }
+
+        var custom = loadCustomPlaylists()
+        if let cIdx = custom.firstIndex(where: { $0.id == playlistId }) {
+            custom.remove(at: cIdx)
+            saveCustomPlaylists(custom)
+        } else {
+            var deleted = UserDefaults.standard.stringArray(forKey: deletedNativePlaylistsDefaultsKey) ?? []
+            if !deleted.contains(playlistId) {
+                deleted.append(playlistId)
+                UserDefaults.standard.set(deleted, forKey: deletedNativePlaylistsDefaultsKey)
+            }
+        }
+
         var covers = loadCoversMap()
         if let oldFile = covers[playlistId]?.imageFilename {
             try? FileManager.default.removeItem(at: playlistCoverDirectory().appendingPathComponent(oldFile))
         }
-        covers[playlistId] = StoredPlaylistCover(colorHex: preset.hex, imageFilename: nil)
+        covers.removeValue(forKey: playlistId)
         saveCoversMap(covers)
         renderedCoverCache.removeValue(forKey: playlistId)
-        reloadAllSources()
+
+        playlists.remove(at: pIdx)
         onLibraryUpdated?()
+        return true
     }
 
     @discardableResult
-    func setPlaylistCoverImage(playlistId: String, image: UIImage) -> Bool {
+    func setPlaylistCoverColor(playlistId: String, preset: IPodPlaylistColorPreset) -> UIImage? {
+        var covers = loadCoversMap()
+        if let oldFile = covers[playlistId]?.imageFilename {
+            try? FileManager.default.removeItem(at: playlistCoverDirectory().appendingPathComponent(oldFile))
+        }
+        let meta = StoredPlaylistCover(colorHex: preset.hex, imageFilename: nil)
+        covers[playlistId] = meta
+        saveCoversMap(covers)
+        renderedCoverCache.removeValue(forKey: playlistId)
+
+        var resolvedCover: UIImage?
+        if let pIdx = playlists.firstIndex(where: { $0.id == playlistId }) {
+            let old = playlists[pIdx]
+            resolvedCover = resolveCoverImage(
+                playlistId: old.id,
+                name: old.name,
+                tracks: old.tracks,
+                coverMeta: meta
+            )
+            playlists[pIdx] = IPodPlaylistGroup(
+                id: old.id,
+                name: old.name,
+                tracks: old.tracks,
+                nativePlaylist: old.nativePlaylist,
+                coverImage: resolvedCover
+            )
+        }
+        return resolvedCover
+    }
+
+    @discardableResult
+    func setPlaylistCoverImage(playlistId: String, image: UIImage) -> UIImage? {
         let normalized = squareCroppedCoverImage(from: image, targetSize: CGSize(width: 480, height: 480))
-        guard let jpegData = normalized.jpegData(compressionQuality: 0.88) else { return false }
+        guard let jpegData = normalized.jpegData(compressionQuality: 0.88) else { return nil }
 
         let dir = playlistCoverDirectory()
         let filename = "\(playlistId.replacingOccurrences(of: "/", with: "_"))_\(Int(Date().timeIntervalSince1970)).jpg"
@@ -381,15 +529,24 @@ class IPodMusicLibrary {
         do {
             try jpegData.write(to: destURL, options: .atomic)
         } catch {
-            return false
+            return nil
         }
 
         covers[playlistId] = StoredPlaylistCover(colorHex: nil, imageFilename: filename)
         saveCoversMap(covers)
         renderedCoverCache[playlistId] = normalized
-        reloadAllSources()
-        onLibraryUpdated?()
-        return true
+
+        if let pIdx = playlists.firstIndex(where: { $0.id == playlistId }) {
+            let old = playlists[pIdx]
+            playlists[pIdx] = IPodPlaylistGroup(
+                id: old.id,
+                name: old.name,
+                tracks: old.tracks,
+                nativePlaylist: old.nativePlaylist,
+                coverImage: normalized
+            )
+        }
+        return normalized
     }
 
     private func resolveCoverImage(

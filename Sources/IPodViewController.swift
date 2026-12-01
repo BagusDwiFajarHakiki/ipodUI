@@ -13,7 +13,7 @@ enum IPodMenuNode {
     case settings
 }
 
-class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate, UIDocumentPickerDelegate {
+class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
     private let bodyGradient = CAGradientLayer()
     private let ambientGlowImageView = UIImageView()
     private let mirrorContainerView = UIView()
@@ -795,7 +795,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             let group = IPodMusicLibrary.shared.playlist(withId: playlistId)
             let selectedIds = Set((group?.tracks ?? []).map { $0.id })
             screenView.showSongsCoverFlow(
-                title: group?.name ?? "Select Songs",
+                title: "Add Songs",
                 tracks: songs,
                 selectedIndex: restoreIndex,
                 animateFromNowPlaying: false,
@@ -854,12 +854,18 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         if !menuStack.isEmpty {
             menuStack[menuStack.count - 1].selectedIndex = screenView.selectedIndex
         }
-        menuStack.append((node, 0))
+        let initialIndex: Int
+        if case .playlists = node {
+            initialIndex = IPodMusicLibrary.shared.playlists.isEmpty ? 0 : 1
+        } else {
+            initialIndex = 0
+        }
+        menuStack.append((node, initialIndex))
         if case .streamingSongs = node {
             loadStreamingCatalog(showLoading: true, transitionDirection: 1)
             return
         }
-        renderTopMenu(restoreIndex: 0, transitionDirection: 1)
+        renderTopMenu(restoreIndex: initialIndex, transitionDirection: 1)
     }
 
     // MARK: - Create & Customize Playlists
@@ -897,42 +903,22 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     private func presentPlaylistCoverOptions(for group: IPodPlaylistGroup) {
         pendingCoverEditPlaylistId = group.id
-        screenView.presentLCDListPickerModal(
-            title: "Playlist Cover",
-            message: group.name,
-            items: ["Choose Color", "Photo Library", "Browse Files"],
-            secondaryTitle: nil,
-            showButtons: false,
-            hintText: nil,
-            onSelectItem: { [weak self] pickedIdx in
+        let currentArt = group.coverImage ?? group.tracks.first?.artworkImage
+        screenView.presentPlaylistCoverModal(
+            playlistName: group.name,
+            artwork: currentArt,
+            onSelectColor: { [weak self] preset in
                 guard let self = self else { return }
-                switch pickedIdx {
-                case 0:
-                    self.presentPlaylistColorPicker(for: group)
-                case 1:
-                    self.presentPlaylistPhotoLibraryPicker()
-                case 2:
-                    self.presentPlaylistDocumentPicker()
-                default:
-                    break
-                }
-            }
-        )
-    }
-
-    private func presentPlaylistColorPicker(for group: IPodPlaylistGroup) {
-        let presets = IPodMusicLibrary.colorPresets
-        screenView.presentLCDListPickerModal(
-            title: "Album Color",
-            message: group.name,
-            items: presets.map { $0.name },
-            secondaryTitle: nil,
-            showButtons: false,
-            hintText: nil,
-            onSelectItem: { [weak self] colorIdx in
-                guard let self = self, presets.indices.contains(colorIdx) else { return }
-                IPodMusicLibrary.shared.setPlaylistCoverColor(playlistId: group.id, preset: presets[colorIdx])
+                let updatedImg = IPodMusicLibrary.shared.setPlaylistCoverColor(playlistId: group.id, preset: preset)
+                self.screenView.updatePlaylistCoverModalPreview(updatedImg)
+                self.screenView.updateCoverPlaylistArtwork(playlistId: group.id, image: updatedImg)
                 self.screenView.showStatusBanner("Cover updated")
+            },
+            onPickPhoto: { [weak self] in
+                self?.presentPlaylistPhotoLibraryPicker()
+            },
+            onClose: { [weak self] in
+                self?.pendingCoverEditPlaylistId = nil
             }
         )
     }
@@ -947,13 +933,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         picker.allowsEditing = true
         picker.delegate = self
         present(picker, animated: true)
-    }
-
-    private func presentPlaylistDocumentPicker() {
-        let docPicker = UIDocumentPickerViewController(documentTypes: ["public.image"], in: .import)
-        docPicker.delegate = self
-        docPicker.allowsMultipleSelection = false
-        present(docPicker, animated: true)
     }
 
     // MARK: - ClickWheelDelegate
@@ -1045,7 +1024,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             return
         }
         if menuStack.count > 1 {
-            menuStack.removeLast()
+            let popped = menuStack.removeLast()
+            if case .playlistSongPicker = popped.node {
+                refreshPlaylistNodesInMenuStack()
+            }
             var prevIndex = menuStack.last?.selectedIndex ?? 0
             if let top = menuStack.last, case .root = top.node {
                 let entries = rootMenuEntries()
@@ -1080,7 +1062,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
             case .playlists:
                 if let group = screenView.selectedPlaylistGroup {
-                    pushMenu(.playlistSongPicker(playlistId: group.id))
+                    handlePlaylistDeleteRequest(for: group)
                 }
                 return
 
@@ -1200,8 +1182,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             let allSongs = IPodMusicLibrary.shared.allTracks
             if let trackIdx = screenView.selectedCoverTrackIndex, allSongs.indices.contains(trackIdx) {
                 let track = allSongs[trackIdx]
-                let nowSelected = IPodMusicLibrary.shared.toggleTrack(track, inPlaylistId: playlistId)
-                screenView.updateCoverTrackSelection(trackId: track.id, isSelected: nowSelected)
+                let nextSelected = !IPodMusicLibrary.shared.isTrack(track.id, inPlaylistId: playlistId)
+                screenView.updateCoverTrackSelection(trackId: track.id, isSelected: nextSelected)
+                _ = IPodMusicLibrary.shared.toggleTrack(track, inPlaylistId: playlistId)
             }
 
         case .allSongs:
@@ -1386,7 +1369,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 isDestructive: true,
                 cancelTitle: "Cancel",
                 showButtons: false,
-                hintText: "Center: Delete  •  MENU: Cancel",
+                hintText: nil,
                 onCancel: { [weak self] in
                     self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
                 },
@@ -1414,7 +1397,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             isDestructive: true,
             cancelTitle: "Cancel",
             showButtons: false,
-            hintText: "Center: Delete  •  MENU: Cancel",
+            hintText: nil,
             onCancel: { [weak self] in
                 self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
             },
@@ -1443,13 +1426,47 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             isDestructive: true,
             cancelTitle: "Cancel",
             showButtons: false,
-            hintText: "Center: Delete  •  MENU: Cancel",
+            hintText: nil,
             onCancel: { [weak self] in
                 self?.screenView.setCenteredCoverFlowArtworkPressed(false, animated: true)
             },
             onConfirm: { [weak self] in
                 self?.screenView.shatterCenteredCoverFlowArtwork {
                     self?.deleteLocalMusicTrack(expectedTrackId: track.id, fileURL: fileURL)
+                }
+            }
+        )
+    }
+
+    private func handlePlaylistDeleteRequest(for group: IPodPlaylistGroup) {
+        let haptic = UIImpactFeedbackGenerator(style: .medium)
+        haptic.impactOccurred()
+        screenView.setCenteredCoverFlowArtworkPressed(true, animated: true)
+
+        screenView.presentLCDConfirmModal(
+            title: "Delete Playlist?",
+            message: "Remove \"\(group.name)\"?",
+            confirmTitle: "Delete",
+            isDestructive: true,
+            cancelTitle: "Cancel",
+            showButtons: false,
+            hintText: nil,
+            onCancel: { [weak self] in
+                self?.screenView.setCenteredCoverFlowArtworkPressed(false, animated: true)
+            },
+            onConfirm: { [weak self] in
+                self?.screenView.shatterCenteredCoverFlowArtwork {
+                    guard let self = self else { return }
+                    let prevIdx = self.screenView.selectedIndex
+                    if IPodMusicLibrary.shared.deletePlaylist(id: group.id) {
+                        let pls = IPodMusicLibrary.shared.playlists
+                        let nextIdx = pls.isEmpty ? 0 : min(max(1, prevIdx), pls.count)
+                        if !self.menuStack.isEmpty, case .playlists = self.menuStack[self.menuStack.count - 1].node {
+                            self.menuStack[self.menuStack.count - 1].selectedIndex = nextIdx
+                            self.renderTopMenu(restoreIndex: nextIdx)
+                        }
+                        self.screenView.showStatusBanner("Playlist deleted")
+                    }
                 }
             }
         )
@@ -1495,7 +1512,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
         if !isNowPlayingActive, let top = menuStack.last {
             switch top.node {
-            case .allSongs, .playlists, .playlistTracks, .playlistSongPicker:
+            case .allSongs, .playlists, .playlistTracks:
                 renderTopMenu(restoreIndex: max(0, screenView.selectedIndex))
             default:
                 break
@@ -2178,9 +2195,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
     }
 
-    // MARK: - Playlist Cover Image Pickers
+    // MARK: - Playlist Cover Image Picker
     func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-        pendingCoverEditPlaylistId = nil
         picker.dismiss(animated: true)
     }
 
@@ -2190,38 +2206,15 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     ) {
         let chosenImage = (info[.editedImage] as? UIImage) ?? (info[.originalImage] as? UIImage)
         let pid = pendingCoverEditPlaylistId
-        pendingCoverEditPlaylistId = nil
         picker.dismiss(animated: true) { [weak self] in
             guard let self = self, let pid = pid, let img = chosenImage else { return }
-            if IPodMusicLibrary.shared.setPlaylistCoverImage(playlistId: pid, image: img) {
+            if let savedImg = IPodMusicLibrary.shared.setPlaylistCoverImage(playlistId: pid, image: img) {
+                self.screenView.updatePlaylistCoverModalPreview(savedImg)
+                self.screenView.updateCoverPlaylistArtwork(playlistId: pid, image: savedImg)
                 self.screenView.showStatusBanner("Cover updated")
             } else {
                 self.screenView.showStatusBanner("Failed to save cover")
             }
-        }
-    }
-
-    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-        pendingCoverEditPlaylistId = nil
-    }
-
-    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-        let pid = pendingCoverEditPlaylistId
-        pendingCoverEditPlaylistId = nil
-        guard let pid = pid, let url = urls.first else { return }
-
-        let didStartScope = url.startAccessingSecurityScopedResource()
-        defer {
-            if didStartScope { url.stopAccessingSecurityScopedResource() }
-        }
-        guard let data = try? Data(contentsOf: url), let img = UIImage(data: data) else {
-            screenView.showStatusBanner("Invalid image file")
-            return
-        }
-        if IPodMusicLibrary.shared.setPlaylistCoverImage(playlistId: pid, image: img) {
-            screenView.showStatusBanner("Cover updated")
-        } else {
-            screenView.showStatusBanner("Failed to save cover")
         }
     }
 }
