@@ -15,7 +15,6 @@ final class IPodRadioLibrary {
     var onStationArtworkLoaded: ((String, UIImage) -> Void)?
 
     private(set) var savedStations: [IPodRadioStation] = []
-    private(set) var browseStations: [IPodRadioStation] = []
     private(set) var searchStationsList: [IPodRadioStation] = []
     private(set) var isSearchingCatalog = false
     private(set) var isFetchingStations = false
@@ -39,44 +38,9 @@ final class IPodRadioLibrary {
         return URLSession(configuration: cfg)
     }()
 
-    private let presetStations: [IPodRadioStation] = [
-        IPodRadioStation(
-            stationuuid: "rri_pro1_jakarta_preset",
-            name: "RRI Pro 1 Jakarta",
-            streamURL: "https://stream-node2.rri.co.id/streaming/17/9317/rricirebonpro1.mp3",
-            country: "Indonesia",
-            tags: "News, Talk, Culture",
-            faviconURL: ""
-        ),
-        IPodRadioStation(
-            stationuuid: "rri_pro2_jakarta_preset",
-            name: "RRI Pro 2 Jakarta",
-            streamURL: "http://pvstreaming.rri.co.id:9025/rrijakartapro2.mp3",
-            country: "Indonesia",
-            tags: "Pop, Top 40, Youth",
-            faviconURL: ""
-        ),
-        IPodRadioStation(
-            stationuuid: "rri_pro1_bandung_preset",
-            name: "RRI Pro 1 Bandung",
-            streamURL: "http://pvstreaming.rri.co.id:9015/web-rribandungpro1.mp3",
-            country: "Indonesia",
-            tags: "Regional, Music, Talk",
-            faviconURL: ""
-        ),
-        IPodRadioStation(
-            stationuuid: "rri_pro2_bandung_preset",
-            name: "RRI Pro 2 Bandung",
-            streamURL: "http://pvstreaming.rri.co.id:9015/web-rribandungpro2.mp3",
-            country: "Indonesia",
-            tags: "Pop, Indie, Youth",
-            faviconURL: ""
-        )
-    ]
-
     private init() {
         savedStations = loadSavedStations()
-        browseStations = presetStations
+        loadArtworksAsync(for: savedStations)
     }
 
     var hasSavedStations: Bool {
@@ -84,14 +48,7 @@ final class IPodRadioLibrary {
     }
 
     var displayTracks: [IPodTrack] {
-        let stations: [IPodRadioStation]
-        if isSearchingCatalog {
-            stations = searchStationsList
-        } else {
-            let savedIds = Set(savedStations.map { $0.stationuuid })
-            let extra = browseStations.filter { !savedIds.contains($0.stationuuid) }
-            stations = savedStations + extra
-        }
+        let stations = isSearchingCatalog ? searchStationsList : savedStations
         return stations.map { makeTrack(from: $0) }
     }
 
@@ -103,8 +60,7 @@ final class IPodRadioLibrary {
     func station(forTrackId trackId: String) -> IPodRadioStation? {
         let uuid = stationUUID(fromTrackId: trackId)
         if let s = savedStations.first(where: { $0.stationuuid == uuid }) { return s }
-        if let s = searchStationsList.first(where: { $0.stationuuid == uuid }) { return s }
-        return browseStations.first(where: { $0.stationuuid == uuid })
+        return searchStationsList.first(where: { $0.stationuuid == uuid })
     }
 
     @discardableResult
@@ -117,6 +73,7 @@ final class IPodRadioLibrary {
         } else {
             savedStations.insert(station, at: 0)
             persistSavedStations()
+            loadArtworksAsync(for: [station])
             return true
         }
     }
@@ -124,81 +81,18 @@ final class IPodRadioLibrary {
     @discardableResult
     func restoreMainCatalogAfterSearch() -> Bool {
         isSearchingCatalog = false
+        isFetchingStations = false
         searchStationsList = []
         lastFetchWasNetworkError = false
-        return !browseStations.isEmpty || !savedStations.isEmpty
+        loadArtworksAsync(for: savedStations)
+        return !savedStations.isEmpty
     }
 
-    func fetchCatalogIfNeeded(forceRefresh: Bool = false, completion: @escaping (Bool) -> Void) {
+    func refreshSavedStationArtworks() {
         isSearchingCatalog = false
-        if !forceRefresh && browseStations.count > presetStations.count {
-            loadArtworksAsync(for: savedStations + browseStations)
-            DispatchQueue.main.async {
-                completion(true)
-            }
-            return
-        }
-
-        isFetchingStations = true
+        isFetchingStations = false
         lastFetchWasNetworkError = false
-        fetchGeneration += 1
-        let activeGen = fetchGeneration
-
-        let group = DispatchGroup()
-        let lock = NSLock()
-        var indonesiaList: [IPodRadioStation] = []
-        var globalList: [IPodRadioStation] = []
-        var anyHTTP200 = false
-
-        group.enter()
-        fetchStationsPath("/json/stations/bycountrycodeexact/ID?limit=35&order=votes&reverse=true&hidebroken=true", mirrorIdx: 0) { list, ok in
-            lock.lock()
-            if ok { anyHTTP200 = true }
-            indonesiaList = list
-            lock.unlock()
-            group.leave()
-        }
-
-        group.enter()
-        fetchStationsPath("/json/stations/topvote/30?hidebroken=true", mirrorIdx: 0) { list, ok in
-            lock.lock()
-            if ok { anyHTTP200 = true }
-            globalList = list
-            lock.unlock()
-            group.leave()
-        }
-
-        group.notify(queue: .main) {
-            guard activeGen == self.fetchGeneration else {
-                completion(true)
-                return
-            }
-            self.isFetchingStations = false
-
-            var merged: [IPodRadioStation] = []
-            var seenKeys = Set<String>()
-
-            func appendUnique(_ source: [IPodRadioStation]) {
-                for s in source {
-                    let normURL = s.streamURL.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    guard !normURL.isEmpty,
-                          !seenKeys.contains(s.stationuuid),
-                          !seenKeys.contains(normURL) else { continue }
-                    seenKeys.insert(s.stationuuid)
-                    seenKeys.insert(normURL)
-                    merged.append(s)
-                }
-            }
-
-            appendUnique(indonesiaList)
-            appendUnique(self.presetStations)
-            appendUnique(globalList)
-
-            self.browseStations = merged.isEmpty ? self.presetStations : merged
-            self.lastFetchWasNetworkError = !anyHTTP200 && self.savedStations.isEmpty && indonesiaList.isEmpty && globalList.isEmpty
-            self.loadArtworksAsync(for: self.savedStations + self.browseStations)
-            completion(!self.displayTracks.isEmpty)
-        }
+        loadArtworksAsync(for: savedStations)
     }
 
     func searchStations(query: String, completion: @escaping (Bool) -> Void) {
@@ -322,16 +216,19 @@ final class IPodRadioLibrary {
             guard !seenURLs.contains(norm) else { continue }
             seenURLs.insert(norm)
 
-            let country = (item["country"] as? String ?? "Radio").trimmingCharacters(in: .whitespacesAndNewlines)
-            let tags = (item["tags"] as? String ?? "Live Radio").trimmingCharacters(in: .whitespacesAndNewlines)
+            let countryRaw = (item["country"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let countryCode = (item["countrycode"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedCountry = !countryRaw.isEmpty ? countryRaw : countryCode
+            let tags = (item["tags"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let favicon = (item["favicon"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanedName = cleanStationName(name)
 
             result.append(IPodRadioStation(
                 stationuuid: uuid,
-                name: name,
+                name: cleanedName,
                 streamURL: streamStr,
-                country: country.isEmpty ? "Live Radio" : country,
-                tags: tags.isEmpty ? "Live Radio" : tags,
+                country: resolvedCountry,
+                tags: tags,
                 faviconURL: favicon
             ))
         }
@@ -404,34 +301,40 @@ final class IPodRadioLibrary {
         }
 
         // Stylized radio wave rings
-        let center = CGPoint(x: size.width / 2.0, y: size.height * 0.43)
+        let center = CGPoint(x: size.width / 2.0, y: size.height * 0.36)
         UIColor(white: 1.0, alpha: 0.28).setStroke()
-        for r in [CGFloat(36), CGFloat(56), CGFloat(76)] {
+        for r in [CGFloat(32), CGFloat(50), CGFloat(68)] {
             let arcLeft = UIBezierPath(arcCenter: center, radius: r, startAngle: .pi * 0.72, endAngle: .pi * 1.28, clockwise: true)
-            arcLeft.lineWidth = 4.5
+            arcLeft.lineWidth = 4.2
             arcLeft.lineCapStyle = .round
             arcLeft.stroke()
 
             let arcRight = UIBezierPath(arcCenter: center, radius: r, startAngle: -.pi * 0.28, endAngle: .pi * 0.28, clockwise: true)
-            arcRight.lineWidth = 4.5
+            arcRight.lineWidth = 4.2
             arcRight.lineCapStyle = .round
             arcRight.stroke()
         }
 
-        let dotPath = UIBezierPath(ovalIn: CGRect(x: center.x - 10, y: center.y - 10, width: 20, height: 20))
+        let dotPath = UIBezierPath(ovalIn: CGRect(x: center.x - 9, y: center.y - 9, width: 18, height: 18))
         UIColor.white.setFill()
         dotPath.fill()
 
-        let trimmed = stationName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let badgeText = String(trimmed.prefix(12)).uppercased()
+        let cleanTitle = cleanStationName(stationName)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byTruncatingTail
+        let fontSize: CGFloat = cleanTitle.count > 16 ? 17 : 20
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: 22, weight: .bold),
-            .foregroundColor: UIColor(white: 1.0, alpha: 0.94)
+            .font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
+            .foregroundColor: UIColor(white: 1.0, alpha: 0.96),
+            .paragraphStyle: paragraph
         ]
-        let strSize = badgeText.size(withAttributes: attrs)
-        badgeText.draw(
-            at: CGPoint(x: max(12, (size.width - strSize.width) / 2.0), y: size.height * 0.72),
-            withAttributes: attrs
+        let textRect = CGRect(x: 16, y: size.height * 0.61, width: size.width - 32, height: size.height * 0.30)
+        (cleanTitle as NSString).draw(
+            with: textRect,
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+            attributes: attrs,
+            context: nil
         )
 
         let img = UIGraphicsGetImageFromCurrentImageContext()
@@ -439,6 +342,18 @@ final class IPodRadioLibrary {
             placeholderById[seed] = img
         }
         return img
+    }
+
+    private func cleanStationName(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let range = name.range(
+            of: "^(?:\\[?live\\]?\\s*[-–—•:|]\\s*|live\\s+[-–—•:]\\s*)",
+            options: [.regularExpression, .caseInsensitive]
+        ) {
+            name.removeSubrange(range)
+            name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return name.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : name
     }
 
     private func makeTrackId(for stationuuid: String) -> String {
@@ -454,11 +369,12 @@ final class IPodRadioLibrary {
 
     private func makeTrack(from station: IPodRadioStation) -> IPodTrack {
         let trackId = makeTrackId(for: station.stationuuid)
+        let cleanTitle = cleanStationName(station.name)
         let cachedArt = artworkByURL[station.faviconURL]
-            ?? makeRadioPlaceholderArtwork(stationName: station.name, seed: station.stationuuid)
+            ?? makeRadioPlaceholderArtwork(stationName: cleanTitle, seed: station.stationuuid)
         return IPodTrack(
             id: trackId,
-            title: station.name,
+            title: cleanTitle,
             artist: station.country,
             album: station.tags,
             duration: 0,
@@ -473,7 +389,18 @@ final class IPodRadioLibrary {
               let list = try? JSONDecoder().decode([IPodRadioStation].self, from: data) else {
             return []
         }
-        return list
+        return list.map { s in
+            let cleanName = cleanStationName(s.name)
+            let cleanCountry = (s.country == "Live Radio") ? "" : s.country
+            return IPodRadioStation(
+                stationuuid: s.stationuuid,
+                name: cleanName,
+                streamURL: s.streamURL,
+                country: cleanCountry,
+                tags: s.tags,
+                faviconURL: s.faviconURL
+            )
+        }
     }
 
     private func persistSavedStations() {

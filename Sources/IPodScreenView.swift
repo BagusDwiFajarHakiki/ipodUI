@@ -243,7 +243,6 @@ class IPodCoverFlowCell: UICollectionViewCell {
     private let reflectionMask = CAGradientLayer()
     private let selectionDimView = UIView()
     private let selectionCheckBadge = UIImageView()
-    private let pinnedDotBadge = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -272,13 +271,6 @@ class IPodCoverFlowCell: UICollectionViewCell {
         selectionCheckBadge.layer.shadowOffset = CGSize(width: 0, height: 1.5)
         selectionCheckBadge.translatesAutoresizingMaskIntoConstraints = false
         coverImageView.addSubview(selectionCheckBadge)
-
-        pinnedDotBadge.layer.cornerRadius = 5
-        pinnedDotBadge.layer.borderWidth = 1.4
-        pinnedDotBadge.layer.borderColor = UIColor.white.cgColor
-        pinnedDotBadge.isHidden = true
-        pinnedDotBadge.translatesAutoresizingMaskIntoConstraints = false
-        coverImageView.addSubview(pinnedDotBadge)
 
         reflectionImageView.contentMode = .scaleAspectFill
         reflectionImageView.clipsToBounds = true
@@ -311,11 +303,6 @@ class IPodCoverFlowCell: UICollectionViewCell {
             selectionCheckBadge.widthAnchor.constraint(equalToConstant: 30),
             selectionCheckBadge.heightAnchor.constraint(equalToConstant: 30),
 
-            pinnedDotBadge.topAnchor.constraint(equalTo: coverImageView.topAnchor, constant: 6),
-            pinnedDotBadge.trailingAnchor.constraint(equalTo: coverImageView.trailingAnchor, constant: -6),
-            pinnedDotBadge.widthAnchor.constraint(equalToConstant: 10),
-            pinnedDotBadge.heightAnchor.constraint(equalToConstant: 10),
-
             reflectionImageView.topAnchor.constraint(equalTo: coverImageView.bottomAnchor, constant: 1),
             reflectionImageView.centerXAnchor.constraint(equalTo: coverImageView.centerXAnchor),
             reflectionImageView.widthAnchor.constraint(equalToConstant: 100),
@@ -336,7 +323,6 @@ class IPodCoverFlowCell: UICollectionViewCell {
         selectionCheckBadge.isHidden = true
         selectionCheckBadge.alpha = 0.0
         selectionCheckBadge.transform = .identity
-        pinnedDotBadge.isHidden = true
     }
 
     override func layoutSubviews() {
@@ -348,7 +334,6 @@ class IPodCoverFlowCell: UICollectionViewCell {
         image: UIImage?,
         showReflection: Bool = true,
         isPickerSelected: Bool = false,
-        isPinned: Bool = false,
         accentColor: UIColor = .systemBlue
     ) {
         contentView.transform = .identity
@@ -360,8 +345,6 @@ class IPodCoverFlowCell: UICollectionViewCell {
         reflectionImageView.alpha = showReflection ? 0.34 : 0.0
         reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
         reflectionImageView.image = showReflection ? image : nil
-        pinnedDotBadge.backgroundColor = accentColor
-        pinnedDotBadge.isHidden = !isPinned
         setSelectionOverlay(isSelected: isPickerSelected, accentColor: accentColor, animated: false)
     }
 
@@ -1803,6 +1786,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private var hasLeadingPlaylists = false
     private var isCoverPlaylistMode = false
     private var isCoverPickerMode = false
+    private var showPinnedCheckmark = false
     private var coverPickerSelectedIds = Set<String>()
     private var coverPinnedIds = Set<String>()
     private var coverSearchSubtitle: String = "Song title, artist, or album"
@@ -2287,7 +2271,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             coverLoadingStack.centerXAnchor.constraint(equalTo: coverFlowContainer.centerXAnchor),
             coverLoadingStack.centerYAnchor.constraint(equalTo: coverFlowContainer.centerYAnchor, constant: -6),
 
-            tableView.topAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: 4),
+            tableView.topAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: 6),
             tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -2665,6 +2649,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         super.layoutSubviews()
         headerSubtleTint.frame = headerBar.bounds
         artworkReflectionMask.frame = artworkReflectionView.bounds
+        updateMenuRowHeightIfNeeded()
         if let layout = coverCollectionView.collectionViewLayout as? UICollectionViewFlowLayout {
             let sideInset = max(0, (bounds.width - layout.itemSize.width) / 2.0)
             layout.sectionInset = UIEdgeInsets(top: 0, left: sideInset, bottom: 0, right: sideInset)
@@ -3091,6 +3076,23 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         updateLyricsDisplayLinkState()
     }
 
+    private func computedMenuRowHeight() -> CGFloat {
+        guard bounds.height > 80 else { return 40 }
+        let available = bounds.height - 40.0
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        return max(40.0, (available / 5.0 * scale).rounded() / scale)
+    }
+
+    private func updateMenuRowHeightIfNeeded() {
+        let target = computedMenuRowHeight()
+        if abs(tableView.rowHeight - target) > 0.1 {
+            tableView.rowHeight = target
+            if !tableView.isHidden && !rows.isEmpty {
+                tableView.reloadData()
+            }
+        }
+    }
+
     func showMenu(title: String, items: [IPodMenuRow], selectedIndex: Int = 0, isModernSettings: Bool = false, showStreamingRefresh: Bool = false, transitionDirection: Int = 0) {
         let outgoingSnapshot = captureContentSnapshotIfPossible(direction: transitionDirection)
         stopSmoothScrollDisplayLink()
@@ -3102,7 +3104,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         self.isModernSettingsMenu = isModernSettings
         self.isCoverFlowActive = false
         self.isCoverFlowOffline = false
-        tableView.rowHeight = 40
+        self.showPinnedCheckmark = false
+        self.coverPinnedIds = []
+        tableView.rowHeight = computedMenuRowHeight()
         nowPlayingContainer.isHidden = true
         updateCDDiscSpinState()
         updateLyricsDisplayLinkState()
@@ -3138,6 +3142,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         hasLeadingPlaylists = false
         isCoverPlaylistMode = false
         isCoverPickerMode = false
+        showPinnedCheckmark = false
         coverPickerSelectedIds = []
         coverPinnedIds = []
         selectedIndex = 0
@@ -3175,6 +3180,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         hasLeadingPlaylists = false
         isCoverPlaylistMode = false
         isCoverPickerMode = false
+        showPinnedCheckmark = false
         coverPickerSelectedIds = []
         coverPinnedIds = []
         selectedIndex = 0
@@ -3208,6 +3214,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         selectedIndex: Int = 0,
         animateFromNowPlaying: Bool = false,
         showStreamingRefresh: Bool = false,
+        showTrailingRefresh: Bool = true,
         showPlaylistsCard: Bool = false,
         searchQuery: String? = nil,
         searchSubtitle: String = "Song title, artist, or album",
@@ -3215,6 +3222,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         isPickerMode: Bool = false,
         pickerSelectedTrackIds: Set<String> = [],
         pinnedTrackIds: Set<String> = [],
+        showPinnedCheckmark: Bool = false,
         emptyTitle: String = "No Songs",
         emptySubtitle: String = "Sync music to Library/Documents",
         transitionDirection: Int = 0
@@ -3235,6 +3243,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         self.hasLeadingPlaylists = showPlaylistsCard && !showStreamingRefresh
         self.isCoverPlaylistMode = false
         self.isCoverPickerMode = isPickerMode
+        self.showPinnedCheckmark = showPinnedCheckmark
         self.coverPickerSelectedIds = pickerSelectedTrackIds
         self.coverPinnedIds = pinnedTrackIds
         self.coverSearchSubtitle = searchSubtitle
@@ -3245,9 +3254,11 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         self.isCoverFlowOffline = false
         if showStreamingRefresh {
             if tracks.isEmpty {
-                self.coverItems = [.search, .refresh]
+                self.coverItems = showTrailingRefresh ? [.search, .refresh] : [.search]
             } else {
-                self.coverItems = [.search] + tracks.map { .track($0) } + [.refresh]
+                self.coverItems = showTrailingRefresh
+                    ? [.search] + tracks.map { .track($0) } + [.refresh]
+                    : [.search] + tracks.map { .track($0) }
             }
         } else if showPlaylistsCard {
             self.coverItems = [.playlistsCard] + tracks.map { .track($0) }
@@ -3283,6 +3294,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         self.hasLeadingPlaylists = false
         self.isCoverPlaylistMode = true
         self.isCoverPickerMode = false
+        self.showPinnedCheckmark = false
         self.coverPickerSelectedIds = []
         self.coverPinnedIds = []
         self.coverEmptyTitle = "No Playlists"
@@ -3437,26 +3449,32 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         )
     }
 
-    func updateRadioCoverPinnedState(pinnedTrackIds: Set<String>, updatedTracks: [IPodTrack], focusTrackId: String?) {
-        coverPinnedIds = pinnedTrackIds
+    func updateRadioSearchSelection(trackId: String, isSelected: Bool) {
+        if isSelected {
+            coverPinnedIds.insert(trackId)
+        } else {
+            coverPinnedIds.remove(trackId)
+        }
+        guard isCoverFlowActive, showPinnedCheckmark,
+              let tIdx = coverTracks.firstIndex(where: { $0.id == trackId }) else { return }
+        let leadingOffset = hasLeadingSearch ? 1 : 0
+        let itemIdx = tIdx + leadingOffset
+        let ip = IndexPath(item: itemIdx, section: 0)
+        if let cell = coverCollectionView.cellForItem(at: ip) as? IPodCoverFlowCell {
+            cell.setSelectionOverlay(isSelected: isSelected, accentColor: theme.highlightTop, animated: true)
+        }
+    }
+
+    func removeCenteredCoverFlowRadioStation(updatedTracks: [IPodTrack]) {
+        let removedItemIdx = selectedIndex
         coverTracks = updatedTracks
-        if updatedTracks.isEmpty {
-            coverItems = [.search, .refresh]
-        } else {
-            coverItems = [.search] + updatedTracks.map { .track($0) } + [.refresh]
-        }
-        if let fid = focusTrackId, let tIdx = updatedTracks.firstIndex(where: { $0.id == fid }) {
-            selectedIndex = tIdx + 1
-        } else {
-            selectedIndex = min(max(0, selectedIndex), max(0, coverItems.count - 1))
-        }
-        let stepStride = coverItemWidth + coverItemSpacing
-        targetCoverOffsetX = CGFloat(selectedIndex) * stepStride
-        coverCollectionView.reloadData()
-        coverCollectionView.contentOffset = CGPoint(x: targetCoverOffsetX, y: 0)
-        coverCollectionView.layoutIfNeeded()
-        applyCoverFlowTransforms()
-        updateCoverFlowCaption(for: selectedIndex)
+        let newItems: [CoverFlowItem] = [.search] + updatedTracks.map { .track($0) }
+        let nextSel = updatedTracks.isEmpty ? 0 : min(max(1, removedItemIdx), newItems.count - 1)
+        performSmoothCoverFlowRemoval(
+            atItemIndex: removedItemIdx,
+            newItems: newItems,
+            newSelectedIndex: nextSel
+        )
     }
 
     func removeCenteredCoverFlowPlaylistsAfterDelete(updatedPlaylists: [IPodPlaylistGroup]) {
@@ -3588,11 +3606,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 coverItems[itemIdx] = .track(updated)
                 let ip = IndexPath(item: itemIdx, section: 0)
                 if let cell = coverCollectionView.cellForItem(at: ip) as? IPodCoverFlowCell {
+                    let picked = (isCoverPickerMode && coverPickerSelectedIds.contains(trackId))
+                        || (showPinnedCheckmark && coverPinnedIds.contains(trackId))
                     cell.configure(
                         image: image,
                         showReflection: true,
-                        isPickerSelected: isCoverPickerMode && coverPickerSelectedIds.contains(trackId),
-                        isPinned: coverPinnedIds.contains(trackId),
+                        isPickerSelected: picked,
                         accentColor: theme.highlightTop
                     )
                 }
@@ -3684,9 +3703,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         switch coverItems[index] {
         case .track(let track):
             coverTitleLabel.text = track.title
-            coverArtistLabel.text = coverPinnedIds.contains(track.id)
-                ? "Saved • \(track.artist)"
-                : track.artist
+            coverArtistLabel.text = track.artist
             onActiveCoverImageChanged?(track.artworkImage)
         case .playlist(let group):
             coverTitleLabel.text = group.name
@@ -5580,13 +5597,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "CoverCell", for: indexPath) as! IPodCoverFlowCell
         switch coverItems[indexPath.item] {
         case .track(let track):
-            let picked = isCoverPickerMode && coverPickerSelectedIds.contains(track.id)
-            let pinned = coverPinnedIds.contains(track.id)
+            let picked = (isCoverPickerMode && coverPickerSelectedIds.contains(track.id))
+                || (showPinnedCheckmark && coverPinnedIds.contains(track.id))
             cell.configure(
                 image: track.artworkImage ?? makeDefaultNoteArtwork(),
                 showReflection: true,
                 isPickerSelected: picked,
-                isPinned: pinned,
                 accentColor: theme.highlightTop
             )
         case .playlist(let group):

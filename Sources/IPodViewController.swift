@@ -303,7 +303,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             screenView.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
             screenView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
             screenView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
-            screenView.heightAnchor.constraint(equalTo: screenView.widthAnchor, multiplier: 0.80),
+            screenView.heightAnchor.constraint(equalTo: screenView.widthAnchor, multiplier: 0.83),
 
             ambientGlowImageView.topAnchor.constraint(equalTo: view.topAnchor),
             ambientGlowImageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -605,22 +605,15 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
     }
 
-    private func loadRadioCatalog(showLoading: Bool = true, forceRefresh: Bool = false, transitionDirection: Int = 0) {
+    private func loadRadioCatalog(transitionDirection: Int = 0) {
         activeRadioSearchQuery = nil
-        IPodRadioLibrary.shared.restoreMainCatalogAfterSearch()
-        if showLoading {
-            screenView.showCoverFlowLoading(title: "Radio", loadingText: "Loading radio...", transitionDirection: transitionDirection)
+        IPodRadioLibrary.shared.refreshSavedStationArtworks()
+        let tracks = IPodRadioLibrary.shared.displayTracks
+        let initialIndex = tracks.isEmpty ? 0 : 1
+        if !menuStack.isEmpty, case .radio = menuStack[menuStack.count - 1].node {
+            menuStack[menuStack.count - 1] = (.radio(pageIndex: 0), initialIndex)
         }
-        IPodRadioLibrary.shared.fetchCatalogIfNeeded(forceRefresh: forceRefresh) { [weak self] _ in
-            guard let self = self else { return }
-            guard let top = self.menuStack.last, case .radio = top.node, !self.isNowPlayingActive else {
-                return
-            }
-            let tracks = IPodRadioLibrary.shared.displayTracks
-            let initialIndex = tracks.isEmpty ? 0 : 1
-            self.menuStack[self.menuStack.count - 1] = (.radio(pageIndex: 0), initialIndex)
-            self.renderTopMenu(restoreIndex: initialIndex)
-        }
+        renderTopMenu(restoreIndex: initialIndex, transitionDirection: transitionDirection)
     }
 
     private func presentRadioSearchPopup() {
@@ -864,27 +857,30 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
 
         if case .radio = top.node {
+            let isSearching = (activeRadioSearchQuery != nil)
             let baseTitle = activeRadioSearchQuery ?? "Radio"
-            if IPodRadioLibrary.shared.isFetchingStations {
-                screenView.showCoverFlowLoading(title: baseTitle, loadingText: "Loading radio...", transitionDirection: transitionDirection)
+            if isSearching && IPodRadioLibrary.shared.isFetchingStations {
+                screenView.showCoverFlowLoading(title: baseTitle, loadingText: "Searching radio...", transitionDirection: transitionDirection)
                 return
             }
             let tracks = IPodRadioLibrary.shared.displayTracks
-            if tracks.isEmpty && IPodRadioLibrary.shared.lastFetchWasNetworkError {
+            if isSearching && tracks.isEmpty && IPodRadioLibrary.shared.lastFetchWasNetworkError {
                 screenView.showCoverFlowNoInternet(title: baseTitle, transitionDirection: transitionDirection)
                 return
             }
-            let pinnedIds = Set(IPodRadioLibrary.shared.savedStations.map { "radio_\($0.stationuuid)" })
+            let pinnedIds = isSearching ? Set(IPodRadioLibrary.shared.savedStations.map { "radio_\($0.stationuuid)" }) : []
             screenView.showSongsCoverFlow(
                 title: baseTitle,
                 tracks: tracks,
                 selectedIndex: restoreIndex,
                 animateFromNowPlaying: animateFromNowPlaying,
                 showStreamingRefresh: true,
+                showTrailingRefresh: isSearching,
                 searchQuery: activeRadioSearchQuery,
                 searchSubtitle: "Station name, city, or genre",
-                refreshSubtitle: "Reload radio stations",
+                refreshSubtitle: "Reload radio results",
                 pinnedTrackIds: pinnedIds,
+                showPinnedCheckmark: isSearching,
                 emptyTitle: "No Radio Stations",
                 emptySubtitle: "Tap Search to find stations",
                 transitionDirection: transitionDirection
@@ -990,6 +986,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         case .allSongs:
             initialIndex = (isPlaylistsMenuEnabled && !IPodMusicLibrary.shared.allTracks.isEmpty) ? 1 : 0
         case .radio:
+            activeRadioSearchQuery = nil
+            _ = IPodRadioLibrary.shared.restoreMainCatalogAfterSearch()
             initialIndex = IPodRadioLibrary.shared.displayTracks.isEmpty ? 0 : 1
         default:
             initialIndex = 0
@@ -997,11 +995,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         menuStack.append((node, initialIndex))
         if case .streamingSongs = node {
             loadStreamingCatalog(showLoading: true, transitionDirection: 1)
-            return
-        }
-        if case .radio = node {
-            let needsFetch = IPodRadioLibrary.shared.browseStations.count <= 4
-            loadRadioCatalog(showLoading: needsFetch, forceRefresh: false, transitionDirection: 1)
             return
         }
         renderTopMenu(restoreIndex: initialIndex, transitionDirection: 1)
@@ -1170,15 +1163,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
         if let top = menuStack.last, case .radio = top.node,
            let query = activeRadioSearchQuery, !query.isEmpty {
-            activeRadioSearchQuery = nil
-            if IPodRadioLibrary.shared.restoreMainCatalogAfterSearch() {
-                let targetIdx = IPodRadioLibrary.shared.displayTracks.isEmpty ? 0 : 1
-                menuStack[menuStack.count - 1] = (.radio(pageIndex: 0), targetIdx)
-                renderTopMenu(restoreIndex: targetIdx, transitionDirection: -1)
-            } else {
-                menuStack[menuStack.count - 1] = (.radio(pageIndex: 0), 0)
-                loadRadioCatalog(showLoading: true, forceRefresh: true, transitionDirection: -1)
-            }
+            loadRadioCatalog(transitionDirection: -1)
             return
         }
         if menuStack.count > 1 {
@@ -1225,15 +1210,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     if let added = IPodRadioLibrary.shared.toggleSavedStation(forTrackId: stationTrack.id) {
                         let haptic = UIImpactFeedbackGenerator(style: .medium)
                         haptic.impactOccurred()
-                        let pinnedIds = Set(IPodRadioLibrary.shared.savedStations.map { "radio_\($0.stationuuid)" })
-                        let focusId = (activeRadioSearchQuery != nil || !added) ? nil : stationTrack.id
-                        screenView.updateRadioCoverPinnedState(
-                            pinnedTrackIds: pinnedIds,
-                            updatedTracks: IPodRadioLibrary.shared.displayTracks,
-                            focusTrackId: focusId
-                        )
-                        if !menuStack.isEmpty {
-                            menuStack[menuStack.count - 1].selectedIndex = screenView.selectedIndex
+                        if activeRadioSearchQuery != nil {
+                            screenView.updateRadioSearchSelection(trackId: stationTrack.id, isSelected: added)
+                        } else if !added {
+                            screenView.removeCenteredCoverFlowRadioStation(updatedTracks: IPodRadioLibrary.shared.displayTracks)
+                            if !menuStack.isEmpty {
+                                menuStack[menuStack.count - 1].selectedIndex = screenView.selectedIndex
+                            }
                         }
                         screenView.showStatusBanner(added ? "Added to Radio" : "Removed from Radio")
                     }
@@ -1351,7 +1334,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 if let query = activeRadioSearchQuery, !query.isEmpty {
                     performRadioSearch(query: query)
                 } else {
-                    loadRadioCatalog(showLoading: true, forceRefresh: true)
+                    loadRadioCatalog()
                 }
                 return
             }
@@ -1360,7 +1343,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 return
             }
             if screenView.isRefreshItemSelected {
-                loadRadioCatalog(showLoading: true, forceRefresh: true)
+                if let query = activeRadioSearchQuery, !query.isEmpty {
+                    performRadioSearch(query: query)
+                } else {
+                    loadRadioCatalog()
+                }
                 return
             }
             let radioTracks = IPodRadioLibrary.shared.displayTracks
