@@ -277,7 +277,7 @@ class IPodCoverFlowCell: UICollectionViewCell {
         reflectionImageView.alpha = 0.34
         reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
         reflectionImageView.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(reflectionImageView)
+        contentView.insertSubview(reflectionImageView, belowSubview: coverImageView)
 
         reflectionMask.colors = [
             UIColor.clear.cgColor,
@@ -1801,6 +1801,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let coverItemSpacing: CGFloat = -60
     private var displayLink: CADisplayLink?
     private var targetCoverOffsetX: CGFloat = 0
+    private var hiddenCoverReturnIndex: Int?
 
     var isSearchItemSelected: Bool {
         guard isCoverFlowActive, coverItems.indices.contains(selectedIndex) else { return false }
@@ -2068,7 +2069,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         artworkReflectionView.alpha = 0.28
         artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
         artworkReflectionView.translatesAutoresizingMaskIntoConstraints = false
-        nowPlayingContainer.addSubview(artworkReflectionView)
+        nowPlayingContainer.insertSubview(artworkReflectionView, belowSubview: artworkView)
 
         artworkReflectionMask.colors = [
             UIColor.clear.cgColor,
@@ -3096,6 +3097,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     func showMenu(title: String, items: [IPodMenuRow], selectedIndex: Int = 0, isModernSettings: Bool = false, showStreamingRefresh: Bool = false, transitionDirection: Int = 0) {
         let outgoingSnapshot = captureContentSnapshotIfPossible(direction: transitionDirection)
         stopSmoothScrollDisplayLink()
+        hiddenCoverReturnIndex = nil
         coverLoadingSpinner.stopAnimating()
         coverLoadingStack.isHidden = true
         setBaseHeaderTitle(title, animated: transitionDirection != 0)
@@ -3106,6 +3108,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         self.isCoverFlowOffline = false
         self.showPinnedCheckmark = false
         self.coverPinnedIds = []
+        self.hiddenCoverReturnIndex = nil
         tableView.rowHeight = computedMenuRowHeight()
         nowPlayingContainer.isHidden = true
         updateCDDiscSpinState()
@@ -3145,6 +3148,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         showPinnedCheckmark = false
         coverPickerSelectedIds = []
         coverPinnedIds = []
+        hiddenCoverReturnIndex = nil
         selectedIndex = 0
         isCoverFlowActive = true
         isCoverFlowOffline = false
@@ -3183,6 +3187,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         showPinnedCheckmark = false
         coverPickerSelectedIds = []
         coverPinnedIds = []
+        hiddenCoverReturnIndex = nil
         selectedIndex = 0
         isCoverFlowActive = true
         isCoverFlowOffline = true
@@ -3297,6 +3302,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         self.showPinnedCheckmark = false
         self.coverPickerSelectedIds = []
         self.coverPinnedIds = []
+        self.hiddenCoverReturnIndex = nil
         self.coverEmptyTitle = "No Playlists"
         self.coverEmptySubtitle = "Create a playlist"
         self.activeSearchQuery = nil
@@ -3343,6 +3349,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     ) {
         self.selectedIndex = min(max(0, selectedIndex), max(0, coverItems.count - 1))
         self.isCoverFlowActive = true
+        let shouldFlyBack = animateFromNowPlaying && wasNowPlaying && !coverItems.isEmpty
+        self.hiddenCoverReturnIndex = shouldFlyBack ? self.selectedIndex : nil
 
         nowPlayingContainer.isHidden = true
         updateCDDiscSpinState()
@@ -3394,7 +3402,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverCollectionView.alpha = 1.0
         coverCaptionStack.alpha = 1.0
 
-        if animateFromNowPlaying && wasNowPlaying && !coverItems.isEmpty {
+        if shouldFlyBack {
             let exactTargetFrame = currentCoverFlowCenterFrame()
 
             let flyingCover = UIImageView(frame: sourceArtworkFrame)
@@ -3405,8 +3413,13 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             addSubview(flyingCover)
 
             let centerIndexPath = IndexPath(item: self.selectedIndex, section: 0)
-            let centerCell = coverCollectionView.cellForItem(at: centerIndexPath)
-            centerCell?.alpha = 0.0
+            let centerCell = coverCollectionView.cellForItem(at: centerIndexPath) as? IPodCoverFlowCell
+            let hasVisibleReflection = (centerCell?.reflectionImageView.isHidden == false)
+            centerCell?.coverImageView.alpha = 0.0
+            if hasVisibleReflection {
+                centerCell?.reflectionImageView.alpha = 0.0
+                centerCell?.reflectionImageView.transform = CGAffineTransform(translationX: 0, y: -20.0).scaledBy(x: 1.0, y: -1.0)
+            }
             coverCollectionView.alpha = 0.0
             coverCaptionStack.alpha = 0.0
 
@@ -3420,9 +3433,22 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                     self.coverCaptionStack.alpha = 1.0
                 },
                 completion: { _ in
-                    centerCell?.alpha = 1.0
+                    self.hiddenCoverReturnIndex = nil
+                    let settledCell = (self.coverCollectionView.cellForItem(at: centerIndexPath) as? IPodCoverFlowCell) ?? centerCell
+                    settledCell?.coverImageView.alpha = 1.0
                     flyingCover.removeFromSuperview()
                     self.applyCoverFlowTransforms()
+                    if let refView = settledCell?.reflectionImageView, !refView.isHidden {
+                        UIView.animate(
+                            withDuration: 0.28,
+                            delay: 0.02,
+                            options: [.curveEaseOut, .allowUserInteraction],
+                            animations: {
+                                refView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
+                                refView.alpha = 0.34
+                            }
+                        )
+                    }
                 }
             )
         }
@@ -3678,6 +3704,16 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         if isCoverFlowActive {
             guard !coverItems.isEmpty else { return }
+            if let hiddenIdx = hiddenCoverReturnIndex {
+                hiddenCoverReturnIndex = nil
+                if let cell = coverCollectionView.cellForItem(at: IndexPath(item: hiddenIdx, section: 0)) as? IPodCoverFlowCell {
+                    cell.coverImageView.alpha = 1.0
+                    if !cell.reflectionImageView.isHidden {
+                        cell.reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
+                        cell.reflectionImageView.alpha = 0.34
+                    }
+                }
+            }
             let next = min(max(0, selectedIndex + delta), coverItems.count - 1)
             if next != selectedIndex {
                 selectedIndex = next
@@ -3867,6 +3903,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         let transitionToken = trackTransitionToken
 
         stopSmoothScrollDisplayLink()
+        hiddenCoverReturnIndex = nil
         coverLoadingSpinner.stopAnimating()
         coverLoadingStack.isHidden = true
         setBaseHeaderTitle(headerTitle(for: barMode), animated: shouldSlideFromMenu)
@@ -3915,6 +3952,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
             artworkView.alpha = 0.0
             artworkReflectionView.alpha = 0.0
+            artworkReflectionView.transform = CGAffineTransform(translationX: 0, y: -22.0).scaledBy(x: 1.0, y: -1.0)
             trackTitleLabel.alpha = 0.0
             trackIndexLabel.alpha = 0.0
             downloadStatusButton.alpha = 0.0
@@ -3930,7 +3968,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 options: [.curveEaseOut],
                 animations: {
                     flyingCover.frame = exactTargetFrame
-                    self.artworkReflectionView.alpha = targetReflectionAlpha
                     self.trackTitleLabel.alpha = 1.0
                     self.trackIndexLabel.alpha = isLyricsMode ? 0.0 : 1.0
                     self.downloadStatusButton.alpha = (isLyricsMode || !self.isCurrentTrackStreaming) ? 0.0 : 1.0
@@ -3943,6 +3980,16 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 completion: { _ in
                     self.artworkView.alpha = 1.0
                     flyingCover.removeFromSuperview()
+                    guard self.trackTransitionToken == transitionToken else { return }
+                    UIView.animate(
+                        withDuration: 0.28,
+                        delay: 0.02,
+                        options: [.curveEaseOut, .allowUserInteraction],
+                        animations: {
+                            self.artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
+                            self.artworkReflectionView.alpha = targetReflectionAlpha
+                        }
+                    )
                 }
             )
             lastDisplayedTrackId = track.id
@@ -5616,6 +5663,13 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             cell.configure(image: makeSearchCoverImage(), showReflection: false)
         case .refresh:
             cell.configure(image: makeRefreshCoverImage(), showReflection: false)
+        }
+        if hiddenCoverReturnIndex == indexPath.item {
+            cell.coverImageView.alpha = 0.0
+            if !cell.reflectionImageView.isHidden {
+                cell.reflectionImageView.alpha = 0.0
+                cell.reflectionImageView.transform = CGAffineTransform(translationX: 0, y: -20.0).scaledBy(x: 1.0, y: -1.0)
+            }
         }
         return cell
     }

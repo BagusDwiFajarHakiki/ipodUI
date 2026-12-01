@@ -278,10 +278,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private func setupBodyAndLayout() {
         view.layer.insertSublayer(bodyGradient, at: 0)
 
-        ambientGlowImageView.contentMode = .scaleToFill
-        ambientGlowImageView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(ambientGlowImageView)
-
         mirrorContainerView.clipsToBounds = true
         mirrorContainerView.isUserInteractionEnabled = false
         mirrorContainerView.translatesAutoresizingMaskIntoConstraints = false
@@ -291,9 +287,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         mirrorReflectionImageView.contentMode = .scaleAspectFill
         mirrorReflectionImageView.clipsToBounds = true
         mirrorReflectionImageView.alpha = 0.36
-        mirrorReflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
+        mirrorReflectionImageView.transform = .identity
         mirrorReflectionImageView.translatesAutoresizingMaskIntoConstraints = false
         mirrorContainerView.addSubview(mirrorReflectionImageView)
+
+        ambientGlowImageView.contentMode = .scaleToFill
+        ambientGlowImageView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(ambientGlowImageView)
 
         screenView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(screenView)
@@ -312,7 +312,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             ambientGlowImageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             ambientGlowImageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
-            mirrorContainerView.topAnchor.constraint(equalTo: screenView.bottomAnchor, constant: -10),
+            mirrorContainerView.topAnchor.constraint(equalTo: screenView.bottomAnchor, constant: -36),
             mirrorContainerView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             mirrorContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             mirrorContainerView.bottomAnchor.constraint(equalTo: clickWheel.centerYAnchor, constant: 14),
@@ -340,20 +340,22 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         UIGraphicsBeginImageContextWithOptions(canvasSize, false, 0)
         guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
 
-        // Soft Gaussian backlight halo around the LCD edges
-        let haloPath = UIBezierPath(roundedRect: lcdRect.insetBy(dx: 1.0, dy: 1.0), cornerRadius: 8.0)
+        // Wide multi-radius Gaussian backlight halo so the dim outer tail fades cleanly without dark cutoff bands
+        let haloPath = UIBezierPath(roundedRect: lcdRect.insetBy(dx: 1.5, dy: 1.5), cornerRadius: 8.0)
 
-        ctx.saveGState()
-        ctx.setShadow(offset: .zero, blur: 12.0, color: UIColor.white.withAlphaComponent(0.75).cgColor)
-        UIColor.white.setFill()
-        haloPath.fill()
-        ctx.restoreGState()
-
-        ctx.saveGState()
-        ctx.setShadow(offset: .zero, blur: 22.0, color: UIColor.white.withAlphaComponent(0.45).cgColor)
-        UIColor.white.setFill()
-        haloPath.fill()
-        ctx.restoreGState()
+        let layers: [(blur: CGFloat, alpha: CGFloat)] = [
+            (72.0, 0.22),
+            (38.0, 0.34),
+            (18.0, 0.50),
+            (8.0,  0.42)
+        ]
+        for layer in layers {
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: layer.blur, color: UIColor.white.withAlphaComponent(layer.alpha).cgColor)
+            UIColor.white.setFill()
+            haloPath.fill()
+            ctx.restoreGState()
+        }
 
         let img = UIGraphicsGetImageFromCurrentImageContext()?.withRenderingMode(.alwaysTemplate)
         UIGraphicsEndImageContext()
@@ -369,24 +371,25 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         defer { UIGraphicsEndImageContext() }
         guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
 
-        let outerHaloLeft: CGFloat = 0.0
-        let lcdSideLeft = min(0.08, 7.0 / w)
-        let flatEdgeLeft = min(0.15, 14.0 / w) // exact LCD leading edge
-        let flatEdgeRight = max(0.85, (w - 14.0) / w) // exact LCD trailing edge
-        let lcdSideRight = max(0.92, (w - 7.0) / w)
-        let outerHaloRight: CGFloat = 1.0
+        // Smooth horizontal feather aligned with LCD edges (14pt inset) and side ambient glow
+        let sideFeatherWidth = min(w * 0.22, 26.0)
+        var hColors: [CGColor] = []
+        var hLocations: [CGFloat] = []
+        let hSteps = 10
+        for i in 0...hSteps {
+            let t = CGFloat(i) / CGFloat(hSteps)
+            let smooth = t * t * (3.0 - 2.0 * t)
+            hColors.append(UIColor.white.withAlphaComponent(smooth).cgColor)
+            hLocations.append((t * sideFeatherWidth) / w)
+        }
+        for i in 0...hSteps {
+            let t = CGFloat(i) / CGFloat(hSteps)
+            let smooth = 1.0 - (t * t * (3.0 - 2.0 * t))
+            hColors.append(UIColor.white.withAlphaComponent(smooth).cgColor)
+            hLocations.append((w - sideFeatherWidth + t * sideFeatherWidth) / w)
+        }
 
-        let hColors = [
-            UIColor.white.withAlphaComponent(0.0).cgColor,
-            UIColor.white.withAlphaComponent(0.48).cgColor,
-            UIColor.white.withAlphaComponent(1.0).cgColor,
-            UIColor.white.withAlphaComponent(1.0).cgColor,
-            UIColor.white.withAlphaComponent(0.48).cgColor,
-            UIColor.white.withAlphaComponent(0.0).cgColor
-        ] as CFArray
-        let hLocations: [CGFloat] = [outerHaloLeft, lcdSideLeft, flatEdgeLeft, flatEdgeRight, lcdSideRight, outerHaloRight]
-
-        if let hGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: hColors, locations: hLocations) {
+        if let hGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: hColors as CFArray, locations: hLocations) {
             ctx.drawLinearGradient(
                 hGrad,
                 start: CGPoint(x: 0, y: h * 0.5),
@@ -395,20 +398,23 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             )
         }
 
+        // Smooth monotonic vertical fade starting full strength directly under the LCD bottom edge (y = 36pt)
         ctx.setBlendMode(.destinationIn)
-        let topLcdEdge = min(0.12, 10.0 / h)
-        let topPeak = min(0.28, 28.0 / h)
-        let vColors = [
-            UIColor.white.withAlphaComponent(0.0).cgColor,
-            UIColor.white.withAlphaComponent(0.28).cgColor,
-            UIColor.white.withAlphaComponent(0.88).cgColor,
-            UIColor.white.withAlphaComponent(0.40).cgColor,
-            UIColor.white.withAlphaComponent(0.10).cgColor,
-            UIColor.white.withAlphaComponent(0.0).cgColor
-        ] as CFArray
-        let vLocations: [CGFloat] = [0.0, topLcdEdge, topPeak, 0.56, 0.85, 1.0]
+        let lcdOverlapEnd = min(0.25, 36.0 / h)
+        var vColors: [CGColor] = [
+            UIColor.white.withAlphaComponent(1.0).cgColor,
+            UIColor.white.withAlphaComponent(1.0).cgColor
+        ]
+        var vLocations: [CGFloat] = [0.0, lcdOverlapEnd]
+        let vSteps = 20
+        for i in 1...vSteps {
+            let t = CGFloat(i) / CGFloat(vSteps)
+            let fade = pow(max(0.0, cos(t * .pi * 0.5)), 1.55)
+            vColors.append(UIColor.white.withAlphaComponent(fade).cgColor)
+            vLocations.append(lcdOverlapEnd + t * (1.0 - lcdOverlapEnd))
+        }
 
-        if let vGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: vColors, locations: vLocations) {
+        if let vGrad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: vColors as CFArray, locations: vLocations) {
             ctx.drawLinearGradient(
                 vGrad,
                 start: CGPoint(x: w * 0.5, y: 0),
