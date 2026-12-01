@@ -301,39 +301,64 @@ final class IPodRadioLibrary {
         }
 
         // Stylized radio wave rings
-        let center = CGPoint(x: size.width / 2.0, y: size.height * 0.36)
+        let center = CGPoint(x: size.width / 2.0, y: size.height * 0.40)
         UIColor(white: 1.0, alpha: 0.28).setStroke()
-        for r in [CGFloat(32), CGFloat(50), CGFloat(68)] {
+        for r in [CGFloat(36), CGFloat(56), CGFloat(76)] {
             let arcLeft = UIBezierPath(arcCenter: center, radius: r, startAngle: .pi * 0.72, endAngle: .pi * 1.28, clockwise: true)
-            arcLeft.lineWidth = 4.2
+            arcLeft.lineWidth = 4.5
             arcLeft.lineCapStyle = .round
             arcLeft.stroke()
 
             let arcRight = UIBezierPath(arcCenter: center, radius: r, startAngle: -.pi * 0.28, endAngle: .pi * 0.28, clockwise: true)
-            arcRight.lineWidth = 4.2
+            arcRight.lineWidth = 4.5
             arcRight.lineCapStyle = .round
             arcRight.stroke()
         }
 
-        let dotPath = UIBezierPath(ovalIn: CGRect(x: center.x - 9, y: center.y - 9, width: 18, height: 18))
+        let dotPath = UIBezierPath(ovalIn: CGRect(x: center.x - 10, y: center.y - 10, width: 20, height: 20))
         UIColor.white.setFill()
         dotPath.fill()
 
         let cleanTitle = cleanStationName(stationName)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
-        paragraph.lineBreakMode = .byTruncatingTail
-        let fontSize: CGFloat = cleanTitle.count > 16 ? 17 : 20
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
-            .foregroundColor: UIColor(white: 1.0, alpha: 0.96),
-            .paragraphStyle: paragraph
-        ]
-        let textRect = CGRect(x: 16, y: size.height * 0.61, width: size.width - 32, height: size.height * 0.30)
+        paragraph.lineBreakMode = .byWordWrapping
+
+        let maxTextWidth = size.width - 28
+        let maxTextHeight: CGFloat = 62
+        var chosenAttrs: [NSAttributedString.Key: Any] = [:]
+        var fittedRect = CGRect.zero
+
+        for candidateSize in [CGFloat(22), CGFloat(20), CGFloat(18), CGFloat(16), CGFloat(14)] {
+            let font = UIFont.systemFont(ofSize: candidateSize, weight: .bold)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: UIColor(white: 1.0, alpha: 0.96),
+                .paragraphStyle: paragraph
+            ]
+            let bounding = (cleanTitle as NSString).boundingRect(
+                with: CGSize(width: maxTextWidth, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin, .usesFontLeading],
+                attributes: attrs,
+                context: nil
+            )
+            chosenAttrs = attrs
+            fittedRect = bounding
+            if bounding.height <= min(maxTextHeight, font.lineHeight * 2.15) {
+                break
+            }
+        }
+
+        let textRect = CGRect(
+            x: 14,
+            y: size.height * 0.66,
+            width: maxTextWidth,
+            height: min(maxTextHeight, ceil(fittedRect.height))
+        )
         (cleanTitle as NSString).draw(
             with: textRect,
-            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
-            attributes: attrs,
+            options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
+            attributes: chosenAttrs,
             context: nil
         )
 

@@ -34,6 +34,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     private var lastSelectedRootAction: IPodRootMenuAction?
     private var pendingCoverEditPlaylistId: String?
+    private var isPerformingCoverFlowDeleteAnimation = false
     private var trackChangeSequenceToken: Int = 0
     private var isNowPlayingActive = false
     private var nowPlayingBarMode: IPodNowPlayingBarMode = .duration
@@ -1670,7 +1671,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             onConfirm: { [weak self] in
                 self?.screenView.shatterCenteredCoverFlowArtwork {
                     guard let self = self else { return }
-                    if IPodMusicLibrary.shared.deletePlaylist(id: group.id) {
+                    self.isPerformingCoverFlowDeleteAnimation = true
+                    let deleted = IPodMusicLibrary.shared.deletePlaylist(id: group.id)
+                    self.isPerformingCoverFlowDeleteAnimation = false
+                    if deleted {
                         if self.activeQueuePlaylistId == group.id {
                             self.stopPlaybackAndClearActiveQueue()
                         }
@@ -1725,7 +1729,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let availableLocalIds = Set(IPodMusicLibrary.shared.allTracks.map { $0.id })
         removeTracksFromQueue { !$0.id.hasPrefix("innertube_") && !availableLocalIds.contains($0.id) }
 
-        if !isNowPlayingActive, let top = menuStack.last {
+        if !isNowPlayingActive && !isPerformingCoverFlowDeleteAnimation, let top = menuStack.last {
             switch top.node {
             case .allSongs, .playlists, .playlistTracks:
                 renderTopMenu(restoreIndex: max(0, screenView.selectedIndex))
