@@ -300,8 +300,8 @@ final class IPodRadioLibrary {
             ctx.drawLinearGradient(grad, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
         }
 
-        // Stylized radio wave rings
-        let center = CGPoint(x: size.width / 2.0, y: size.height * 0.40)
+        // Stylized radio wave rings (kept symmetric inside ~22px outer inset)
+        let center = CGPoint(x: size.width / 2.0, y: 82.0)
         UIColor(white: 1.0, alpha: 0.28).setStroke()
         for r in [CGFloat(36), CGFloat(56), CGFloat(76)] {
             let arcLeft = UIBezierPath(arcCenter: center, radius: r, startAngle: .pi * 0.72, endAngle: .pi * 1.28, clockwise: true)
@@ -324,12 +324,15 @@ final class IPodRadioLibrary {
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byWordWrapping
 
-        let maxTextWidth = size.width - 28
-        let maxTextHeight: CGFloat = 62
+        let sideInset: CGFloat = 20
+        let bottomInset: CGFloat = 20
+        let textAreaTop: CGFloat = 162
+        let maxTextWidth = size.width - (sideInset * 2.0)
+        let maxTextHeight = size.height - bottomInset - textAreaTop
         var chosenAttrs: [NSAttributedString.Key: Any] = [:]
         var fittedRect = CGRect.zero
 
-        for candidateSize in [CGFloat(22), CGFloat(20), CGFloat(18), CGFloat(16), CGFloat(14)] {
+        for candidateSize in [CGFloat(21), CGFloat(19), CGFloat(17), CGFloat(15), CGFloat(13.5)] {
             let font = UIFont.systemFont(ofSize: candidateSize, weight: .bold)
             let attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
@@ -349,11 +352,13 @@ final class IPodRadioLibrary {
             }
         }
 
+        let clampedHeight = min(maxTextHeight, ceil(fittedRect.height))
+        let textY = textAreaTop + max(0, (maxTextHeight - clampedHeight) / 2.0)
         let textRect = CGRect(
-            x: 14,
-            y: size.height * 0.66,
+            x: sideInset,
+            y: textY,
             width: maxTextWidth,
-            height: min(maxTextHeight, ceil(fittedRect.height))
+            height: clampedHeight
         )
         (cleanTitle as NSString).draw(
             with: textRect,

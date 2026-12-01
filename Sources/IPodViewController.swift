@@ -1261,6 +1261,15 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             return
         }
         if isNowPlayingActive {
+            if currentQueue.indices.contains(currentTrackIndex),
+               currentQueue[currentTrackIndex].id.hasPrefix("radio_") {
+                if nowPlayingBarMode != .duration {
+                    nowPlayingBarMode = .duration
+                    updateIdleTimerForLyrics()
+                    screenView.setNowPlayingBarMode(.duration)
+                }
+                return
+            }
             nowPlayingBarMode = (nowPlayingBarMode == .duration) ? .lyrics : .duration
             if nowPlayingBarMode == .lyrics, currentQueue.indices.contains(currentTrackIndex) {
                 prefetchLyricsIfNeeded(for: currentQueue[currentTrackIndex])
