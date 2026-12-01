@@ -103,7 +103,7 @@ final class IPodLyricsService {
                 return
             }
 
-            guard let self = self else {
+            guard self != nil else {
                 finish(with: nil)
                 return
             }

@@ -3604,6 +3604,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         let wasNowPlaying = !nowPlayingContainer.isHidden
         let sourceCoverFrame = wasCoverFlow ? currentCoverFlowCenterFrame() : .zero
         let shouldSlideFromMenu = animateFromMenu && !wasCoverFlow && nowPlayingContainer.isHidden
+        let outgoingSnapshot = shouldSlideFromMenu ? captureContentSnapshotIfPossible(direction: 1) : nil
         let previousArtworkImage = artworkView.image
         let isSwitchingTrackInPlace = wasNowPlaying && !wasCoverFlow && !shouldSlideFromMenu && transitionDirection != 0 && lastDisplayedTrackId != nil && lastDisplayedTrackId != track.id
 
