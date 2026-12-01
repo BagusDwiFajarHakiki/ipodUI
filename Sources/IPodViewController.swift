@@ -81,6 +81,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var pendingWheelSeekTarget: TimeInterval?
     private var committingWheelSeekTarget: TimeInterval?
     private var committingWheelSeekDeadline: TimeInterval = 0
+    private var radioAccumulatedSeconds: TimeInterval = 0
 
     override var prefersStatusBarHidden: Bool {
         return true
@@ -1504,9 +1505,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
            player != nil {
             activeQueuePlaylistId = sourcePlaylistId
             if !isPlaying {
-                player?.play()
-                isPlaying = true
-                screenView.updatePlayState(isPlaying: true)
+                if targetTrack.id.hasPrefix("radio_") {
+                    resumeCurrentRadioLive()
+                } else {
+                    player?.play()
+                    isPlaying = true
+                    screenView.updatePlayState(isPlaying: true)
+                }
             }
             openNowPlayingScreen(animateFromCoverFlow: wasCoverFlow)
             return
@@ -1549,6 +1554,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             animateFromMenu: animateFromMenu
         )
         syncDownloadButtonState(for: track)
+        if track.id.hasPrefix("radio_") {
+            let curRaw = player?.currentItem != nil ? CMTimeGetSeconds(player?.currentTime() ?? .zero) : 0
+            let displayElapsed = currentDisplayElapsed(for: track, rawPlayerElapsed: curRaw)
+            screenView.updateProgress(elapsed: displayElapsed, duration: track.duration)
+        }
     }
 
     private func syncDownloadButtonState(for track: IPodTrack) {
@@ -1824,6 +1834,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         currentQueue.removeAll()
         currentTrackIndex = 0
         activeQueuePlaylistId = nil
+        radioAccumulatedSeconds = 0
         playingTrackArtwork = nil
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         screenView.updatePlayState(isPlaying: false)
@@ -1877,6 +1888,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         committingWheelSeekTarget = nil
         committingWheelSeekDeadline = 0
         if !isWatchdogRetry {
+            radioAccumulatedSeconds = 0
             watchdogRecoveriesForCurrentTrack = 0
             currentStreamFallbacks = []
             didTryAndroidFallbackForCurrentTrack = false
@@ -1973,7 +1985,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
         let item = AVPlayerItem(asset: asset)
         if !url.isFileURL {
-            item.preferredForwardBufferDuration = 20.0
+            item.preferredForwardBufferDuration = track.id.hasPrefix("radio_") ? 2.0 : 20.0
         }
 
         let avPlayer = AVPlayer(playerItem: item)
@@ -2038,7 +2050,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
 
         startProgressTimer()
-        updateNowPlayingInfo(track: track, elapsed: resumeFromSeconds)
+        let initialDisplayElapsed = currentDisplayElapsed(for: track, rawPlayerElapsed: resumeFromSeconds)
+        if isNowPlayingActive && track.id.hasPrefix("radio_") {
+            screenView.updateProgress(elapsed: initialDisplayElapsed, duration: track.duration)
+        }
+        updateNowPlayingInfo(track: track, elapsed: initialDisplayElapsed)
     }
 
     private func handlePlayerItemFailure(for track: IPodTrack, item: AVPlayerItem) {
@@ -2087,6 +2103,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
 
         if track.id.hasPrefix("radio_") {
+            let rawSec = CMTimeGetSeconds(item.currentTime())
+            if rawSec.isFinite && rawSec > 0 {
+                radioAccumulatedSeconds += rawSec
+            }
             if watchdogRecoveriesForCurrentTrack < 1 {
                 watchdogRecoveriesForCurrentTrack += 1
                 resetWatchdogState()
@@ -2288,10 +2308,47 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         updateNowPlayingInfo(track: track, elapsed: clampedTarget)
     }
 
+    private func currentDisplayElapsed(for track: IPodTrack, rawPlayerElapsed: Double) -> Double {
+        let safeRaw = (rawPlayerElapsed.isFinite && rawPlayerElapsed > 0) ? rawPlayerElapsed : 0
+        if track.id.hasPrefix("radio_") {
+            return radioAccumulatedSeconds + safeRaw
+        }
+        return safeRaw
+    }
+
+    private func resumeCurrentRadioLive() {
+        guard currentQueue.indices.contains(currentTrackIndex) else { return }
+        let track = currentQueue[currentTrackIndex]
+        guard track.id.hasPrefix("radio_") else { return }
+        watchdogRecoveriesForCurrentTrack = 0
+        playTrack(at: currentTrackIndex, transitionDirection: 0, resumeFromSeconds: 0, isWatchdogRetry: true)
+    }
+
     private func togglePlayPause() {
         guard let player = player, currentQueue.indices.contains(currentTrackIndex) else {
             return
         }
+        let track = currentQueue[currentTrackIndex]
+        if track.id.hasPrefix("radio_") {
+            if isPlaying {
+                let rawSec = CMTimeGetSeconds(player.currentTime())
+                if rawSec.isFinite && rawSec > 0 {
+                    radioAccumulatedSeconds += rawSec
+                }
+                clearItemObservers()
+                resetWatchdogState()
+                player.pause()
+                player.replaceCurrentItem(with: nil)
+                isPlaying = false
+                screenView.updatePlayState(isPlaying: false)
+                screenView.updateProgress(elapsed: radioAccumulatedSeconds, duration: 0)
+                updateNowPlayingInfo(track: track, elapsed: radioAccumulatedSeconds)
+            } else {
+                resumeCurrentRadioLive()
+            }
+            return
+        }
+
         if isPlaying {
             player.pause()
             isPlaying = false
@@ -2302,7 +2359,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             resetWatchdogState()
         }
         screenView.updatePlayState(isPlaying: isPlaying)
-        let track = currentQueue[currentTrackIndex]
         let elapsed = CMTimeGetSeconds(player.currentTime())
         updateNowPlayingInfo(track: track, elapsed: elapsed.isFinite ? elapsed : 0)
     }
@@ -2391,24 +2447,25 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             let validDur = (itemDur.isFinite && itemDur > 0) ? itemDur : track.duration
 
             if elapsed.isFinite {
+                let displayElapsed = self.currentDisplayElapsed(for: track, rawPlayerElapsed: elapsed)
                 let now = Date().timeIntervalSinceReferenceDate
                 if let previewTarget = self.pendingWheelSeekTarget {
-                    self.screenView.updateProgress(elapsed: elapsed, duration: validDur, previewSeekTarget: previewTarget)
-                    self.updateNowPlayingInfo(track: track, elapsed: elapsed)
+                    self.screenView.updateProgress(elapsed: displayElapsed, duration: validDur, previewSeekTarget: previewTarget)
+                    self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
                 } else if let commitTarget = self.committingWheelSeekTarget, now < self.committingWheelSeekDeadline {
                     if abs(elapsed - commitTarget) < 1.5 {
                         self.committingWheelSeekTarget = nil
                         self.committingWheelSeekDeadline = 0
-                        self.screenView.updateProgress(elapsed: elapsed, duration: validDur)
-                        self.updateNowPlayingInfo(track: track, elapsed: elapsed)
+                        self.screenView.updateProgress(elapsed: displayElapsed, duration: validDur)
+                        self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
                     } else {
                         self.screenView.updateProgress(elapsed: commitTarget, duration: validDur)
                     }
                 } else {
                     self.committingWheelSeekTarget = nil
                     self.committingWheelSeekDeadline = 0
-                    self.screenView.updateProgress(elapsed: elapsed, duration: validDur)
-                    self.updateNowPlayingInfo(track: track, elapsed: elapsed)
+                    self.screenView.updateProgress(elapsed: displayElapsed, duration: validDur)
+                    self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
                 }
 
                 if self.isPlaying && player.rate == 0 {
