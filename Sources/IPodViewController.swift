@@ -317,10 +317,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             mirrorContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             mirrorContainerView.bottomAnchor.constraint(equalTo: clickWheel.centerYAnchor, constant: 14),
 
-            mirrorReflectionImageView.topAnchor.constraint(equalTo: mirrorContainerView.topAnchor),
+            mirrorReflectionImageView.topAnchor.constraint(equalTo: mirrorContainerView.topAnchor, constant: -44),
             mirrorReflectionImageView.leadingAnchor.constraint(equalTo: mirrorContainerView.leadingAnchor),
             mirrorReflectionImageView.trailingAnchor.constraint(equalTo: mirrorContainerView.trailingAnchor),
-            mirrorReflectionImageView.heightAnchor.constraint(equalTo: mirrorContainerView.widthAnchor),
+            mirrorReflectionImageView.bottomAnchor.constraint(equalTo: mirrorContainerView.bottomAnchor),
 
             clickWheel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -50),
             clickWheel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
@@ -344,10 +344,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let haloPath = UIBezierPath(roundedRect: lcdRect.insetBy(dx: 1.5, dy: 1.5), cornerRadius: 8.0)
 
         let layers: [(blur: CGFloat, alpha: CGFloat)] = [
-            (72.0, 0.22),
-            (38.0, 0.34),
-            (18.0, 0.50),
-            (8.0,  0.42)
+            (48.0, 0.20),
+            (26.0, 0.34),
+            (14.0, 0.48),
+            (6.0,  0.38)
         ]
         for layer in layers {
             ctx.saveGState()
@@ -371,8 +371,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         defer { UIGraphicsEndImageContext() }
         guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
 
-        // Smooth horizontal feather aligned with LCD edges (14pt inset) and side ambient glow
-        let sideFeatherWidth = min(w * 0.22, 26.0)
+        // Align horizontal feather strictly with the 14pt outer bezel margin so artwork width matches LCD + side glow seamlessly
+        let sideFeatherWidth = min(w * 0.15, 14.0)
         var hColors: [CGColor] = []
         var hLocations: [CGFloat] = []
         let hSteps = 10
@@ -398,14 +398,19 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             )
         }
 
-        // Smooth monotonic vertical fade starting full strength directly under the LCD bottom edge (y = 36pt)
+        // Fade out the top overlap behind LCD (0..36pt -> 0.0...1.0) so no upper edge line shows around LCD corners,
+        // then smoothly fade downward (1.0 -> 0.0) to the middle of the Scroll Wheel
         ctx.setBlendMode(.destinationIn)
         let lcdOverlapEnd = min(0.25, 36.0 / h)
-        var vColors: [CGColor] = [
-            UIColor.white.withAlphaComponent(1.0).cgColor,
-            UIColor.white.withAlphaComponent(1.0).cgColor
-        ]
-        var vLocations: [CGFloat] = [0.0, lcdOverlapEnd]
+        var vColors: [CGColor] = []
+        var vLocations: [CGFloat] = []
+        let topSteps = 8
+        for i in 0...topSteps {
+            let t = CGFloat(i) / CGFloat(topSteps)
+            let smooth = t * t * (3.0 - 2.0 * t)
+            vColors.append(UIColor.white.withAlphaComponent(smooth).cgColor)
+            vLocations.append(t * lcdOverlapEnd)
+        }
         let vSteps = 20
         for i in 1...vSteps {
             let t = CGFloat(i) / CGFloat(vSteps)
