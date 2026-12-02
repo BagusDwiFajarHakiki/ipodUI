@@ -289,9 +289,10 @@ class IPodCoverFlowCell: UICollectionViewCell {
         reflectionMask.colors = [
             UIColor.white.cgColor,
             UIColor(white: 1.0, alpha: 0.45).cgColor,
+            UIColor.clear.cgColor,
             UIColor.clear.cgColor
         ]
-        reflectionMask.locations = [0.0, 0.45, 0.95]
+        reflectionMask.locations = [0.0, 0.45, 0.95, 1.0]
         reflectionClipView.layer.mask = reflectionMask
 
         reflectionClipHeightConstraint = reflectionClipView.heightAnchor.constraint(equalToConstant: 76)
@@ -332,6 +333,7 @@ class IPodCoverFlowCell: UICollectionViewCell {
         coverImageView.alpha = 1.0
         reflectionClipView.transform = .identity
         reflectionClipHeightConstraint.constant = 76
+        setReflectionRevealed(true, animated: false)
         reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
         reflectionImageView.alpha = 0.34
         selectionDimView.isHidden = true
@@ -344,6 +346,31 @@ class IPodCoverFlowCell: UICollectionViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         reflectionMask.frame = CGRect(x: 0, y: 0, width: 100, height: 76)
+    }
+
+    func setReflectionRevealed(_ revealed: Bool, animated: Bool) {
+        let settled: [NSNumber] = [0.0, 0.45, 0.95, 1.0]
+        let hidden: [NSNumber] = [0.0, 0.0, 0.0, 1.0]
+        reflectionMask.removeAnimation(forKey: "revealLocations")
+        guard animated && revealed else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            reflectionMask.locations = revealed ? settled : hidden
+            CATransaction.commit()
+            return
+        }
+        let anim = CABasicAnimation(keyPath: "locations")
+        anim.fromValue = hidden
+        anim.toValue = settled
+        anim.duration = 0.54
+        anim.beginTime = CACurrentMediaTime() + 0.02
+        anim.fillMode = .backwards
+        anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        reflectionMask.locations = settled
+        CATransaction.commit()
+        reflectionMask.add(anim, forKey: "revealLocations")
     }
 
     func configure(
@@ -360,6 +387,7 @@ class IPodCoverFlowCell: UICollectionViewCell {
         reflectionClipView.isHidden = !showReflection
         reflectionClipView.transform = .identity
         reflectionClipHeightConstraint.constant = 76
+        setReflectionRevealed(showReflection, animated: false)
         reflectionImageView.isHidden = !showReflection
         reflectionImageView.alpha = showReflection ? 0.34 : 0.0
         reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
@@ -2102,9 +2130,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             UIColor(white: 1.0, alpha: 0.86).cgColor,
             UIColor(white: 1.0, alpha: 0.54).cgColor,
             UIColor(white: 1.0, alpha: 0.20).cgColor,
+            UIColor.clear.cgColor,
             UIColor.clear.cgColor
         ]
-        artworkReflectionMask.locations = [0.0, 0.22, 0.58, 0.94]
+        artworkReflectionMask.locations = [0.0, 0.22, 0.58, 0.94, 1.0]
         artworkReflectionClipView.layer.mask = artworkReflectionMask
 
         artworkReflectionClipHeightConstraint = artworkReflectionClipView.heightAnchor.constraint(equalToConstant: nowPlayingReflectionHeight)
@@ -3452,10 +3481,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             let hasVisibleReflection = (centerCell?.reflectionImageView.isHidden == false)
             centerCell?.coverImageView.alpha = 0.0
             if hasVisibleReflection {
-                centerCell?.reflectionClipHeightConstraint.constant = 0.0
+                centerCell?.reflectionClipHeightConstraint.constant = 76.0
                 centerCell?.reflectionImageView.alpha = 0.34
                 centerCell?.reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
-                centerCell?.contentView.layoutIfNeeded()
+                centerCell?.setReflectionRevealed(false, animated: false)
             }
             coverCollectionView.alpha = 0.0
             coverCaptionStack.alpha = 0.0
@@ -3476,15 +3505,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                     flyingCover.removeFromSuperview()
                     self.applyCoverFlowTransforms()
                     if let cell = settledCell, !cell.reflectionImageView.isHidden {
-                        cell.reflectionClipHeightConstraint.constant = 76.0
-                        UIView.animate(
-                            withDuration: 0.30,
-                            delay: 0.02,
-                            options: [.curveEaseOut, .allowUserInteraction],
-                            animations: {
-                                cell.contentView.layoutIfNeeded()
-                            }
-                        )
+                        cell.setReflectionRevealed(true, animated: true)
                     }
                 }
             )
@@ -3750,7 +3771,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                         cell.reflectionClipView.transform = .identity
                         cell.reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
                         cell.reflectionImageView.alpha = 0.34
-                        cell.contentView.layoutIfNeeded()
+                        cell.setReflectionRevealed(true, animated: false)
                     }
                 }
             }
@@ -3979,6 +4000,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             artworkReflectionClipHeightConstraint.constant = nowPlayingReflectionHeight
             artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
             artworkReflectionView.image = nextImage
+            setNowPlayingReflectionRevealed(true, animated: false)
             cdDiscView.updateArtwork(nextImage)
             if lastDisplayedTrackId != track.id {
                 cdDiscView.resetRotation()
@@ -3999,10 +4021,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             addSubview(flyingCover)
 
             artworkView.alpha = 0.0
-            artworkReflectionClipHeightConstraint.constant = 0.0
+            artworkReflectionClipHeightConstraint.constant = nowPlayingReflectionHeight
             artworkReflectionView.alpha = targetReflectionAlpha
             artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
-            nowPlayingContainer.layoutIfNeeded()
+            setNowPlayingReflectionRevealed(false, animated: false)
             trackTitleLabel.alpha = 0.0
             trackIndexLabel.alpha = 0.0
             downloadStatusButton.alpha = 0.0
@@ -4057,8 +4079,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             artworkReflectionClipView.transform = .identity
             artworkReflectionView.image = nextImage
             artworkReflectionView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
-            artworkReflectionClipHeightConstraint.constant = 0.0
+            artworkReflectionClipHeightConstraint.constant = nowPlayingReflectionHeight
             artworkReflectionView.alpha = targetReflectionAlpha
+            setNowPlayingReflectionRevealed(false, animated: false)
             nowPlayingContainer.layoutIfNeeded()
             nowPlayingContainer.insertSubview(cdDiscView, belowSubview: artworkView)
             nowPlayingContainer.bringSubviewToFront(lyricsContainerView)
@@ -4235,17 +4258,34 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         lastDisplayedTrackId = track.id
     }
 
+    private func setNowPlayingReflectionRevealed(_ revealed: Bool, animated: Bool) {
+        let settled: [NSNumber] = [0.0, 0.22, 0.58, 0.94, 1.0]
+        let hidden: [NSNumber] = [0.0, 0.0, 0.0, 0.0, 1.0]
+        artworkReflectionMask.removeAnimation(forKey: "revealLocations")
+        guard animated && revealed else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            artworkReflectionMask.locations = revealed ? settled : hidden
+            CATransaction.commit()
+            return
+        }
+        let anim = CABasicAnimation(keyPath: "locations")
+        anim.fromValue = hidden
+        anim.toValue = settled
+        anim.duration = 0.54
+        anim.beginTime = CACurrentMediaTime() + 0.02
+        anim.fillMode = .backwards
+        anim.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        artworkReflectionMask.locations = settled
+        CATransaction.commit()
+        artworkReflectionMask.add(anim, forKey: "revealLocations")
+    }
+
     private func revealNowPlayingReflectionDownward(transitionToken: Int) {
         guard trackTransitionToken == transitionToken else { return }
-        artworkReflectionClipHeightConstraint.constant = nowPlayingReflectionHeight
-        UIView.animate(
-            withDuration: 0.30,
-            delay: 0.02,
-            options: [.curveEaseOut, .allowUserInteraction],
-            animations: {
-                self.nowPlayingContainer.layoutIfNeeded()
-            }
-        )
+        setNowPlayingReflectionRevealed(true, animated: true)
     }
 
     private func setBaseHeaderTitle(_ title: String, animated: Bool = false) {
@@ -5729,10 +5769,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         if hiddenCoverReturnIndex == indexPath.item {
             cell.coverImageView.alpha = 0.0
             if !cell.reflectionImageView.isHidden {
-                cell.reflectionClipHeightConstraint.constant = 0.0
+                cell.reflectionClipHeightConstraint.constant = 76.0
                 cell.reflectionImageView.alpha = 0.34
                 cell.reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
-                cell.contentView.layoutIfNeeded()
+                cell.setReflectionRevealed(false, animated: false)
             }
         }
         return cell

@@ -71,7 +71,8 @@ final class IPodRadioLibrary {
             persistSavedStations()
             return false
         } else {
-            savedStations.insert(station, at: 0)
+            savedStations.append(station)
+            savedStations = sortSavedStationsAlphabetically(savedStations)
             persistSavedStations()
             loadArtworksAsync(for: [station])
             return true
@@ -420,12 +421,22 @@ final class IPodRadioLibrary {
         )
     }
 
+    private func sortSavedStationsAlphabetically(_ list: [IPodRadioStation]) -> [IPodRadioStation] {
+        return list.sorted { lhs, rhs in
+            let cmp = cleanStationName(lhs.name).localizedCaseInsensitiveCompare(cleanStationName(rhs.name))
+            if cmp != .orderedSame {
+                return cmp == .orderedAscending
+            }
+            return lhs.stationuuid < rhs.stationuuid
+        }
+    }
+
     private func loadSavedStations() -> [IPodRadioStation] {
         guard let data = UserDefaults.standard.data(forKey: savedDefaultsKey),
               let list = try? JSONDecoder().decode([IPodRadioStation].self, from: data) else {
             return []
         }
-        return list.map { s in
+        let cleaned = list.map { s in
             let cleanName = cleanStationName(s.name)
             let cleanCountry = (s.country == "Live Radio") ? "" : s.country
             return IPodRadioStation(
@@ -437,6 +448,7 @@ final class IPodRadioLibrary {
                 faviconURL: s.faviconURL
             )
         }
+        return sortSavedStationsAlphabetically(cleaned)
     }
 
     private func persistSavedStations() {
