@@ -1928,28 +1928,28 @@ private final class IPodCircularBatteryView: UIView {
         backgroundColor = .clear
 
         trackLayer.fillColor = nil
-        trackLayer.lineWidth = 1.5
+        trackLayer.lineWidth = 2.0
         trackLayer.lineCap = .round
         layer.addSublayer(trackLayer)
 
         ringLayer.fillColor = nil
-        ringLayer.lineWidth = 1.5
+        ringLayer.lineWidth = 2.0
         ringLayer.lineCap = .round
         ringLayer.strokeEnd = 1.0
         layer.addSublayer(ringLayer)
 
-        percentLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 5.8, weight: .bold)
+        percentLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 5.4, weight: .bold)
         percentLabel.textAlignment = .center
         percentLabel.adjustsFontSizeToFitWidth = true
-        percentLabel.minimumScaleFactor = 0.65
+        percentLabel.minimumScaleFactor = 0.60
         percentLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(percentLabel)
 
         NSLayoutConstraint.activate([
-            percentLabel.topAnchor.constraint(equalTo: topAnchor, constant: 1.8),
-            percentLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1.8),
-            percentLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1.8),
-            percentLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1.8)
+            percentLabel.topAnchor.constraint(equalTo: topAnchor, constant: 3.0),
+            percentLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3.0),
+            percentLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3.0),
+            percentLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3.0)
         ])
     }
 
@@ -1960,7 +1960,7 @@ private final class IPodCircularBatteryView: UIView {
         let side = min(bounds.width, bounds.height)
         guard side > 4 else { return }
         let center = CGPoint(x: bounds.midX, y: bounds.midY)
-        let radius = (side / 2.0) - 0.9
+        let radius = (side / 2.0) - 1.05
         let circlePath = UIBezierPath(
             arcCenter: center,
             radius: radius,
@@ -2554,8 +2554,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
             batteryView.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
             batteryView.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            batteryView.widthAnchor.constraint(equalToConstant: 14),
-            batteryView.heightAnchor.constraint(equalToConstant: 14),
+            batteryView.widthAnchor.constraint(equalToConstant: 15),
+            batteryView.heightAnchor.constraint(equalToConstant: 15),
 
             playStateIcon.trailingAnchor.constraint(equalTo: batteryView.leadingAnchor, constant: -6),
             playStateIcon.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
