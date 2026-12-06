@@ -109,28 +109,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             self?.handleNowPlayingDownloadAction()
         }
 
-        screenView.canLongPressDeleteNowPlayingArtwork = { [weak self] in
-            guard let self = self,
-                  self.isNowPlayingActive,
-                  self.currentQueue.indices.contains(self.currentTrackIndex) else { return false }
-            let track = self.currentQueue[self.currentTrackIndex]
-            if track.id.hasPrefix("radio_") {
-                return false
-            }
-            return true
-        }
-
-        screenView.onNowPlayingArtworkLongPressed = { [weak self] in
-            guard let self = self,
-                  self.isNowPlayingActive,
-                  self.currentQueue.indices.contains(self.currentTrackIndex) else { return }
-            self.handleNowPlayingArtworkDeleteRequest(for: self.currentQueue[self.currentTrackIndex])
-        }
-
-        screenView.onCoverFlowPlaylistLongPressed = { [weak self] group in
-            self?.presentPlaylistCoverOptions(for: group)
-        }
-
         IPodStreamingLibrary.shared.onDownloadStateChanged = { [weak self] videoId, state in
             guard let self = self,
                   self.currentQueue.indices.contains(self.currentTrackIndex) else { return }
@@ -1300,6 +1278,34 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
 
         enterWheelTimerMode()
+    }
+
+    func clickWheelDidLongPressSelect() {
+        screenView.dismissBootOverlayImmediatelyIfNeeded()
+        guard !screenView.isModalPresented, !isWheelTimerMode else { return }
+        pendingWheelSeekTarget = nil
+
+        if isNowPlayingActive {
+            enterWheelTimerMode()
+            return
+        }
+
+        if let top = menuStack.last {
+            switch top.node {
+            case .playlists:
+                if !screenView.isNewPlaylistItemSelected,
+                   let group = screenView.selectedPlaylistGroup {
+                    presentPlaylistCoverOptions(for: group)
+                }
+                return
+
+            case .allSongs, .streamingSongs, .radio, .playlistTracks, .playlistSongPicker:
+                return
+
+            case .root, .music, .settings:
+                enterWheelTimerMode()
+            }
+        }
     }
 
     func clickWheelDidPressSelect() {

@@ -1500,6 +1500,7 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
     private var presets: [IPodPlaylistColorPreset] = IPodMusicLibrary.colorPresets
     private var currentTheme: IPodColorTheme = .obsidian
     private var selectedColorIndex: Int = 0
+    private var isArtworkFocused: Bool = false
     private var onSelectColor: ((IPodPlaylistColorPreset) -> Void)?
     private var onPickPhoto: (() -> Void)?
     private var onCloseHandler: (() -> Void)?
@@ -1532,10 +1533,8 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         previewArtworkView.clipsToBounds = true
         previewArtworkView.layer.cornerRadius = 8
         previewArtworkView.layer.borderWidth = 1.0
-        previewArtworkView.isUserInteractionEnabled = true
+        previewArtworkView.isUserInteractionEnabled = false
         previewArtworkView.translatesAutoresizingMaskIntoConstraints = false
-        let artTap = UITapGestureRecognizer(target: self, action: #selector(handleArtworkTap))
-        previewArtworkView.addGestureRecognizer(artTap)
         cardView.addSubview(previewArtworkView)
 
         playlistNameLabel.font = UIFont.systemFont(ofSize: 12, weight: .bold)
@@ -1597,18 +1596,15 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         case .obsidian:
             cardView.backgroundColor = UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 0.97)
             cardView.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
-            previewArtworkView.layer.borderColor = UIColor(white: 1.0, alpha: 0.18).cgColor
         case .sandstone:
             cardView.backgroundColor = UIColor(red: 0.98, green: 0.95, blue: 0.88, alpha: 0.98)
             cardView.layer.borderColor = theme.highlightTop.withAlphaComponent(0.32).cgColor
-            previewArtworkView.layer.borderColor = theme.highlightTop.withAlphaComponent(0.28).cgColor
         case .glacier:
             cardView.backgroundColor = UIColor(white: 0.99, alpha: 0.98)
             cardView.layer.borderColor = UIColor(white: 0.0, alpha: 0.12).cgColor
-            previewArtworkView.layer.borderColor = UIColor(white: 0.0, alpha: 0.12).cgColor
         }
         playlistNameLabel.textColor = theme.primaryText
-        colorCollectionView.reloadData()
+        updateSelectionFocusUI(scrollToColor: false, reloadAll: true)
     }
 
     func present(
@@ -1622,6 +1618,7 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         self.onPickPhoto = onPickPhoto
         self.onCloseHandler = onClose
         self.selectedColorIndex = 0
+        self.isArtworkFocused = false
         self.playlistNameLabel.text = playlistName
         self.previewArtworkView.image = artwork
         applyTheme(currentTheme)
@@ -1661,20 +1658,93 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
 
     func moveSelection(by steps: Int) {
         guard !presets.isEmpty else { return }
-        let next = min(max(0, selectedColorIndex + steps), presets.count - 1)
-        guard next != selectedColorIndex else { return }
-        selectedColorIndex = next
-        colorCollectionView.reloadData()
-        colorCollectionView.scrollToItem(
-            at: IndexPath(item: selectedColorIndex, section: 0),
-            at: .centeredVertically,
-            animated: true
-        )
+        let currentPos = isArtworkFocused ? -1 : selectedColorIndex
+        let nextPos = min(max(-1, currentPos + steps), presets.count - 1)
+        guard nextPos != currentPos else { return }
+
+        if nextPos < 0 {
+            isArtworkFocused = true
+        } else {
+            isArtworkFocused = false
+            selectedColorIndex = nextPos
+        }
+        updateSelectionFocusUI(scrollToColor: !isArtworkFocused)
     }
 
     func triggerSelect() {
+        if isArtworkFocused {
+            UIView.animate(withDuration: 0.08, animations: {
+                self.previewArtworkView.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            }, completion: { _ in
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
+                    self.previewArtworkView.transform = .identity
+                }
+            })
+            onPickPhoto?()
+            return
+        }
         guard presets.indices.contains(selectedColorIndex) else { return }
         onSelectColor?(presets[selectedColorIndex])
+    }
+
+    private func updateSelectionFocusUI(scrollToColor: Bool, reloadAll: Bool = false) {
+        let focusRingColor: UIColor = (currentTheme == .obsidian) ? .white : currentTheme.highlightBottom
+        if isArtworkFocused {
+            previewArtworkView.layer.borderWidth = 2.4
+            previewArtworkView.layer.borderColor = focusRingColor.cgColor
+        } else {
+            previewArtworkView.layer.borderWidth = 1.0
+            switch currentTheme {
+            case .obsidian:
+                previewArtworkView.layer.borderColor = UIColor(white: 1.0, alpha: 0.18).cgColor
+            case .sandstone:
+                previewArtworkView.layer.borderColor = currentTheme.highlightTop.withAlphaComponent(0.28).cgColor
+            case .glacier:
+                previewArtworkView.layer.borderColor = UIColor(white: 0.0, alpha: 0.12).cgColor
+            }
+        }
+
+        if reloadAll {
+            colorCollectionView.reloadData()
+        }
+
+        if scrollToColor, presets.indices.contains(selectedColorIndex) {
+            colorCollectionView.layoutIfNeeded()
+            let ip = IndexPath(item: selectedColorIndex, section: 0)
+            if let attrs = colorCollectionView.collectionViewLayout.layoutAttributesForItem(at: ip) {
+                let visibleH = colorCollectionView.bounds.height
+                let maxOffsetY = max(0, colorCollectionView.contentSize.height - visibleH)
+                if visibleH > 0 {
+                    let currentY = colorCollectionView.contentOffset.y
+                    let topEdge = attrs.frame.minY - 3.0
+                    let bottomEdge = attrs.frame.maxY + 3.0
+                    var targetY = currentY
+                    if topEdge < currentY {
+                        targetY = topEdge
+                    } else if bottomEdge > currentY + visibleH {
+                        targetY = bottomEdge - visibleH
+                    }
+                    targetY = min(max(0, targetY), maxOffsetY)
+                    if abs(targetY - currentY) > 0.5 {
+                        colorCollectionView.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+                        colorCollectionView.layoutIfNeeded()
+                    }
+                }
+            }
+        }
+
+        if !reloadAll {
+            for visibleCell in colorCollectionView.visibleCells {
+                guard let swatchCell = visibleCell as? IPodColorSwatchCell,
+                      let ip = colorCollectionView.indexPath(for: swatchCell),
+                      presets.indices.contains(ip.item) else { continue }
+                swatchCell.configure(
+                    preset: presets[ip.item],
+                    isFocused: !isArtworkFocused && (ip.item == selectedColorIndex),
+                    ringColor: focusRingColor
+                )
+            }
+        }
     }
 
     func dismiss(animated: Bool = true) {
@@ -1711,17 +1781,6 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         }
     }
 
-    @objc private func handleArtworkTap() {
-        UIView.animate(withDuration: 0.08, animations: {
-            self.previewArtworkView.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        }, completion: { _ in
-            UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
-                self.previewArtworkView.transform = .identity
-            }
-        })
-        onPickPhoto?()
-    }
-
     @objc private func handleBackdropTap(_ gesture: UITapGestureRecognizer) {
         let pt = gesture.location(in: self)
         if !cardView.frame.contains(pt) {
@@ -1738,7 +1797,7 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         let ringColor: UIColor = (currentTheme == .obsidian) ? .white : currentTheme.highlightBottom
         cell.configure(
             preset: presets[indexPath.item],
-            isFocused: indexPath.item == selectedColorIndex,
+            isFocused: !isArtworkFocused && (indexPath.item == selectedColorIndex),
             ringColor: ringColor
         )
         return cell
@@ -1746,8 +1805,9 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard presets.indices.contains(indexPath.item) else { return }
+        isArtworkFocused = false
         selectedColorIndex = indexPath.item
-        collectionView.reloadData()
+        updateSelectionFocusUI(scrollToColor: false)
         onSelectColor?(presets[selectedColorIndex])
     }
 }
@@ -1955,9 +2015,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
     var onActiveCoverImageChanged: ((UIImage?) -> Void)?
     var onDownloadButtonTapped: (() -> Void)?
-    var canLongPressDeleteNowPlayingArtwork: (() -> Bool)?
-    var onNowPlayingArtworkLongPressed: (() -> Void)?
-    var onCoverFlowPlaylistLongPressed: ((IPodPlaylistGroup) -> Void)?
 
     // Modern Seamless Status Bar
     private let headerBar = UIView()
@@ -2234,12 +2291,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         // Cover Flow Container
         coverFlowContainer.isHidden = true
-        coverFlowContainer.isUserInteractionEnabled = true
+        coverFlowContainer.isUserInteractionEnabled = false
         coverFlowContainer.translatesAutoresizingMaskIntoConstraints = false
-        let coverLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleCoverFlowLongPress(_:)))
-        coverLongPress.minimumPressDuration = 0.48
-        coverLongPress.allowableMovement = 14
-        coverFlowContainer.addGestureRecognizer(coverLongPress)
         addSubview(coverFlowContainer)
 
         let flowLayout = UICollectionViewFlowLayout()
@@ -2308,12 +2361,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         artworkView.layer.borderWidth = 0
         artworkView.layer.borderColor = nil
         artworkView.backgroundColor = UIColor(white: 0.25, alpha: 1.0)
-        artworkView.isUserInteractionEnabled = true
+        artworkView.isUserInteractionEnabled = false
         artworkView.translatesAutoresizingMaskIntoConstraints = false
-        let longPressArtwork = UILongPressGestureRecognizer(target: self, action: #selector(handleArtworkLongPress(_:)))
-        longPressArtwork.minimumPressDuration = 0.48
-        longPressArtwork.allowableMovement = 14
-        artworkView.addGestureRecognizer(longPressArtwork)
         nowPlayingContainer.addSubview(artworkView)
 
         artworkReflectionClipView.clipsToBounds = true
@@ -5606,45 +5655,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
     @objc private func handleDownloadButtonTap() {
         onDownloadButtonTapped?()
-    }
-
-    @objc private func handleArtworkLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began,
-              !nowPlayingContainer.isHidden,
-              !isModalPresented else { return }
-        if let canDelete = canLongPressDeleteNowPlayingArtwork, !canDelete() {
-            return
-        }
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
-        setNowPlayingArtworkPressed(true, animated: true)
-        onNowPlayingArtworkLongPressed?()
-    }
-
-    @objc private func handleCoverFlowLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard gesture.state == .began,
-              isCoverFlowActive,
-              !isCoverFlowOffline,
-              !isModalPresented,
-              isCoverPlaylistMode,
-              coverItems.indices.contains(selectedIndex),
-              case .playlist(let group) = coverItems[selectedIndex] else { return }
-
-        let pt = gesture.location(in: self)
-        guard currentCoverFlowCenterFrame().insetBy(dx: -12, dy: -12).contains(pt) else { return }
-
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
-        if let cell = coverCollectionView.cellForItem(at: IndexPath(item: selectedIndex, section: 0)) as? IPodCoverFlowCell {
-            UIView.animate(withDuration: 0.10, animations: {
-                cell.coverImageView.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
-            }, completion: { _ in
-                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
-                    cell.coverImageView.transform = .identity
-                }
-            })
-        }
-        onCoverFlowPlaylistLongPressed?(group)
     }
 
     func setNowPlayingArtworkPressed(_ pressed: Bool, animated: Bool) {

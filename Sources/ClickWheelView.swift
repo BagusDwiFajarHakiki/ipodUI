@@ -7,6 +7,7 @@ protocol ClickWheelDelegate: AnyObject {
     func clickWheelDidPressMenu()
     func clickWheelDidLongPressMenu()
     func clickWheelDidPressSelect()
+    func clickWheelDidLongPressSelect()
     func clickWheelDidPressPlayPause()
     func clickWheelDidPressNext()
     func clickWheelDidPressPrevious()
@@ -41,6 +42,7 @@ class ClickWheelView: UIView {
     private var isTimerEditingMode: Bool = false
     private var isTimerOverlayVisible: Bool = false
     private var timerOverlayToken: Int = 0
+    private var didTriggerCenterLongPress = false
     private var menuHoldTimer: Timer?
     private var isMenuHoldCandidate = false
     private var didTriggerMenuLongPress = false
@@ -107,7 +109,12 @@ class ClickWheelView: UIView {
 
         centerButton.layer.borderWidth = 0
         centerButton.layer.borderColor = nil
+        centerButton.addTarget(self, action: #selector(didTouchDownCenter), for: .touchDown)
         centerButton.addTarget(self, action: #selector(didTapCenter), for: .touchUpInside)
+        let centerLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleCenterLongPress(_:)))
+        centerLongPress.minimumPressDuration = 0.42
+        centerLongPress.allowableMovement = 16
+        centerButton.addGestureRecognizer(centerLongPress)
         addSubview(centerButton)
 
         timerCenterContainer.isUserInteractionEnabled = false
@@ -529,9 +536,35 @@ class ClickWheelView: UIView {
         nextIconView.frame = CGRect(x: wheelRect.maxX - inset - 22, y: (bounds.height - 14) / 2.0, width: 24, height: 14)
     }
 
+    @objc private func didTouchDownCenter() {
+        didTriggerCenterLongPress = false
+    }
+
     @objc private func didTapCenter() {
+        if didTriggerCenterLongPress {
+            didTriggerCenterLongPress = false
+            return
+        }
         playClickSound()
         delegate?.clickWheelDidPressSelect()
+    }
+
+    @objc private func handleCenterLongPress(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            didTriggerCenterLongPress = true
+            guard !isTimerEditingMode else { return }
+            let haptic = UIImpactFeedbackGenerator(style: .medium)
+            haptic.impactOccurred()
+            playClickSound()
+            delegate?.clickWheelDidLongPressSelect()
+        case .ended, .cancelled, .failed:
+            DispatchQueue.main.async { [weak self] in
+                self?.didTriggerCenterLongPress = false
+            }
+        default:
+            break
+        }
     }
 
     private func isPointInMenuZone(_ point: CGPoint) -> Bool {
