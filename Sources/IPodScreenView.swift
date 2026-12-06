@@ -1,4 +1,6 @@
 import UIKit
+import Network
+import Darwin
 
 enum IPodNowPlayingBarMode {
     case duration
@@ -1750,6 +1752,202 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
     }
 }
 
+private enum IPodStatusWiFiState {
+    case off
+    case connected
+    case noInternet
+}
+
+private final class IPodStatusWiFiView: UIView {
+    private let fanLayer = CAShapeLayer()
+    private let fanMaskLayer = CAShapeLayer()
+    private let exclamationLayer = CAShapeLayer()
+
+    var wifiState: IPodStatusWiFiState = .off {
+        didSet {
+            if oldValue != wifiState {
+                updateAppearance()
+            }
+        }
+    }
+
+    var iconColor: UIColor = .white {
+        didSet {
+            fanLayer.fillColor = iconColor.cgColor
+            fanLayer.strokeColor = iconColor.cgColor
+            exclamationLayer.fillColor = iconColor.cgColor
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+
+        fanLayer.lineWidth = 1.6
+        fanLayer.lineJoin = .round
+        fanLayer.lineCap = .round
+        layer.addSublayer(fanLayer)
+
+        fanMaskLayer.fillRule = .evenOdd
+
+        exclamationLayer.fillColor = iconColor.cgColor
+        layer.addSublayer(exclamationLayer)
+
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        rebuildPaths()
+    }
+
+    private func rebuildPaths() {
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 4, h > 4 else { return }
+
+        let apex = CGPoint(x: w * 0.46, y: h * 0.85)
+        let radius = min(w, h) * 0.72
+        let startAngle = -CGFloat.pi * 0.74
+        let endAngle = -CGFloat.pi * 0.26
+
+        let fanPath = UIBezierPath()
+        fanPath.move(to: apex)
+        fanPath.addArc(withCenter: apex, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: true)
+        fanPath.close()
+        fanLayer.frame = bounds
+        fanLayer.path = fanPath.cgPath
+
+        // Punch out a crisp transparent gap around the bottom-right exclamation mark
+        let cutoutRect = CGRect(x: w - 4.4, y: h - 7.3, width: 4.4, height: 7.3)
+        let maskPath = UIBezierPath(rect: bounds)
+        maskPath.append(UIBezierPath(roundedRect: cutoutRect, cornerRadius: 1.6))
+        fanMaskLayer.frame = bounds
+        fanMaskLayer.path = maskPath.cgPath
+
+        let exclPath = UIBezierPath()
+        let stemRect = CGRect(x: w - 2.65, y: h - 6.3, width: 1.35, height: 3.3)
+        exclPath.append(UIBezierPath(roundedRect: stemRect, cornerRadius: 0.67))
+        let dotRect = CGRect(x: w - 2.7, y: h - 2.15, width: 1.45, height: 1.45)
+        exclPath.append(UIBezierPath(ovalIn: dotRect))
+        exclamationLayer.frame = bounds
+        exclamationLayer.path = exclPath.cgPath
+    }
+
+    private func updateAppearance() {
+        switch wifiState {
+        case .off:
+            isHidden = true
+            fanLayer.mask = nil
+            exclamationLayer.isHidden = true
+        case .connected:
+            isHidden = false
+            fanLayer.mask = nil
+            exclamationLayer.isHidden = true
+        case .noInternet:
+            isHidden = false
+            fanLayer.mask = fanMaskLayer
+            exclamationLayer.isHidden = false
+        }
+    }
+}
+
+private final class IPodCircularBatteryView: UIView {
+    private let trackLayer = CAShapeLayer()
+    private let ringLayer = CAShapeLayer()
+    private let percentLabel = UILabel()
+    private var currentPercent: CGFloat = 0.85
+    private var hasConfiguredInitialLevel = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+
+        trackLayer.fillColor = nil
+        trackLayer.lineWidth = 2.0
+        trackLayer.lineCap = .round
+        layer.addSublayer(trackLayer)
+
+        ringLayer.fillColor = nil
+        ringLayer.lineWidth = 2.0
+        ringLayer.lineCap = .round
+        ringLayer.strokeEnd = 1.0
+        layer.addSublayer(ringLayer)
+
+        percentLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 7.5, weight: .heavy)
+        percentLabel.textAlignment = .center
+        percentLabel.adjustsFontSizeToFitWidth = true
+        percentLabel.minimumScaleFactor = 0.62
+        percentLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(percentLabel)
+
+        NSLayoutConstraint.activate([
+            percentLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2.5),
+            percentLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2.5),
+            percentLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2.5),
+            percentLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2.5)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let side = min(bounds.width, bounds.height)
+        guard side > 4 else { return }
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let radius = (side / 2.0) - 1.2
+        let circlePath = UIBezierPath(
+            arcCenter: center,
+            radius: radius,
+            startAngle: -.pi / 2.0,
+            endAngle: .pi * 1.5,
+            clockwise: true
+        )
+        trackLayer.frame = bounds
+        trackLayer.path = circlePath.cgPath
+        ringLayer.frame = bounds
+        ringLayer.path = circlePath.cgPath
+    }
+
+    func applyColors(trackColor: UIColor, ringColor: UIColor, textColor: UIColor) {
+        trackLayer.strokeColor = trackColor.cgColor
+        ringLayer.strokeColor = ringColor.cgColor
+        percentLabel.textColor = textColor
+    }
+
+    func setBatteryLevel(_ fraction: Double, animated: Bool) {
+        let clamped = CGFloat(min(max(fraction, 0.0), 1.0))
+        let pctInt = Int(round(Double(clamped) * 100.0))
+        percentLabel.text = "\(pctInt)"
+
+        // Google Pixel style: ring drains clockwise from 12 o'clock as percentage drops
+        let targetStart = 1.0 - clamped
+        let shouldAnimate = animated && hasConfiguredInitialLevel && abs(currentPercent - clamped) > 0.001
+        currentPercent = clamped
+        hasConfiguredInitialLevel = true
+
+        if shouldAnimate {
+            let anim = CABasicAnimation(keyPath: "strokeStart")
+            anim.fromValue = ringLayer.presentation()?.strokeStart ?? ringLayer.strokeStart
+            anim.toValue = targetStart
+            anim.duration = 0.35
+            anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            ringLayer.add(anim, forKey: "batteryStrokeStart")
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        ringLayer.strokeStart = targetStart
+        ringLayer.isHidden = clamped <= 0.005
+        CATransaction.commit()
+    }
+}
+
 class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
     var theme: IPodColorTheme = .obsidian {
         didSet { applyTheme() }
@@ -1768,13 +1966,26 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private var nonTimerHeaderTitle: String = "iPod"
     private var isSleepTimerHeaderActive: Bool = false
     private let clockLabel = UILabel()
+    private let wifiView = IPodStatusWiFiView()
     private let playStateIcon = UILabel()
-    private let batteryView = UIView()
-    private let batteryCapView = UIView()
-    private let batteryFill = UIView()
-    private let batteryPercentLabel = UILabel()
-    private var batteryWidthConstraint: NSLayoutConstraint!
+    private let batteryView = IPodCircularBatteryView()
     private var clockTimer: Timer?
+    private var defaultPathMonitor: NWPathMonitor?
+    private var wifiPathMonitor: NWPathMonitor?
+    private let wifiMonitorQueue = DispatchQueue(label: "com.local.ipod.wifiMonitor", qos: .utility)
+    private var latestDefaultPath: NWPath?
+    private var latestWiFiPath: NWPath?
+    private var currentWiFiState: IPodStatusWiFiState = .off
+    private var wifiProbeTask: URLSessionDataTask?
+    private var lastWiFiProbeTime: CFTimeInterval = 0
+    private lazy var wifiProbeSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.allowsCellularAccess = false
+        cfg.timeoutIntervalForRequest = 3.0
+        cfg.timeoutIntervalForResource = 3.5
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        return URLSession(configuration: cfg)
+    }()
 
     // Banner Status Dynamic Island
     private let statusBannerContainer = UIView()
@@ -1963,12 +2174,16 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         setupUI()
         applyTheme()
         startClockTimer()
+        startWiFiMonitoring()
     }
 
     deinit {
         clockTimer?.invalidate()
         displayLink?.invalidate()
         lyricsDisplayLink?.invalidate()
+        defaultPathMonitor?.cancel()
+        wifiPathMonitor?.cancel()
+        wifiProbeTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -1994,30 +2209,17 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         clockLabel.translatesAutoresizingMaskIntoConstraints = false
         headerBar.addSubview(clockLabel)
 
+        wifiView.translatesAutoresizingMaskIntoConstraints = false
+        headerBar.addSubview(wifiView)
+
         playStateIcon.text = "❚❚"
         playStateIcon.font = UIFont.systemFont(ofSize: 10, weight: .bold)
         playStateIcon.textAlignment = .right
         playStateIcon.translatesAutoresizingMaskIntoConstraints = false
         headerBar.addSubview(playStateIcon)
 
-        batteryView.layer.borderWidth = 1.2
-        batteryView.layer.cornerRadius = 3.5
-        batteryView.clipsToBounds = true
         batteryView.translatesAutoresizingMaskIntoConstraints = false
         headerBar.addSubview(batteryView)
-
-        batteryCapView.layer.cornerRadius = 1.0
-        batteryCapView.translatesAutoresizingMaskIntoConstraints = false
-        headerBar.addSubview(batteryCapView)
-
-        batteryFill.layer.cornerRadius = 2.0
-        batteryFill.translatesAutoresizingMaskIntoConstraints = false
-        batteryView.addSubview(batteryFill)
-
-        batteryPercentLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 8.0, weight: .heavy)
-        batteryPercentLabel.textAlignment = .center
-        batteryPercentLabel.translatesAutoresizingMaskIntoConstraints = false
-        batteryView.addSubview(batteryPercentLabel)
 
         // Menu Table
         tableView.dataSource = self
@@ -2272,10 +2474,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         UIDevice.current.isBatteryMonitoringEnabled = true
         let level = UIDevice.current.batteryLevel
         let pctDouble = level >= 0 ? min(max(Double(level), 0.0), 1.0) : 0.85
-        let pctInt = Int(round(pctDouble * 100.0))
-        let innerFillWidth: CGFloat = pctDouble <= 0.0 ? 0.0 : max(1.5, 26.8 * CGFloat(pctDouble))
-        batteryPercentLabel.text = "\(pctInt)"
-        batteryWidthConstraint = batteryFill.widthAnchor.constraint(equalToConstant: innerFillWidth)
+        batteryView.setBatteryLevel(pctDouble, animated: false)
 
         titleNormalConstraints = [
             trackTitleLabel.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 14),
@@ -2304,29 +2503,20 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             clockLabel.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             clockLabel.widthAnchor.constraint(equalToConstant: 46),
 
-            batteryCapView.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
-            batteryCapView.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            batteryCapView.widthAnchor.constraint(equalToConstant: 2.0),
-            batteryCapView.heightAnchor.constraint(equalToConstant: 5.0),
-
-            batteryView.trailingAnchor.constraint(equalTo: batteryCapView.leadingAnchor, constant: -1.5),
+            batteryView.trailingAnchor.constraint(equalTo: headerBar.trailingAnchor, constant: -12),
             batteryView.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            batteryView.widthAnchor.constraint(equalToConstant: 30),
-            batteryView.heightAnchor.constraint(equalToConstant: 13),
-
-            batteryFill.topAnchor.constraint(equalTo: batteryView.topAnchor, constant: 1.6),
-            batteryFill.bottomAnchor.constraint(equalTo: batteryView.bottomAnchor, constant: -1.6),
-            batteryFill.leadingAnchor.constraint(equalTo: batteryView.leadingAnchor, constant: 1.6),
-            batteryWidthConstraint,
-
-            batteryPercentLabel.topAnchor.constraint(equalTo: batteryView.topAnchor),
-            batteryPercentLabel.bottomAnchor.constraint(equalTo: batteryView.bottomAnchor),
-            batteryPercentLabel.leadingAnchor.constraint(equalTo: batteryView.leadingAnchor),
-            batteryPercentLabel.trailingAnchor.constraint(equalTo: batteryView.trailingAnchor),
+            batteryView.widthAnchor.constraint(equalToConstant: 19),
+            batteryView.heightAnchor.constraint(equalToConstant: 19),
 
             playStateIcon.trailingAnchor.constraint(equalTo: batteryView.leadingAnchor, constant: -6),
             playStateIcon.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             playStateIcon.leadingAnchor.constraint(greaterThanOrEqualTo: clockLabel.trailingAnchor, constant: 4),
+
+            wifiView.trailingAnchor.constraint(equalTo: playStateIcon.leadingAnchor, constant: -5),
+            wifiView.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            wifiView.widthAnchor.constraint(equalToConstant: 15),
+            wifiView.heightAnchor.constraint(equalToConstant: 12),
+            wifiView.leadingAnchor.constraint(greaterThanOrEqualTo: clockLabel.trailingAnchor, constant: 4),
 
             coverLoadingStack.centerXAnchor.constraint(equalTo: coverFlowContainer.centerXAnchor),
             coverLoadingStack.centerYAnchor.constraint(equalTo: coverFlowContainer.centerYAnchor, constant: -6),
@@ -2492,7 +2682,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     private func statusBarAccessoryViews() -> [UIView] {
-        return [headerTitleLabel, clockLabel, playStateIcon, batteryView, batteryCapView]
+        return [headerTitleLabel, clockLabel, wifiView, playStateIcon, batteryView]
     }
 
     private func applyStatusBannerTheme() {
@@ -2684,6 +2874,18 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             name: UIDevice.batteryLevelDidChangeNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBatteryLevelChanged),
+            name: UIDevice.batteryStateDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppDidBecomeActiveForWiFi),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
         clockTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.updateClockAndBattery()
         }
@@ -2695,18 +2897,161 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
     }
 
+    @objc private func handleAppDidBecomeActiveForWiFi() {
+        evaluateWiFiState(forceProbe: true)
+    }
+
+    private func currentBatteryFraction() -> Double {
+        let level = UIDevice.current.batteryLevel
+        return level >= 0 ? min(max(Double(level), 0.0), 1.0) : 0.85
+    }
+
     private func updateClockAndBattery() {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
         clockLabel.text = formatter.string(from: Date())
 
-        let level = UIDevice.current.batteryLevel
-        let pctDouble = level >= 0 ? min(max(Double(level), 0.0), 1.0) : 0.85
-        let pctInt = Int(round(pctDouble * 100.0))
-        let innerFillWidth: CGFloat = pctDouble <= 0.0 ? 0.0 : max(1.5, 26.8 * CGFloat(pctDouble))
-        batteryPercentLabel.text = "\(pctInt)"
-        if abs(batteryWidthConstraint.constant - innerFillWidth) > 0.1 {
-            batteryWidthConstraint.constant = innerFillWidth
+        let pctDouble = currentBatteryFraction()
+        batteryView.setBatteryLevel(pctDouble, animated: true)
+        applyBatteryThemeColors(fraction: pctDouble)
+
+        if currentWiFiState != .off, CACurrentMediaTime() - lastWiFiProbeTime >= 15.0 {
+            evaluateWiFiState(forceProbe: true)
+        }
+    }
+
+    private func startWiFiMonitoring() {
+        let defMonitor = NWPathMonitor()
+        defMonitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.latestDefaultPath = path
+                self.evaluateWiFiState(forceProbe: true)
+            }
+        }
+        defaultPathMonitor = defMonitor
+        defMonitor.start(queue: wifiMonitorQueue)
+
+        let wifiMon = NWPathMonitor(requiredInterfaceType: .wifi)
+        wifiMon.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.latestWiFiPath = path
+                self.evaluateWiFiState(forceProbe: true)
+            }
+        }
+        wifiPathMonitor = wifiMon
+        wifiMon.start(queue: wifiMonitorQueue)
+
+        evaluateWiFiState(forceProbe: true)
+    }
+
+    private static func hasActiveWiFiInterfaceAddress() -> Bool {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let firstAddr = ifaddr else { return false }
+        defer { freeifaddrs(ifaddr) }
+
+        var cursor: UnsafeMutablePointer<ifaddrs>? = firstAddr
+        while let ptr = cursor {
+            let interface = ptr.pointee
+            let flags = Int32(interface.ifa_flags)
+            let isUpAndRunning = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
+            if isUpAndRunning,
+               let addr = interface.ifa_addr,
+               addr.pointee.sa_family == UInt8(AF_INET),
+               let namePtr = interface.ifa_name {
+                let name = String(cString: namePtr)
+                if name == "en0" {
+                    return true
+                }
+            }
+            cursor = interface.ifa_next
+        }
+        return false
+    }
+
+    private func evaluateWiFiState(forceProbe: Bool = false) {
+        let wifiPath = latestWiFiPath
+        let defPath = latestDefaultPath
+        let hasWiFiPath = (wifiPath?.status == .satisfied)
+            || (wifiPath?.usesInterfaceType(.wifi) == true)
+            || (defPath?.usesInterfaceType(.wifi) == true)
+            || (wifiPath?.availableInterfaces.contains(where: { $0.type == .wifi }) == true)
+        let isWiFiInterfaceUp = hasWiFiPath || Self.hasActiveWiFiInterfaceAddress()
+
+        guard isWiFiInterfaceUp else {
+            wifiProbeTask?.cancel()
+            wifiProbeTask = nil
+            applyWiFiState(.off)
+            return
+        }
+
+        let pathSatisfiedForWiFi = (wifiPath?.status == .satisfied)
+            || (defPath?.usesInterfaceType(.wifi) == true && defPath?.status == .satisfied)
+        if !pathSatisfiedForWiFi {
+            wifiProbeTask?.cancel()
+            wifiProbeTask = nil
+            applyWiFiState(.noInternet)
+            return
+        }
+
+        if currentWiFiState == .off {
+            applyWiFiState(.connected)
+        }
+        probeWiFiInternet(force: forceProbe)
+    }
+
+    private func probeWiFiInternet(force: Bool) {
+        let now = CACurrentMediaTime()
+        if !force && (now - lastWiFiProbeTime) < 6.0 {
+            return
+        }
+        lastWiFiProbeTime = now
+        wifiProbeTask?.cancel()
+
+        guard let url = URL(string: "https://captive.apple.com/hotspot-detect.html") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "HEAD"
+        request.timeoutInterval = 3.0
+
+        let task = wifiProbeSession.dataTask(with: request) { [weak self] _, response, error in
+            DispatchQueue.main.async {
+                guard let self = self, self.currentWiFiState != .off else { return }
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if error == nil && (200...399).contains(code) {
+                    self.applyWiFiState(.connected)
+                } else {
+                    self.applyWiFiState(.noInternet)
+                }
+            }
+        }
+        wifiProbeTask = task
+        task.resume()
+    }
+
+    private func applyWiFiState(_ state: IPodStatusWiFiState) {
+        guard currentWiFiState != state || wifiView.wifiState != state else { return }
+        currentWiFiState = state
+        wifiView.wifiState = state
+    }
+
+    private func applyBatteryThemeColors(fraction: Double) {
+        let isChargingOrFull = UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full
+        let isLow = !isChargingOrFull && fraction <= 0.15
+        let lowRed = UIColor(red: 0.92, green: 0.28, blue: 0.26, alpha: 1.0)
+
+        if theme == .obsidian {
+            batteryView.applyColors(
+                trackColor: UIColor(white: 1.0, alpha: 0.24),
+                ringColor: isLow ? lowRed : .white,
+                textColor: isLow ? lowRed : .white
+            )
+        } else {
+            batteryView.applyColors(
+                trackColor: theme.primaryText.withAlphaComponent(0.20),
+                ringColor: isLow ? lowRed : theme.primaryText,
+                textColor: isLow ? lowRed : theme.primaryText
+            )
         }
     }
 
@@ -2736,29 +3081,21 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         if theme == .obsidian {
             headerSubtleTint.colors = [UIColor(white: 1.0, alpha: 0.06).cgColor, UIColor.clear.cgColor]
+            wifiView.iconColor = .white
             playStateIcon.textColor = .white
             coverLoadingSpinner.color = .white
-            batteryView.layer.borderColor = UIColor(white: 0.90, alpha: 1.0).cgColor
-            batteryCapView.backgroundColor = UIColor(white: 0.90, alpha: 1.0)
-            batteryFill.backgroundColor = UIColor(white: 0.42, alpha: 1.0)
-            batteryPercentLabel.textColor = .white
         } else if theme == .glacier {
             headerSubtleTint.colors = [UIColor(white: 0.0, alpha: 0.05).cgColor, UIColor.clear.cgColor]
+            wifiView.iconColor = theme.primaryText
             playStateIcon.textColor = theme.primaryText
             coverLoadingSpinner.color = theme.primaryText
-            batteryView.layer.borderColor = theme.primaryText.withAlphaComponent(0.65).cgColor
-            batteryCapView.backgroundColor = theme.primaryText.withAlphaComponent(0.65)
-            batteryFill.backgroundColor = UIColor(white: 0.76, alpha: 1.0)
-            batteryPercentLabel.textColor = theme.primaryText
         } else {
             headerSubtleTint.colors = [UIColor(white: 0.0, alpha: 0.05).cgColor, UIColor.clear.cgColor]
+            wifiView.iconColor = theme.primaryText
             playStateIcon.textColor = theme.primaryText
             coverLoadingSpinner.color = theme.primaryText
-            batteryView.layer.borderColor = theme.primaryText.withAlphaComponent(0.75).cgColor
-            batteryCapView.backgroundColor = theme.primaryText.withAlphaComponent(0.75)
-            batteryFill.backgroundColor = theme.highlightTop.withAlphaComponent(0.45)
-            batteryPercentLabel.textColor = theme.primaryText
         }
+        applyBatteryThemeColors(fraction: currentBatteryFraction())
 
         coverLoadingLabel.textColor = theme.secondaryText
 

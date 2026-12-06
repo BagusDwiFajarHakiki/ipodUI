@@ -2091,10 +2091,12 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         guard currentQueue.indices.contains(currentTrackIndex),
               currentQueue[currentTrackIndex].id == track.id else { return }
 
+        let curSec = CMTimeGetSeconds(item.currentTime())
+        let fallbackSec = lastObservedElapsed > 1.0 ? lastObservedElapsed : 0
+        let resumeSec = (curSec.isFinite && curSec > 1.0) ? curSec : fallbackSec
+
         if !currentStreamFallbacks.isEmpty {
             let nextCandidate = currentStreamFallbacks.removeFirst()
-            let curSec = CMTimeGetSeconds(item.currentTime())
-            let resumeSec = (curSec.isFinite && curSec > 1.0) ? curSec : 0
             resetWatchdogState()
             startAVPlayer(with: nextCandidate.url, userAgent: nextCandidate.userAgent, track: track, resumeFromSeconds: resumeSec)
             return
@@ -2103,7 +2105,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         if track.id.hasPrefix("innertube_") && !didTryAndroidFallbackForCurrentTrack {
             didTryAndroidFallbackForCurrentTrack = true
             IPodStreamingLibrary.shared.invalidateCachedURL(for: track)
-            playTrack(at: currentTrackIndex, transitionDirection: 0, resumeFromSeconds: 0, isWatchdogRetry: true)
+            playTrack(at: currentTrackIndex, transitionDirection: 0, resumeFromSeconds: resumeSec, isWatchdogRetry: true)
             return
         }
 
