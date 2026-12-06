@@ -1869,8 +1869,8 @@ private final class IPodStatusWiFiView: UIView {
         let h = bounds.height
         guard w > 4, h > 4 else { return }
 
-        let apex = CGPoint(x: w * 0.46, y: h * 0.85)
-        let radius = min(w, h) * 0.72
+        let apex = CGPoint(x: w * 0.47, y: h * 0.89)
+        let radius = min(w, h) * 0.78
         let startAngle = -CGFloat.pi * 0.74
         let endAngle = -CGFloat.pi * 0.26
 
@@ -1882,16 +1882,16 @@ private final class IPodStatusWiFiView: UIView {
         fanLayer.path = fanPath.cgPath
 
         // Punch out a crisp transparent gap around the bottom-right exclamation mark
-        let cutoutRect = CGRect(x: w - 4.4, y: h - 7.3, width: 4.4, height: 7.3)
+        let cutoutRect = CGRect(x: w - 4.9, y: h - 8.1, width: 4.9, height: 8.1)
         let maskPath = UIBezierPath(rect: bounds)
-        maskPath.append(UIBezierPath(roundedRect: cutoutRect, cornerRadius: 1.6))
+        maskPath.append(UIBezierPath(roundedRect: cutoutRect, cornerRadius: 1.8))
         fanMaskLayer.frame = bounds
         fanMaskLayer.path = maskPath.cgPath
 
         let exclPath = UIBezierPath()
-        let stemRect = CGRect(x: w - 2.65, y: h - 6.3, width: 1.35, height: 3.3)
-        exclPath.append(UIBezierPath(roundedRect: stemRect, cornerRadius: 0.67))
-        let dotRect = CGRect(x: w - 2.7, y: h - 2.15, width: 1.45, height: 1.45)
+        let stemRect = CGRect(x: w - 2.95, y: h - 7.0, width: 1.5, height: 3.7)
+        exclPath.append(UIBezierPath(roundedRect: stemRect, cornerRadius: 0.75))
+        let dotRect = CGRect(x: w - 3.0, y: h - 2.35, width: 1.6, height: 1.6)
         exclPath.append(UIBezierPath(ovalIn: dotRect))
         exclamationLayer.frame = bounds
         exclamationLayer.path = exclPath.cgPath
@@ -1912,6 +1912,88 @@ private final class IPodStatusWiFiView: UIView {
             fanLayer.mask = fanMaskLayer
             exclamationLayer.isHidden = false
         }
+    }
+}
+
+private final class IPodStatusPlayStateView: UIView {
+    private let playLayer = CAShapeLayer()
+    private let pauseLayer = CAShapeLayer()
+
+    var isPlayingState: Bool = false {
+        didSet {
+            if oldValue != isPlayingState {
+                updateVisibility()
+            }
+        }
+    }
+
+    var iconColor: UIColor = .white {
+        didSet {
+            playLayer.fillColor = iconColor.cgColor
+            playLayer.strokeColor = iconColor.cgColor
+            pauseLayer.fillColor = iconColor.cgColor
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+
+        playLayer.lineWidth = 1.2
+        playLayer.lineJoin = .round
+        playLayer.lineCap = .round
+        layer.addSublayer(playLayer)
+
+        layer.addSublayer(pauseLayer)
+        updateVisibility()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        rebuildPaths()
+    }
+
+    private func rebuildPaths() {
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 4, h > 4 else { return }
+
+        // Play triangle matching Pause & Battery visual height inside fixed container width
+        let playPath = UIBezierPath()
+        let padX: CGFloat = 1.2
+        let padY: CGFloat = 1.2
+        playPath.move(to: CGPoint(x: padX, y: padY))
+        playPath.addLine(to: CGPoint(x: w - padX, y: h * 0.5))
+        playPath.addLine(to: CGPoint(x: padX, y: h - padY))
+        playPath.close()
+        playLayer.frame = bounds
+        playLayer.path = playPath.cgPath
+
+        // Pause two bars with tight 1.6pt gap centered horizontally
+        let barW: CGFloat = 3.0
+        let gap: CGFloat = 1.6
+        let totalW = barW * 2.0 + gap
+        let startX = (w - totalW) * 0.5
+        let barY: CGFloat = 0.8
+        let barH = h - barY * 2.0
+        let pausePath = UIBezierPath(
+            roundedRect: CGRect(x: startX, y: barY, width: barW, height: barH),
+            cornerRadius: 0.85
+        )
+        pausePath.append(UIBezierPath(
+            roundedRect: CGRect(x: startX + barW + gap, y: barY, width: barW, height: barH),
+            cornerRadius: 0.85
+        ))
+        pauseLayer.frame = bounds
+        pauseLayer.path = pausePath.cgPath
+    }
+
+    private func updateVisibility() {
+        playLayer.isHidden = !isPlayingState
+        pauseLayer.isHidden = isPlayingState
     }
 }
 
@@ -2024,7 +2106,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private var isSleepTimerHeaderActive: Bool = false
     private let clockLabel = UILabel()
     private let wifiView = IPodStatusWiFiView()
-    private let playStateIcon = UILabel()
+    private let playStateIcon = IPodStatusPlayStateView()
     private let batteryView = IPodCircularBatteryView()
     private var clockTimer: Timer?
     private var defaultPathMonitor: NWPathMonitor?
@@ -2269,9 +2351,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         wifiView.translatesAutoresizingMaskIntoConstraints = false
         headerBar.addSubview(wifiView)
 
-        playStateIcon.text = "❚❚"
-        playStateIcon.font = UIFont.systemFont(ofSize: 10, weight: .bold)
-        playStateIcon.textAlignment = .right
         playStateIcon.translatesAutoresizingMaskIntoConstraints = false
         headerBar.addSubview(playStateIcon)
 
@@ -2559,12 +2638,14 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
             playStateIcon.trailingAnchor.constraint(equalTo: batteryView.leadingAnchor, constant: -6),
             playStateIcon.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            playStateIcon.widthAnchor.constraint(equalToConstant: 11),
+            playStateIcon.heightAnchor.constraint(equalToConstant: 15),
             playStateIcon.leadingAnchor.constraint(greaterThanOrEqualTo: clockLabel.trailingAnchor, constant: 4),
 
             wifiView.trailingAnchor.constraint(equalTo: playStateIcon.leadingAnchor, constant: -5),
             wifiView.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            wifiView.widthAnchor.constraint(equalToConstant: 15),
-            wifiView.heightAnchor.constraint(equalToConstant: 12),
+            wifiView.widthAnchor.constraint(equalToConstant: 19),
+            wifiView.heightAnchor.constraint(equalToConstant: 15),
             wifiView.leadingAnchor.constraint(greaterThanOrEqualTo: clockLabel.trailingAnchor, constant: 4),
 
             coverLoadingStack.centerXAnchor.constraint(equalTo: coverFlowContainer.centerXAnchor),
@@ -3131,17 +3212,17 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         if theme == .obsidian {
             headerSubtleTint.colors = [UIColor(white: 1.0, alpha: 0.06).cgColor, UIColor.clear.cgColor]
             wifiView.iconColor = .white
-            playStateIcon.textColor = .white
+            playStateIcon.iconColor = .white
             coverLoadingSpinner.color = .white
         } else if theme == .glacier {
             headerSubtleTint.colors = [UIColor(white: 0.0, alpha: 0.05).cgColor, UIColor.clear.cgColor]
             wifiView.iconColor = theme.primaryText
-            playStateIcon.textColor = theme.primaryText
+            playStateIcon.iconColor = theme.primaryText
             coverLoadingSpinner.color = theme.primaryText
         } else {
             headerSubtleTint.colors = [UIColor(white: 0.0, alpha: 0.05).cgColor, UIColor.clear.cgColor]
             wifiView.iconColor = theme.primaryText
-            playStateIcon.textColor = theme.primaryText
+            playStateIcon.iconColor = theme.primaryText
             coverLoadingSpinner.color = theme.primaryText
         }
         applyBatteryThemeColors(fraction: currentBatteryFraction())
@@ -3518,7 +3599,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     func updatePlayState(isPlaying: Bool) {
-        playStateIcon.text = isPlaying ? "▶" : "❚❚"
+        playStateIcon.isPlayingState = isPlaying
         isPlaybackRunningForLyrics = isPlaying
         if isPlaying {
             lastLyricsSyncTimestamp = CACurrentMediaTime()
