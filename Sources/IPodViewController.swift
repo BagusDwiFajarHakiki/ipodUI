@@ -117,9 +117,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             if track.id.hasPrefix("radio_") {
                 return false
             }
-            if track.id.hasPrefix("innertube_") {
-                return IPodStreamingLibrary.shared.downloadState(for: track) == .downloaded
-            }
             return true
         }
 
@@ -942,7 +939,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 showStreamingRefresh: false,
                 isPickerMode: false,
                 emptyTitle: "No Songs",
-                emptySubtitle: "Hold Center to add songs",
+                emptySubtitle: "Hold Menu to add songs",
                 transitionDirection: transitionDirection
             )
             return
@@ -1219,54 +1216,82 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
     }
 
-    func clickWheelDidLongPressSelect() {
+    func clickWheelDidLongPressMenu() {
         screenView.dismissBootOverlayImmediatelyIfNeeded()
         guard !screenView.isModalPresented, !isWheelTimerMode else { return }
         pendingWheelSeekTarget = nil
 
+        if isNowPlayingActive, currentQueue.indices.contains(currentTrackIndex) {
+            let track = currentQueue[currentTrackIndex]
+            if track.id.hasPrefix("radio_") {
+                if IPodRadioLibrary.shared.isSaved(trackId: track.id) {
+                    handleNowPlayingRadioDeleteRequest(for: track)
+                    return
+                }
+            } else {
+                let haptic = UIImpactFeedbackGenerator(style: .medium)
+                haptic.impactOccurred()
+                screenView.setNowPlayingArtworkPressed(true, animated: true)
+                handleNowPlayingArtworkDeleteRequest(for: track)
+                return
+            }
+        }
+
         if !isNowPlayingActive, let top = menuStack.last {
             switch top.node {
             case .allSongs:
-                if screenView.isPlaylistsCardSelected {
+                if !screenView.isPlaylistsCardSelected {
+                    let songs = IPodMusicLibrary.shared.allTracks
+                    if let trackIdx = screenView.selectedCoverTrackIndex, songs.indices.contains(trackIdx) {
+                        handleCoverFlowSongDeleteRequest(for: songs[trackIdx])
+                    }
                     return
                 }
-                let songs = IPodMusicLibrary.shared.allTracks
-                if let trackIdx = screenView.selectedCoverTrackIndex, songs.indices.contains(trackIdx) {
-                    handleCoverFlowSongDeleteRequest(for: songs[trackIdx])
+
+            case .streamingSongs(let pageIndex):
+                if !screenView.isCoverFlowOffline,
+                   !screenView.isSearchItemSelected,
+                   !screenView.isRefreshItemSelected {
+                    let pageData = IPodStreamingLibrary.shared.tracksPage(pageIndex: pageIndex)
+                    if let trackIdx = screenView.selectedCoverTrackIndex, pageData.tracks.indices.contains(trackIdx) {
+                        handleCoverFlowStreamingDeleteRequest(for: pageData.tracks[trackIdx], pageIndex: pageIndex)
+                    }
+                    return
                 }
-                return
 
             case .radio:
-                let tracks = IPodRadioLibrary.shared.displayTracks
-                if let trackIdx = screenView.selectedCoverTrackIndex, tracks.indices.contains(trackIdx) {
-                    let stationTrack = tracks[trackIdx]
-                    if let added = IPodRadioLibrary.shared.toggleSavedStation(forTrackId: stationTrack.id) {
-                        let haptic = UIImpactFeedbackGenerator(style: .medium)
-                        haptic.impactOccurred()
-                        if activeRadioSearchQuery != nil {
-                            screenView.updateRadioSearchSelection(trackId: stationTrack.id, isSelected: added)
-                        } else if !added {
-                            screenView.removeCenteredCoverFlowRadioStation(updatedTracks: IPodRadioLibrary.shared.displayTracks)
-                            if !menuStack.isEmpty {
-                                menuStack[menuStack.count - 1].selectedIndex = screenView.selectedIndex
+                if !screenView.isCoverFlowOffline,
+                   !screenView.isSearchItemSelected,
+                   !screenView.isRefreshItemSelected {
+                    let tracks = IPodRadioLibrary.shared.displayTracks
+                    if let trackIdx = screenView.selectedCoverTrackIndex, tracks.indices.contains(trackIdx) {
+                        let stationTrack = tracks[trackIdx]
+                        if activeRadioSearchQuery != nil && !IPodRadioLibrary.shared.isSaved(trackId: stationTrack.id) {
+                            if let added = IPodRadioLibrary.shared.toggleSavedStation(forTrackId: stationTrack.id) {
+                                let haptic = UIImpactFeedbackGenerator(style: .medium)
+                                haptic.impactOccurred()
+                                screenView.updateRadioSearchSelection(trackId: stationTrack.id, isSelected: added)
+                                screenView.showStatusBanner(added ? "Added to Radio" : "Removed from Radio")
                             }
+                        } else {
+                            handleCoverFlowRadioDeleteRequest(for: stationTrack)
                         }
-                        screenView.showStatusBanner(added ? "Added to Radio" : "Removed from Radio")
                     }
+                    return
                 }
-                return
-
-            case .streamingSongs, .playlistSongPicker:
-                return
 
             case .playlists:
-                if let group = screenView.selectedPlaylistGroup {
+                if !screenView.isNewPlaylistItemSelected,
+                   let group = screenView.selectedPlaylistGroup {
                     handlePlaylistDeleteRequest(for: group)
+                    return
                 }
-                return
 
             case .playlistTracks(let group):
                 pushMenu(.playlistSongPicker(playlistId: group.id))
+                return
+
+            case .playlistSongPicker:
                 return
 
             case .root, .music, .settings:
@@ -1616,31 +1641,50 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     private func handleNowPlayingArtworkDeleteRequest(for track: IPodTrack) {
         if track.id.hasPrefix("innertube_") {
-            guard IPodStreamingLibrary.shared.downloadState(for: track) == .downloaded else {
-                screenView.setNowPlayingArtworkPressed(false, animated: true)
-                return
-            }
-            screenView.presentLCDConfirmModal(
-                title: "Delete Song?",
-                message: "Remove \"\(track.title)\" from Downloads?",
-                confirmTitle: "Delete",
-                isDestructive: true,
-                cancelTitle: "Cancel",
-                showButtons: false,
-                hintText: nil,
-                onCancel: { [weak self] in
-                    self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
-                },
-                onConfirm: { [weak self] in
-                self?.screenView.shatterNowPlayingArtwork(keepHiddenForTrackChange: false) {
-                    if IPodStreamingLibrary.shared.deleteDownloadedTrack(for: track) {
-                        self?.screenView.showStatusBanner("Removed from Downloads")
+            if IPodStreamingLibrary.shared.downloadState(for: track) == .downloaded {
+                screenView.presentLCDConfirmModal(
+                    title: "Delete Song?",
+                    message: "Remove \"\(track.title)\" from Downloads?",
+                    confirmTitle: "Delete",
+                    isDestructive: true,
+                    cancelTitle: "Cancel",
+                    showButtons: false,
+                    hintText: nil,
+                    onCancel: { [weak self] in
+                        self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
+                    },
+                    onConfirm: { [weak self] in
+                        self?.screenView.shatterNowPlayingArtwork(keepHiddenForTrackChange: false) {
+                            if IPodStreamingLibrary.shared.deleteDownloadedTrack(for: track) {
+                                self?.screenView.showStatusBanner("Removed from Downloads")
+                            }
+                        }
                     }
-                }
+                )
+            } else {
+                screenView.presentLCDConfirmModal(
+                    title: "Delete Song?",
+                    message: "Remove \"\(track.title)\" from Streaming?",
+                    confirmTitle: "Delete",
+                    isDestructive: true,
+                    cancelTitle: "Cancel",
+                    showButtons: false,
+                    hintText: nil,
+                    onCancel: { [weak self] in
+                        self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
+                    },
+                    onConfirm: { [weak self] in
+                        self?.screenView.shatterNowPlayingArtwork(keepHiddenForTrackChange: true) {
+                            guard let self = self else { return }
+                            _ = IPodStreamingLibrary.shared.removeStreamingTrack(track)
+                            self.removeTracksFromQueue { $0.id == track.id }
+                            self.screenView.showStatusBanner("Removed from Streaming")
+                        }
+                    }
+                )
             }
-        )
-        return
-    }
+            return
+        }
 
         guard let fileURL = track.assetURL, fileURL.isFileURL else {
             screenView.setNowPlayingArtworkPressed(false, animated: true)
@@ -1662,6 +1706,113 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             onConfirm: { [weak self] in
                 self?.screenView.shatterNowPlayingArtwork(keepHiddenForTrackChange: true) {
                     self?.deleteLocalMusicTrack(expectedTrackId: track.id, fileURL: fileURL)
+                }
+            }
+        )
+    }
+
+    private func handleCoverFlowStreamingDeleteRequest(for track: IPodTrack, pageIndex: Int) {
+        let haptic = UIImpactFeedbackGenerator(style: .medium)
+        haptic.impactOccurred()
+        screenView.setCenteredCoverFlowArtworkPressed(true, animated: true)
+
+        screenView.presentLCDConfirmModal(
+            title: "Delete Song?",
+            message: "Remove \"\(track.title)\" from Streaming?",
+            confirmTitle: "Delete",
+            isDestructive: true,
+            cancelTitle: "Cancel",
+            showButtons: false,
+            hintText: nil,
+            onCancel: { [weak self] in
+                self?.screenView.setCenteredCoverFlowArtworkPressed(false, animated: true)
+            },
+            onConfirm: { [weak self] in
+                self?.screenView.shatterCenteredCoverFlowArtwork {
+                    guard let self = self else { return }
+                    _ = IPodStreamingLibrary.shared.removeStreamingTrack(track)
+                    self.removeTracksFromQueue { $0.id == track.id }
+                    let updatedPage = IPodStreamingLibrary.shared.tracksPage(pageIndex: pageIndex)
+                    self.screenView.removeCenteredCoverFlowStreamingAfterDelete(updatedTracks: updatedPage.tracks)
+                    if !self.menuStack.isEmpty {
+                        self.menuStack[self.menuStack.count - 1].selectedIndex = self.screenView.selectedIndex
+                    }
+                    self.screenView.showStatusBanner("Removed from Streaming")
+                }
+            }
+        )
+    }
+
+    private func handleCoverFlowRadioDeleteRequest(for stationTrack: IPodTrack) {
+        let haptic = UIImpactFeedbackGenerator(style: .medium)
+        haptic.impactOccurred()
+        screenView.setCenteredCoverFlowArtworkPressed(true, animated: true)
+
+        screenView.presentLCDConfirmModal(
+            title: "Delete Radio?",
+            message: "Remove \"\(stationTrack.title)\" from Radio?",
+            confirmTitle: "Delete",
+            isDestructive: true,
+            cancelTitle: "Cancel",
+            showButtons: false,
+            hintText: nil,
+            onCancel: { [weak self] in
+                self?.screenView.setCenteredCoverFlowArtworkPressed(false, animated: true)
+            },
+            onConfirm: { [weak self] in
+                guard let self = self else { return }
+                let completeRadioDelete = { [weak self] in
+                    guard let self = self else { return }
+                    if let added = IPodRadioLibrary.shared.toggleSavedStation(forTrackId: stationTrack.id) {
+                        if self.activeRadioSearchQuery != nil {
+                            self.screenView.setCenteredCoverFlowArtworkPressed(false, animated: true)
+                            self.screenView.updateRadioSearchSelection(trackId: stationTrack.id, isSelected: added)
+                        } else if !added {
+                            self.screenView.removeCenteredCoverFlowRadioStation(updatedTracks: IPodRadioLibrary.shared.displayTracks)
+                            if !self.menuStack.isEmpty {
+                                self.menuStack[self.menuStack.count - 1].selectedIndex = self.screenView.selectedIndex
+                            }
+                        }
+                        if !added {
+                            self.removeTracksFromQueue { $0.id == stationTrack.id }
+                        }
+                        self.screenView.showStatusBanner(added ? "Added to Radio" : "Removed from Radio")
+                    }
+                }
+                if self.activeRadioSearchQuery != nil {
+                    completeRadioDelete()
+                } else {
+                    self.screenView.shatterCenteredCoverFlowArtwork {
+                        completeRadioDelete()
+                    }
+                }
+            }
+        )
+    }
+
+    private func handleNowPlayingRadioDeleteRequest(for stationTrack: IPodTrack) {
+        let haptic = UIImpactFeedbackGenerator(style: .medium)
+        haptic.impactOccurred()
+        screenView.setNowPlayingArtworkPressed(true, animated: true)
+
+        screenView.presentLCDConfirmModal(
+            title: "Delete Radio?",
+            message: "Remove \"\(stationTrack.title)\" from Radio?",
+            confirmTitle: "Delete",
+            isDestructive: true,
+            cancelTitle: "Cancel",
+            showButtons: false,
+            hintText: nil,
+            onCancel: { [weak self] in
+                self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
+            },
+            onConfirm: { [weak self] in
+                self?.screenView.shatterNowPlayingArtwork(keepHiddenForTrackChange: true) {
+                    guard let self = self else { return }
+                    if let added = IPodRadioLibrary.shared.toggleSavedStation(forTrackId: stationTrack.id), !added {
+                        self.removeTracksFromQueue { $0.id == stationTrack.id }
+                        self.screenView.showStatusBanner("Removed from Radio")
+                    }
                 }
             }
         )

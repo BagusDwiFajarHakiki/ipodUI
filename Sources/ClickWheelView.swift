@@ -5,8 +5,8 @@ protocol ClickWheelDelegate: AnyObject {
     func clickWheelDidScroll(steps: Int)
     func clickWheelDidEndScrolling()
     func clickWheelDidPressMenu()
+    func clickWheelDidLongPressMenu()
     func clickWheelDidPressSelect()
-    func clickWheelDidLongPressSelect()
     func clickWheelDidPressPlayPause()
     func clickWheelDidPressNext()
     func clickWheelDidPressPrevious()
@@ -41,7 +41,10 @@ class ClickWheelView: UIView {
     private var isTimerEditingMode: Bool = false
     private var isTimerOverlayVisible: Bool = false
     private var timerOverlayToken: Int = 0
-    private var didTriggerCenterLongPress = false
+    private var menuHoldTimer: Timer?
+    private var isMenuHoldCandidate = false
+    private var didTriggerMenuLongPress = false
+    private var menuHoldStartPoint: CGPoint = .zero
 
     private var lastAngle: CGFloat?
     private var accumulatedAngle: CGFloat = 0
@@ -104,12 +107,7 @@ class ClickWheelView: UIView {
 
         centerButton.layer.borderWidth = 0
         centerButton.layer.borderColor = nil
-        centerButton.addTarget(self, action: #selector(didTouchDownCenter), for: .touchDown)
         centerButton.addTarget(self, action: #selector(didTapCenter), for: .touchUpInside)
-        let centerLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleCenterLongPress(_:)))
-        centerLongPress.minimumPressDuration = 0.42
-        centerLongPress.allowableMovement = 16
-        centerButton.addGestureRecognizer(centerLongPress)
         addSubview(centerButton)
 
         timerCenterContainer.isUserInteractionEnabled = false
@@ -531,35 +529,40 @@ class ClickWheelView: UIView {
         nextIconView.frame = CGRect(x: wheelRect.maxX - inset - 22, y: (bounds.height - 14) / 2.0, width: 24, height: 14)
     }
 
-    @objc private func didTouchDownCenter() {
-        didTriggerCenterLongPress = false
-    }
-
     @objc private func didTapCenter() {
-        if didTriggerCenterLongPress {
-            didTriggerCenterLongPress = false
-            return
-        }
         playClickSound()
         delegate?.clickWheelDidPressSelect()
     }
 
-    @objc private func handleCenterLongPress(_ gesture: UILongPressGestureRecognizer) {
-        switch gesture.state {
-        case .began:
-            didTriggerCenterLongPress = true
-            guard !isTimerEditingMode else { return }
-            let haptic = UIImpactFeedbackGenerator(style: .medium)
-            haptic.impactOccurred()
-            playClickSound()
-            delegate?.clickWheelDidLongPressSelect()
-        case .ended, .cancelled, .failed:
-            DispatchQueue.main.async { [weak self] in
-                self?.didTriggerCenterLongPress = false
-            }
-        default:
-            break
+    private func isPointInMenuZone(_ point: CGPoint) -> Bool {
+        guard !centerButton.frame.contains(point) else { return false }
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let dx = point.x - center.x
+        let dy = point.y - center.y
+        let radius = sqrt(dx * dx + dy * dy)
+        let maxR = min(bounds.width, bounds.height) / 2.0
+        return radius <= maxR && abs(dy) >= abs(dx) && dy < 0
+    }
+
+    private func cancelMenuHoldTimer() {
+        menuHoldTimer?.invalidate()
+        menuHoldTimer = nil
+        isMenuHoldCandidate = false
+    }
+
+    @objc private func handleMenuHoldFired() {
+        guard isMenuHoldCandidate, !didScrollDuringTouch else {
+            cancelMenuHoldTimer()
+            return
         }
+        menuHoldTimer = nil
+        isMenuHoldCandidate = false
+        didTriggerMenuLongPress = true
+        guard !isTimerEditingMode else { return }
+        let haptic = UIImpactFeedbackGenerator(style: .medium)
+        haptic.impactOccurred()
+        playClickSound()
+        delegate?.clickWheelDidLongPressMenu()
     }
 
     private func playClickSound() {
@@ -567,17 +570,33 @@ class ClickWheelView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        cancelMenuHoldTimer()
+        didTriggerMenuLongPress = false
         guard let touch = touches.first else { return }
         let pt = touch.location(in: self)
         if centerButton.frame.contains(pt) { return }
         lastAngle = angle(for: pt)
         accumulatedAngle = 0
         didScrollDuringTouch = false
+
+        if isPointInMenuZone(pt) {
+            isMenuHoldCandidate = true
+            menuHoldStartPoint = pt
+            menuHoldTimer = Timer.scheduledTimer(withTimeInterval: 0.42, repeats: false) { [weak self] _ in
+                self?.handleMenuHoldFired()
+            }
+        }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first, let prevAngle = lastAngle else { return }
         let pt = touch.location(in: self)
+        if isMenuHoldCandidate {
+            let movedDist = hypot(pt.x - menuHoldStartPoint.x, pt.y - menuHoldStartPoint.y)
+            if movedDist > 16.0 || !isPointInMenuZone(pt) {
+                cancelMenuHoldTimer()
+            }
+        }
         let currentAngle = angle(for: pt)
 
         var delta = currentAngle - prevAngle
@@ -589,6 +608,7 @@ class ClickWheelView: UIView {
 
         let steps = Int(accumulatedAngle / stepThreshold)
         if steps != 0 {
+            cancelMenuHoldTimer()
             didScrollDuringTouch = true
             accumulatedAngle -= CGFloat(steps) * stepThreshold
             playClickSound()
@@ -598,6 +618,9 @@ class ClickWheelView: UIView {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         let didScroll = didScrollDuringTouch
+        let didLongPressMenu = didTriggerMenuLongPress
+        cancelMenuHoldTimer()
+        didTriggerMenuLongPress = false
         defer {
             lastAngle = nil
             accumulatedAngle = 0
@@ -606,7 +629,7 @@ class ClickWheelView: UIView {
                 delegate?.clickWheelDidEndScrolling()
             }
         }
-        guard !didScroll, let touch = touches.first else { return }
+        guard !didScroll, !didLongPressMenu, let touch = touches.first else { return }
         let pt = touch.location(in: self)
         if centerButton.frame.contains(pt) { return }
 
@@ -635,6 +658,8 @@ class ClickWheelView: UIView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         let didScroll = didScrollDuringTouch
+        cancelMenuHoldTimer()
+        didTriggerMenuLongPress = false
         lastAngle = nil
         accumulatedAngle = 0
         didScrollDuringTouch = false

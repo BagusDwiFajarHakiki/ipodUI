@@ -1026,6 +1026,23 @@ final class IPodStreamingLibrary {
         return (slice, safePage, totalPages, safePage + 1 < totalPages)
     }
 
+    @discardableResult
+    func removeStreamingTrack(_ track: IPodTrack) -> Bool {
+        let targetVid = videoId(for: track)
+        func matches(_ item: IPodTrack) -> Bool {
+            if item.id == track.id { return true }
+            if let tv = targetVid, !tv.isEmpty, videoId(for: item) == tv { return true }
+            return false
+        }
+
+        let oldCount = allStreamingTracks.count
+        let oldMainCount = mainCatalogTracksBeforeSearch.count
+        allStreamingTracks.removeAll { matches($0) }
+        mainCatalogTracksBeforeSearch.removeAll { matches($0) }
+        resolvedStreamCache.removeValue(forKey: track.id)
+        return allStreamingTracks.count != oldCount || mainCatalogTracksBeforeSearch.count != oldMainCount
+    }
+
     func buildRelatedQueue(startingWith selectedTrack: IPodTrack, in pool: [IPodTrack]) -> [IPodTrack] {
         let source = pool.isEmpty ? allStreamingTracks : pool
         guard !source.isEmpty else { return [selectedTrack] }
