@@ -1844,7 +1844,7 @@ private final class IPodStatusWiFiView: UIView {
         isUserInteractionEnabled = false
         backgroundColor = .clear
 
-        fanLayer.lineWidth = 1.6
+        fanLayer.lineWidth = 1.4
         fanLayer.lineJoin = .round
         fanLayer.lineCap = .round
         layer.addSublayer(fanLayer)
@@ -1869,8 +1869,8 @@ private final class IPodStatusWiFiView: UIView {
         let h = bounds.height
         guard w > 4, h > 4 else { return }
 
-        let apex = CGPoint(x: w * 0.47, y: h * 0.89)
-        let radius = min(w, h) * 0.78
+        let apex = CGPoint(x: w * 0.46, y: h * 0.86)
+        let radius = min(w, h) * 0.72
         let startAngle = -CGFloat.pi * 0.74
         let endAngle = -CGFloat.pi * 0.26
 
@@ -1882,16 +1882,16 @@ private final class IPodStatusWiFiView: UIView {
         fanLayer.path = fanPath.cgPath
 
         // Punch out a crisp transparent gap around the bottom-right exclamation mark
-        let cutoutRect = CGRect(x: w - 4.9, y: h - 8.1, width: 4.9, height: 8.1)
+        let cutoutRect = CGRect(x: w - 4.2, y: h - 7.0, width: 4.2, height: 7.0)
         let maskPath = UIBezierPath(rect: bounds)
-        maskPath.append(UIBezierPath(roundedRect: cutoutRect, cornerRadius: 1.8))
+        maskPath.append(UIBezierPath(roundedRect: cutoutRect, cornerRadius: 1.5))
         fanMaskLayer.frame = bounds
         fanMaskLayer.path = maskPath.cgPath
 
         let exclPath = UIBezierPath()
-        let stemRect = CGRect(x: w - 2.95, y: h - 7.0, width: 1.5, height: 3.7)
-        exclPath.append(UIBezierPath(roundedRect: stemRect, cornerRadius: 0.75))
-        let dotRect = CGRect(x: w - 3.0, y: h - 2.35, width: 1.6, height: 1.6)
+        let stemRect = CGRect(x: w - 2.5, y: h - 6.0, width: 1.3, height: 3.1)
+        exclPath.append(UIBezierPath(roundedRect: stemRect, cornerRadius: 0.65))
+        let dotRect = CGRect(x: w - 2.55, y: h - 2.05, width: 1.4, height: 1.4)
         exclPath.append(UIBezierPath(ovalIn: dotRect))
         exclamationLayer.frame = bounds
         exclamationLayer.path = exclPath.cgPath
@@ -1940,7 +1940,7 @@ private final class IPodStatusPlayStateView: UIView {
         isUserInteractionEnabled = false
         backgroundColor = .clear
 
-        playLayer.lineWidth = 1.2
+        playLayer.lineWidth = 1.1
         playLayer.lineJoin = .round
         playLayer.lineCap = .round
         layer.addSublayer(playLayer)
@@ -1961,9 +1961,9 @@ private final class IPodStatusPlayStateView: UIView {
         let h = bounds.height
         guard w > 4, h > 4 else { return }
 
-        // Play triangle matching Pause & Battery visual height inside fixed container width
+        // Play triangle matching Pause visual height inside fixed container width
         let playPath = UIBezierPath()
-        let padX: CGFloat = 1.2
+        let padX: CGFloat = 1.0
         let padY: CGFloat = 1.2
         playPath.move(to: CGPoint(x: padX, y: padY))
         playPath.addLine(to: CGPoint(x: w - padX, y: h * 0.5))
@@ -1972,20 +1972,20 @@ private final class IPodStatusPlayStateView: UIView {
         playLayer.frame = bounds
         playLayer.path = playPath.cgPath
 
-        // Pause two bars with tight 1.6pt gap centered horizontally
-        let barW: CGFloat = 3.0
-        let gap: CGFloat = 1.6
+        // Pause two bars with tight 1.4pt gap centered horizontally
+        let barW: CGFloat = 2.3
+        let gap: CGFloat = 1.4
         let totalW = barW * 2.0 + gap
         let startX = (w - totalW) * 0.5
         let barY: CGFloat = 0.8
         let barH = h - barY * 2.0
         let pausePath = UIBezierPath(
             roundedRect: CGRect(x: startX, y: barY, width: barW, height: barH),
-            cornerRadius: 0.85
+            cornerRadius: 0.7
         )
         pausePath.append(UIBezierPath(
             roundedRect: CGRect(x: startX + barW + gap, y: barY, width: barW, height: barH),
-            cornerRadius: 0.85
+            cornerRadius: 0.7
         ))
         pauseLayer.frame = bounds
         pauseLayer.path = pausePath.cgPath
@@ -2638,14 +2638,14 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
             playStateIcon.trailingAnchor.constraint(equalTo: batteryView.leadingAnchor, constant: -6),
             playStateIcon.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            playStateIcon.widthAnchor.constraint(equalToConstant: 11),
-            playStateIcon.heightAnchor.constraint(equalToConstant: 15),
+            playStateIcon.widthAnchor.constraint(equalToConstant: 9),
+            playStateIcon.heightAnchor.constraint(equalToConstant: 11),
             playStateIcon.leadingAnchor.constraint(greaterThanOrEqualTo: clockLabel.trailingAnchor, constant: 4),
 
             wifiView.trailingAnchor.constraint(equalTo: playStateIcon.leadingAnchor, constant: -5),
             wifiView.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            wifiView.widthAnchor.constraint(equalToConstant: 19),
-            wifiView.heightAnchor.constraint(equalToConstant: 15),
+            wifiView.widthAnchor.constraint(equalToConstant: 14),
+            wifiView.heightAnchor.constraint(equalToConstant: 11),
             wifiView.leadingAnchor.constraint(greaterThanOrEqualTo: clockLabel.trailingAnchor, constant: 4),
 
             coverLoadingStack.centerXAnchor.constraint(equalTo: coverFlowContainer.centerXAnchor),
