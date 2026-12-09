@@ -581,7 +581,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             placeholder: "",
             confirmTitle: "Search",
             cancelTitle: "Cancel",
-            returnKeyType: .search,
+            returnKeyType: .done,
             showButtons: false,
             hintText: nil,
             onConfirm: { [weak self] raw in
@@ -630,7 +630,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             placeholder: "",
             confirmTitle: "Search",
             cancelTitle: "Cancel",
-            returnKeyType: .search,
+            returnKeyType: .done,
             showButtons: false,
             hintText: nil,
             onConfirm: { [weak self] raw in
@@ -1042,23 +1042,53 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func presentPlaylistCoverOptions(for group: IPodPlaylistGroup) {
-        pendingCoverEditPlaylistId = group.id
-        let currentArt = group.coverImage ?? group.tracks.first?.artworkImage
+        let latestGroup = IPodMusicLibrary.shared.playlist(withId: group.id) ?? group
+        pendingCoverEditPlaylistId = latestGroup.id
+        let currentArt = latestGroup.coverImage ?? latestGroup.tracks.first?.artworkImage
         screenView.presentPlaylistCoverModal(
-            playlistName: group.name,
+            playlistName: latestGroup.name,
             artwork: currentArt,
             onSelectColor: { [weak self] preset in
                 guard let self = self else { return }
-                let updatedImg = IPodMusicLibrary.shared.setPlaylistCoverColor(playlistId: group.id, preset: preset)
+                let updatedImg = IPodMusicLibrary.shared.setPlaylistCoverColor(playlistId: latestGroup.id, preset: preset)
                 self.screenView.updatePlaylistCoverModalPreview(updatedImg)
-                self.screenView.updateCoverPlaylistArtwork(playlistId: group.id, image: updatedImg)
+                self.screenView.updateCoverPlaylistArtwork(playlistId: latestGroup.id, image: updatedImg)
                 self.screenView.showStatusBanner("Cover updated")
             },
             onPickPhoto: { [weak self] in
                 self?.presentPlaylistPhotoLibraryPicker()
             },
+            onRenamePlaylist: { [weak self] in
+                self?.presentRenamePlaylistDialog(forPlaylistId: latestGroup.id)
+            },
             onClose: { [weak self] in
                 self?.pendingCoverEditPlaylistId = nil
+            }
+        )
+    }
+
+    private func presentRenamePlaylistDialog(forPlaylistId playlistId: String) {
+        let currentName = IPodMusicLibrary.shared.playlist(withId: playlistId)?.name ?? ""
+        screenView.presentLCDTextInputModal(
+            title: "Rename Playlist",
+            message: "Playlist name:",
+            placeholder: "",
+            initialText: currentName,
+            confirmTitle: "Save",
+            cancelTitle: "Cancel",
+            returnKeyType: .done,
+            showButtons: false,
+            hintText: nil,
+            onConfirm: { [weak self] raw in
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty,
+                      let self = self,
+                      let updated = IPodMusicLibrary.shared.renamePlaylist(id: playlistId, to: trimmed) else {
+                    return
+                }
+                self.screenView.updatePlaylistCoverModalName(updated.name, artwork: updated.coverImage)
+                self.screenView.updateCoverPlaylistArtwork(playlistId: playlistId, image: updated.coverImage, name: updated.name)
+                self.screenView.showStatusBanner("Playlist renamed")
             }
         )
     }

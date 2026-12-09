@@ -151,7 +151,7 @@ private enum InnerTubeClient {
     var clientVersion: String {
         switch self {
         case .ios:      return "20.10.4"
-        case .android:  return "20.10.38"
+        case .android:  return "20.14.43"
         case .iosMusic: return "7.29.3"
         case .webRemix: return "1.20260707.12.00"
         case .web:      return "2.20250312.04.00"
@@ -164,7 +164,7 @@ private enum InnerTubeClient {
         case .ios:
             return "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         case .android:
-            return "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
+            return "com.google.android.youtube/20.14.43 (Linux; U; Android 14) gzip"
         case .iosMusic:
             return "com.google.ios.youtubemusic/7.29.3 (iPhone; U; CPU iPhone OS 12_5_8 like Mac OS X; en_US)"
         case .webRemix, .web:
@@ -192,8 +192,8 @@ private enum InnerTubeClient {
             ctx["osVersion"] = "18.3.2.22D82"
         case .android:
             ctx["osName"] = "Android"
-            ctx["osVersion"] = "11"
-            ctx["androidSdkVersion"] = 30
+            ctx["osVersion"] = "14"
+            ctx["androidSdkVersion"] = 34
         default:
             break
         }
@@ -1082,15 +1082,13 @@ final class IPodStreamingLibrary {
         return [selectedTrack] + ordered
     }
 
-    private func ensureAndroidVisitorData(forceRefresh: Bool = false, completion: @escaping (String?) -> Void) {
-        androidVisitorDataLock.lock()
-        let cached = androidVisitorData
-        androidVisitorDataLock.unlock()
+    private struct PlayerAttempt {
+        let client: InnerTubeClient
+        let refreshAndroidVisitorData: Bool
+        let omitVisitorData: Bool
+    }
 
-        if !forceRefresh, let existing = cached, !existing.isEmpty {
-            completion(existing)
-            return
-        }
+    private func fetchFreshAndroidVisitorData(completion: @escaping (String?) -> Void) {
         guard let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false") else {
             completion(nil)
             return
@@ -1110,19 +1108,39 @@ final class IPodStreamingLibrary {
         request.setValue(client.clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
         request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            guard let self = self else {
-                completion(nil)
-                return
-            }
+        URLSession.shared.dataTask(with: request) { data, response, error in
             let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
             if error == nil, httpCode == 200,
                let data = data,
                let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                let respCtx = json["responseContext"] as? [String: Any],
                let vd = respCtx["visitorData"] as? String, !vd.isEmpty {
+                completion(vd)
+                return
+            }
+            completion(nil)
+        }.resume()
+    }
+
+    private func ensureAndroidVisitorData(forceRefresh: Bool = false, completion: @escaping (String?) -> Void) {
+        androidVisitorDataLock.lock()
+        let cached = androidVisitorData
+        androidVisitorDataLock.unlock()
+
+        if !forceRefresh, let existing = cached, !existing.isEmpty {
+            completion(existing)
+            return
+        }
+        fetchFreshAndroidVisitorData { [weak self] vd in
+            guard let self = self else {
+                completion(vd)
+                return
+            }
+            if let vd = vd, !vd.isEmpty {
                 self.androidVisitorDataLock.lock()
-                self.androidVisitorData = vd
+                if self.androidVisitorData == nil || forceRefresh {
+                    self.androidVisitorData = vd
+                }
                 self.androidVisitorDataLock.unlock()
                 completion(vd)
                 return
@@ -1131,7 +1149,30 @@ final class IPodStreamingLibrary {
             let fallback = forceRefresh ? nil : self.androidVisitorData
             self.androidVisitorDataLock.unlock()
             completion(fallback)
-        }.resume()
+        }
+    }
+
+    private func buildPlayerAttempts(preferAlternateClient: Bool) -> [PlayerAttempt] {
+        if preferAlternateClient {
+            return [
+                PlayerAttempt(client: .ios, refreshAndroidVisitorData: false, omitVisitorData: false),
+                PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
+                PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
+                PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
+                PlayerAttempt(client: .android, refreshAndroidVisitorData: false, omitVisitorData: true),
+                PlayerAttempt(client: .iosMusic, refreshAndroidVisitorData: false, omitVisitorData: false)
+            ]
+        }
+        return [
+            PlayerAttempt(client: .android, refreshAndroidVisitorData: false, omitVisitorData: false),
+            PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
+            PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
+            PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
+            PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
+            PlayerAttempt(client: .android, refreshAndroidVisitorData: false, omitVisitorData: true),
+            PlayerAttempt(client: .ios, refreshAndroidVisitorData: false, omitVisitorData: false),
+            PlayerAttempt(client: .iosMusic, refreshAndroidVisitorData: false, omitVisitorData: false)
+        ]
     }
 
     func resolvePlayableAudio(for track: IPodTrack, forceRefresh: Bool = false, preferAlternateClient: Bool = false, completion: @escaping (IPodStreamResolutionResult) -> Void) {
@@ -1145,15 +1186,12 @@ final class IPodStreamingLibrary {
             return
         }
 
-        let clients: [InnerTubeClient] = preferAlternateClient
-            ? [.ios, .android, .android, .iosMusic]
-            : [.android, .android, .ios, .iosMusic]
-
+        let attempts = buildPlayerAttempts(preferAlternateClient: preferAlternateClient)
         ensureAndroidVisitorData(forceRefresh: forceRefresh) { [weak self] _ in
             guard let self = self else { return }
             self.resolvePlayerStream(
                 videoId: videoId,
-                clients: clients,
+                attempts: attempts,
                 index: 0,
                 preferHighQuality: false,
                 fallbackAdaptiveStream: nil,
@@ -1191,14 +1229,12 @@ final class IPodStreamingLibrary {
             return
         }
 
-        let clients: [InnerTubeClient] = preferAlternateClient
-            ? [.ios, .android, .iosMusic]
-            : [.android, .ios, .iosMusic]
+        let attempts = buildPlayerAttempts(preferAlternateClient: preferAlternateClient)
         ensureAndroidVisitorData(forceRefresh: false) { [weak self] _ in
             guard let self = self else { return }
             self.resolvePlayerStream(
                 videoId: videoId,
-                clients: clients,
+                attempts: attempts,
                 index: 0,
                 preferHighQuality: true,
                 fallbackAdaptiveStream: nil,
@@ -1761,14 +1797,14 @@ final class IPodStreamingLibrary {
 
     private func resolvePlayerStream(
         videoId: String,
-        clients: [InnerTubeClient],
+        attempts: [PlayerAttempt],
         index: Int,
         preferHighQuality: Bool = false,
         fallbackAdaptiveStream: IPodResolvedStream? = nil,
         lastErrorReason: String,
         completion: @escaping (IPodStreamResolutionResult) -> Void
     ) {
-        guard clients.indices.contains(index) else {
+        guard attempts.indices.contains(index) else {
             if let fallbackAdaptive = fallbackAdaptiveStream {
                 completion(.playable(fallbackAdaptive))
             } else {
@@ -1776,7 +1812,8 @@ final class IPodStreamingLibrary {
             }
             return
         }
-        let client = clients[index]
+        let attempt = attempts[index]
+        let client = attempt.client
         guard let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/player?prettyPrint=false") else {
             if let fallbackAdaptive = fallbackAdaptiveStream {
                 completion(.playable(fallbackAdaptive))
@@ -1786,128 +1823,141 @@ final class IPodStreamingLibrary {
             return
         }
 
-        let clientVisitorData: String?
-        switch client {
-        case .android:
-            androidVisitorDataLock.lock()
-            clientVisitorData = androidVisitorData
-            androidVisitorDataLock.unlock()
-        case .ios, .iosMusic:
-            clientVisitorData = nil
-        default:
-            clientVisitorData = visitorData
-        }
+        func executeWithVisitorData(_ clientVisitorData: String?) {
+            let payload: [String: Any] = [
+                "context": [
+                    "client": client.clientContext(visitorData: clientVisitorData)
+                ],
+                "videoId": videoId,
+                "contentCheckOk": true,
+                "racyCheckOk": true
+            ]
 
-        let payload: [String: Any] = [
-            "context": [
-                "client": client.clientContext(visitorData: clientVisitorData)
-            ],
-            "videoId": videoId,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        ]
+            var request = URLRequest(url: endpoint)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 10.0
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
+            request.setValue(client.clientId, forHTTPHeaderField: "X-YouTube-Client-Name")
+            request.setValue(client.clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
 
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.timeoutInterval = 10.0
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue(client.clientId, forHTTPHeaderField: "X-YouTube-Client-Name")
-        request.setValue(client.clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
-
-        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
-            guard let self = self else { return }
-            if let netErr = error {
-                self.resolvePlayerStream(
-                    videoId: videoId,
-                    clients: clients,
-                    index: index + 1,
-                    preferHighQuality: preferHighQuality,
-                    fallbackAdaptiveStream: fallbackAdaptiveStream,
-                    lastErrorReason: "Net: \(netErr.localizedDescription)",
-                    completion: completion
-                )
-                return
-            }
-
-            let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard let data = data, httpCode == 200 else {
-                self.resolvePlayerStream(
-                    videoId: videoId,
-                    clients: clients,
-                    index: index + 1,
-                    preferHighQuality: preferHighQuality,
-                    fallbackAdaptiveStream: fallbackAdaptiveStream,
-                    lastErrorReason: "HTTP \(httpCode) (\(client.clientName))",
-                    completion: completion
-                )
-                return
-            }
-
-            guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                self.resolvePlayerStream(
-                    videoId: videoId,
-                    clients: clients,
-                    index: index + 1,
-                    preferHighQuality: preferHighQuality,
-                    fallbackAdaptiveStream: fallbackAdaptiveStream,
-                    lastErrorReason: "Invalid JSON (\(client.clientName))",
-                    completion: completion
-                )
-                return
-            }
-
-            let extraction = self.extractAudioStream(from: json, client: client, preferHighQuality: preferHighQuality)
-            switch extraction {
-            case .playable(let stream):
-                if preferHighQuality || stream.hasFullLengthStream {
-                    completion(.playable(stream))
-                    return
-                }
-                // adaptiveFormats-only streams (itag 140/139/599) are capped at ~59s (HTTP 403) without a PO Token;
-                // keep checking remaining clients/retries for a progressive MP4 (itag 18) or HLS stream first.
-                let nextAdaptive = fallbackAdaptiveStream ?? stream
-                let nextIdx = index + 1
-                if clients.indices.contains(nextIdx) && clients[nextIdx] == .android {
-                    self.ensureAndroidVisitorData(forceRefresh: true) { [weak self] _ in
-                        guard let self = self else { return }
-                        self.resolvePlayerStream(
-                            videoId: videoId,
-                            clients: clients,
-                            index: nextIdx,
-                            preferHighQuality: preferHighQuality,
-                            fallbackAdaptiveStream: nextAdaptive,
-                            lastErrorReason: lastErrorReason,
-                            completion: completion
-                        )
-                    }
-                } else {
+            URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+                guard let self = self else { return }
+                if let netErr = error {
                     self.resolvePlayerStream(
                         videoId: videoId,
-                        clients: clients,
-                        index: nextIdx,
+                        attempts: attempts,
+                        index: index + 1,
+                        preferHighQuality: preferHighQuality,
+                        fallbackAdaptiveStream: fallbackAdaptiveStream,
+                        lastErrorReason: "Net: \(netErr.localizedDescription)",
+                        completion: completion
+                    )
+                    return
+                }
+
+                let httpCode = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard let data = data, httpCode == 200 else {
+                    self.resolvePlayerStream(
+                        videoId: videoId,
+                        attempts: attempts,
+                        index: index + 1,
+                        preferHighQuality: preferHighQuality,
+                        fallbackAdaptiveStream: fallbackAdaptiveStream,
+                        lastErrorReason: "HTTP \(httpCode) (\(client.clientName))",
+                        completion: completion
+                    )
+                    return
+                }
+
+                guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    self.resolvePlayerStream(
+                        videoId: videoId,
+                        attempts: attempts,
+                        index: index + 1,
+                        preferHighQuality: preferHighQuality,
+                        fallbackAdaptiveStream: fallbackAdaptiveStream,
+                        lastErrorReason: "Invalid JSON (\(client.clientName))",
+                        completion: completion
+                    )
+                    return
+                }
+
+                let extraction = self.extractAudioStream(from: json, client: client, preferHighQuality: preferHighQuality)
+                switch extraction {
+                case .playable(let stream):
+                    if stream.hasFullLengthStream {
+                        if client == .android, let usedVD = clientVisitorData, !usedVD.isEmpty {
+                            self.androidVisitorDataLock.lock()
+                            self.androidVisitorData = usedVD
+                            self.androidVisitorDataLock.unlock()
+                        }
+                        completion(.playable(stream))
+                        return
+                    }
+
+                    // This visitorData token landed in an A/B bucket without progressive itag=18 (only 59s-capped adaptiveFormats).
+                    // Evict it immediately so future calls never stick to the bad bucket, then rotate/try next attempt.
+                    if client == .android, let usedVD = clientVisitorData, !usedVD.isEmpty {
+                        self.androidVisitorDataLock.lock()
+                        if self.androidVisitorData == usedVD {
+                            self.androidVisitorData = nil
+                        }
+                        self.androidVisitorDataLock.unlock()
+                    }
+                    let nextAdaptive = fallbackAdaptiveStream ?? stream
+                    self.resolvePlayerStream(
+                        videoId: videoId,
+                        attempts: attempts,
+                        index: index + 1,
                         preferHighQuality: preferHighQuality,
                         fallbackAdaptiveStream: nextAdaptive,
                         lastErrorReason: lastErrorReason,
                         completion: completion
                     )
+                case .failed(let reason):
+                    let statusObj = json["playabilityStatus"] as? [String: Any]
+                    let detail = statusObj?["reason"] as? String
+                    let msg = (detail?.isEmpty == false) ? detail! : reason
+                    self.resolvePlayerStream(
+                        videoId: videoId,
+                        attempts: attempts,
+                        index: index + 1,
+                        preferHighQuality: preferHighQuality,
+                        fallbackAdaptiveStream: fallbackAdaptiveStream,
+                        lastErrorReason: "\(client.clientName): \(msg)",
+                        completion: completion
+                    )
                 }
-            case .failed(let reason):
-                let statusObj = json["playabilityStatus"] as? [String: Any]
-                let detail = statusObj?["reason"] as? String
-                let msg = (detail?.isEmpty == false) ? detail! : reason
-                self.resolvePlayerStream(
-                    videoId: videoId,
-                    clients: clients,
-                    index: index + 1,
-                    preferHighQuality: preferHighQuality,
-                    fallbackAdaptiveStream: fallbackAdaptiveStream,
-                    lastErrorReason: "\(client.clientName): \(msg)",
-                    completion: completion
-                )
+            }.resume()
+        }
+
+        switch client {
+        case .android:
+            if attempt.omitVisitorData {
+                executeWithVisitorData(nil)
+            } else if attempt.refreshAndroidVisitorData {
+                fetchFreshAndroidVisitorData { freshVD in
+                    executeWithVisitorData(freshVD)
+                }
+            } else {
+                androidVisitorDataLock.lock()
+                let cachedVD = androidVisitorData
+                androidVisitorDataLock.unlock()
+                if let cachedVD = cachedVD, !cachedVD.isEmpty {
+                    executeWithVisitorData(cachedVD)
+                } else {
+                    fetchFreshAndroidVisitorData { freshVD in
+                        executeWithVisitorData(freshVD)
+                    }
+                }
             }
-        }.resume()
+        case .ios, .iosMusic:
+            executeWithVisitorData(nil)
+        default:
+            executeWithVisitorData(visitorData)
+        }
     }
 
     private func extractAudioStream(

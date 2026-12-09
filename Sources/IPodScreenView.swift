@@ -739,6 +739,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         textField.layer.borderWidth = 1.0
         textField.clearButtonMode = .never
         textField.autocorrectionType = .no
+        textField.enablesReturnKeyAutomatically = false
         textField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 9, height: 32))
         textField.leftViewMode = .always
 
@@ -849,6 +850,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         title: String,
         message: String?,
         placeholder: String,
+        initialText: String = "",
         returnKeyType: UIReturnKeyType,
         actions: [IPodLCDModalAction],
         defaultFocusIndex: Int,
@@ -863,10 +865,11 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         onKeyboardSubmitHandler = onKeyboardSubmit
         onWheelConfirmHandler = nil
         textField.isHidden = false
-        textField.text = ""
-        clearTextButton.isHidden = true
+        textField.text = initialText
+        clearTextButton.isHidden = initialText.isEmpty
         textField.placeholder = placeholder.isEmpty ? nil : placeholder
         textField.returnKeyType = returnKeyType
+        textField.enablesReturnKeyAutomatically = false
         textField.autocapitalizationType = .words
         listTableView.isHidden = true
         presentCommon(
@@ -1492,17 +1495,25 @@ private final class IPodColorSwatchCell: UICollectionViewCell {
 }
 
 final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
+    private enum FocusTarget: Equatable {
+        case name
+        case artwork
+        case color(Int)
+    }
+
     private let cardView = UIView()
     private let previewArtworkView = UIImageView()
+    private let playlistNameBox = UIView()
     private let playlistNameLabel = UILabel()
     private var colorCollectionView: UICollectionView!
 
     private var presets: [IPodPlaylistColorPreset] = IPodMusicLibrary.colorPresets
     private var currentTheme: IPodColorTheme = .obsidian
     private var selectedColorIndex: Int = 0
-    private var isArtworkFocused: Bool = false
+    private var focusTarget: FocusTarget = .color(0)
     private var onSelectColor: ((IPodPlaylistColorPreset) -> Void)?
     private var onPickPhoto: (() -> Void)?
+    private var onRenamePlaylist: (() -> Void)?
     private var onCloseHandler: (() -> Void)?
     private var modalToken: Int = 0
 
@@ -1537,12 +1548,18 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         previewArtworkView.translatesAutoresizingMaskIntoConstraints = false
         cardView.addSubview(previewArtworkView)
 
+        playlistNameBox.layer.cornerRadius = 6
+        playlistNameBox.layer.borderWidth = 0
+        playlistNameBox.backgroundColor = .clear
+        playlistNameBox.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(playlistNameBox)
+
         playlistNameLabel.font = UIFont.systemFont(ofSize: 12, weight: .bold)
         playlistNameLabel.textAlignment = .center
         playlistNameLabel.numberOfLines = 2
         playlistNameLabel.lineBreakMode = .byTruncatingTail
         playlistNameLabel.translatesAutoresizingMaskIntoConstraints = false
-        cardView.addSubview(playlistNameLabel)
+        playlistNameBox.addSubview(playlistNameLabel)
 
         let flow = UICollectionViewFlowLayout()
         flow.scrollDirection = .vertical
@@ -1571,10 +1588,15 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
             previewArtworkView.widthAnchor.constraint(equalToConstant: 106),
             previewArtworkView.heightAnchor.constraint(equalToConstant: 106),
 
-            playlistNameLabel.topAnchor.constraint(equalTo: previewArtworkView.bottomAnchor, constant: 6),
-            playlistNameLabel.leadingAnchor.constraint(equalTo: previewArtworkView.leadingAnchor),
-            playlistNameLabel.trailingAnchor.constraint(equalTo: previewArtworkView.trailingAnchor),
-            playlistNameLabel.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -12),
+            playlistNameBox.topAnchor.constraint(equalTo: previewArtworkView.bottomAnchor, constant: 5),
+            playlistNameBox.leadingAnchor.constraint(equalTo: previewArtworkView.leadingAnchor),
+            playlistNameBox.trailingAnchor.constraint(equalTo: previewArtworkView.trailingAnchor),
+            playlistNameBox.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -10),
+
+            playlistNameLabel.topAnchor.constraint(equalTo: playlistNameBox.topAnchor, constant: 2),
+            playlistNameLabel.bottomAnchor.constraint(equalTo: playlistNameBox.bottomAnchor, constant: -2),
+            playlistNameLabel.leadingAnchor.constraint(equalTo: playlistNameBox.leadingAnchor, constant: 4),
+            playlistNameLabel.trailingAnchor.constraint(equalTo: playlistNameBox.trailingAnchor, constant: -4),
 
             colorCollectionView.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 12),
             colorCollectionView.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -12),
@@ -1612,13 +1634,15 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         artwork: UIImage?,
         onSelectColor: @escaping (IPodPlaylistColorPreset) -> Void,
         onPickPhoto: @escaping () -> Void,
+        onRenamePlaylist: @escaping () -> Void,
         onClose: (() -> Void)? = nil
     ) {
         self.onSelectColor = onSelectColor
         self.onPickPhoto = onPickPhoto
+        self.onRenamePlaylist = onRenamePlaylist
         self.onCloseHandler = onClose
         self.selectedColorIndex = 0
-        self.isArtworkFocused = false
+        self.focusTarget = .color(0)
         self.playlistNameLabel.text = playlistName
         self.previewArtworkView.image = artwork
         applyTheme(currentTheme)
@@ -1656,23 +1680,51 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         }
     }
 
+    func updatePlaylistName(_ name: String, artwork: UIImage?) {
+        playlistNameLabel.text = name
+        if let artwork = artwork {
+            updatePreviewArtwork(artwork)
+        }
+    }
+
     func moveSelection(by steps: Int) {
         guard !presets.isEmpty else { return }
-        let currentPos = isArtworkFocused ? -1 : selectedColorIndex
-        let nextPos = min(max(-1, currentPos + steps), presets.count - 1)
+        let currentPos: Int
+        switch focusTarget {
+        case .name:          currentPos = -2
+        case .artwork:       currentPos = -1
+        case .color(let i):  currentPos = i
+        }
+        let nextPos = min(max(-2, currentPos + steps), presets.count - 1)
         guard nextPos != currentPos else { return }
 
-        if nextPos < 0 {
-            isArtworkFocused = true
+        if nextPos == -2 {
+            focusTarget = .name
+        } else if nextPos == -1 {
+            focusTarget = .artwork
         } else {
-            isArtworkFocused = false
             selectedColorIndex = nextPos
+            focusTarget = .color(nextPos)
         }
-        updateSelectionFocusUI(scrollToColor: !isArtworkFocused)
+        let isColorFocused: Bool = {
+            if case .color = focusTarget { return true }
+            return false
+        }()
+        updateSelectionFocusUI(scrollToColor: isColorFocused)
     }
 
     func triggerSelect() {
-        if isArtworkFocused {
+        switch focusTarget {
+        case .name:
+            UIView.animate(withDuration: 0.08, animations: {
+                self.playlistNameBox.transform = CGAffineTransform(scaleX: 0.95, y: 0.95)
+            }, completion: { _ in
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut]) {
+                    self.playlistNameBox.transform = .identity
+                }
+            })
+            onRenamePlaylist?()
+        case .artwork:
             UIView.animate(withDuration: 0.08, animations: {
                 self.previewArtworkView.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
             }, completion: { _ in
@@ -1681,15 +1733,15 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
                 }
             })
             onPickPhoto?()
-            return
+        case .color(let idx):
+            guard presets.indices.contains(idx) else { return }
+            onSelectColor?(presets[idx])
         }
-        guard presets.indices.contains(selectedColorIndex) else { return }
-        onSelectColor?(presets[selectedColorIndex])
     }
 
     private func updateSelectionFocusUI(scrollToColor: Bool, reloadAll: Bool = false) {
         let focusRingColor: UIColor = (currentTheme == .obsidian) ? .white : currentTheme.highlightBottom
-        if isArtworkFocused {
+        if focusTarget == .artwork {
             previewArtworkView.layer.borderWidth = 2.4
             previewArtworkView.layer.borderColor = focusRingColor.cgColor
         } else {
@@ -1702,6 +1754,16 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
             case .glacier:
                 previewArtworkView.layer.borderColor = UIColor(white: 0.0, alpha: 0.12).cgColor
             }
+        }
+
+        if focusTarget == .name {
+            playlistNameBox.layer.borderWidth = 1.8
+            playlistNameBox.layer.borderColor = focusRingColor.cgColor
+            playlistNameBox.backgroundColor = focusRingColor.withAlphaComponent(0.14)
+        } else {
+            playlistNameBox.layer.borderWidth = 0.0
+            playlistNameBox.layer.borderColor = UIColor.clear.cgColor
+            playlistNameBox.backgroundColor = .clear
         }
 
         if reloadAll {
@@ -1740,7 +1802,7 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
                       presets.indices.contains(ip.item) else { continue }
                 swatchCell.configure(
                     preset: presets[ip.item],
-                    isFocused: !isArtworkFocused && (ip.item == selectedColorIndex),
+                    isFocused: focusTarget == .color(ip.item),
                     ringColor: focusRingColor
                 )
             }
@@ -1758,6 +1820,7 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
             self.cardView.transform = .identity
             self.onSelectColor = nil
             self.onPickPhoto = nil
+            self.onRenamePlaylist = nil
             self.onCloseHandler = nil
             closeCb?()
         }
@@ -1797,7 +1860,7 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         let ringColor: UIColor = (currentTheme == .obsidian) ? .white : currentTheme.highlightBottom
         cell.configure(
             preset: presets[indexPath.item],
-            isFocused: !isArtworkFocused && (indexPath.item == selectedColorIndex),
+            isFocused: focusTarget == .color(indexPath.item),
             ringColor: ringColor
         )
         return cell
@@ -1805,8 +1868,8 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
 
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         guard presets.indices.contains(indexPath.item) else { return }
-        isArtworkFocused = false
         selectedColorIndex = indexPath.item
+        focusTarget = .color(indexPath.item)
         updateSelectionFocusUI(scrollToColor: false)
         onSelectColor?(presets[selectedColorIndex])
     }
@@ -3261,6 +3324,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         title: String,
         message: String?,
         placeholder: String,
+        initialText: String = "",
         confirmTitle: String,
         cancelTitle: String = "Cancel",
         returnKeyType: UIReturnKeyType = .done,
@@ -3299,6 +3363,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             title: title,
             message: message,
             placeholder: placeholder,
+            initialText: initialText,
             returnKeyType: returnKeyType,
             actions: actions,
             defaultFocusIndex: defaultFocus,
@@ -3379,6 +3444,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         artwork: UIImage?,
         onSelectColor: @escaping (IPodPlaylistColorPreset) -> Void,
         onPickPhoto: @escaping () -> Void,
+        onRenamePlaylist: @escaping () -> Void,
         onClose: (() -> Void)? = nil
     ) {
         dismissBootOverlayImmediatelyIfNeeded()
@@ -3388,6 +3454,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             artwork: artwork,
             onSelectColor: onSelectColor,
             onPickPhoto: onPickPhoto,
+            onRenamePlaylist: onRenamePlaylist,
             onClose: onClose
         )
     }
@@ -3396,28 +3463,38 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverModalView.updatePreviewArtwork(image)
     }
 
+    func updatePlaylistCoverModalName(_ name: String, artwork: UIImage?) {
+        coverModalView.updatePlaylistName(name, artwork: artwork)
+    }
+
     func moveModalSelection(by steps: Int) {
-        if !coverModalView.isHidden {
-            coverModalView.moveSelection(by: steps)
+        if !modalView.isHidden {
+            modalView.moveSelection(by: steps)
             return
         }
-        modalView.moveSelection(by: steps)
+        if !coverModalView.isHidden {
+            coverModalView.moveSelection(by: steps)
+        }
     }
 
     func triggerFocusedModalAction() {
-        if !coverModalView.isHidden {
-            coverModalView.triggerSelect()
+        if !modalView.isHidden {
+            modalView.triggerFocusedAction()
             return
         }
-        modalView.triggerFocusedAction()
+        if !coverModalView.isHidden {
+            coverModalView.triggerSelect()
+        }
     }
 
     func dismissLCDModal(animated: Bool = true) {
-        if !coverModalView.isHidden {
-            coverModalView.dismiss(animated: animated)
+        if !modalView.isHidden {
+            modalView.dismiss(animated: animated, notifyCancel: true)
             return
         }
-        modalView.dismiss(animated: animated, notifyCancel: true)
+        if !coverModalView.isHidden {
+            coverModalView.dismiss(animated: animated)
+        }
     }
 
     func playLaunchBootAnimation() {
@@ -4124,13 +4201,14 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         )
     }
 
-    func updateCoverPlaylistArtwork(playlistId: String, image: UIImage?) {
+    func updateCoverPlaylistArtwork(playlistId: String, image: UIImage?, name: String? = nil) {
         guard isCoverFlowActive, isCoverPlaylistMode,
               let pIdx = coverPlaylists.firstIndex(where: { $0.id == playlistId }) else { return }
         let old = coverPlaylists[pIdx]
+        let resolvedName = name ?? old.name
         let updated = IPodPlaylistGroup(
             id: old.id,
-            name: old.name,
+            name: resolvedName,
             tracks: old.tracks,
             nativePlaylist: old.nativePlaylist,
             coverImage: image
@@ -4145,6 +4223,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 cell.configure(image: displayImg, showReflection: true)
             }
             if itemIdx == selectedIndex {
+                if let newName = name {
+                    coverTitleLabel.text = newName
+                }
                 onActiveCoverImageChanged?(displayImg)
             }
         }

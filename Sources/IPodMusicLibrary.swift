@@ -176,6 +176,7 @@ class IPodMusicLibrary {
     private let addedTracksDefaultsKey = "ipod_playlist_added_tracks_v1"
     private let removedTracksDefaultsKey = "ipod_playlist_removed_tracks_v1"
     private let deletedNativePlaylistsDefaultsKey = "ipod_deleted_native_playlists_v1"
+    private let renamedNativePlaylistsDefaultsKey = "ipod_renamed_native_playlists_v1"
     private let playlistCoversDefaultsKey = "ipod_playlist_covers_v1"
     private var renderedCoverCache: [String: UIImage] = [:]
 
@@ -275,6 +276,7 @@ class IPodMusicLibrary {
         let addedMap = loadStringListMap(forKey: addedTracksDefaultsKey)
         let removedMap = loadStringListMap(forKey: removedTracksDefaultsKey)
         let deletedNativeIds = Set(UserDefaults.standard.stringArray(forKey: deletedNativePlaylistsDefaultsKey) ?? [])
+        let renamedNativeMap = UserDefaults.standard.dictionary(forKey: renamedNativePlaylistsDefaultsKey) as? [String: String] ?? [:]
         let customPlaylists = loadCustomPlaylists()
         let coversMap = loadCoversMap()
 
@@ -300,6 +302,7 @@ class IPodMusicLibrary {
         }
 
         for nativeGroup in nativeGroups where !deletedNativeIds.contains(nativeGroup.id) {
+            let effectiveName = renamedNativeMap[nativeGroup.id] ?? nativeGroup.name
             let removedIds = Set(removedMap[nativeGroup.id] ?? [])
             var mergedTracks = nativeGroup.tracks.filter { !removedIds.contains($0.id) }
             var seenIds = Set(mergedTracks.map { $0.id })
@@ -308,10 +311,10 @@ class IPodMusicLibrary {
                 seenIds.insert(addedId)
                 mergedTracks.append(t)
             }
-            let cover = resolveCoverImage(playlistId: nativeGroup.id, name: nativeGroup.name, tracks: mergedTracks, coverMeta: coversMap[nativeGroup.id])
+            let cover = resolveCoverImage(playlistId: nativeGroup.id, name: effectiveName, tracks: mergedTracks, coverMeta: coversMap[nativeGroup.id])
             playlistGroups.append(IPodPlaylistGroup(
                 id: nativeGroup.id,
-                name: nativeGroup.name,
+                name: effectiveName,
                 tracks: mergedTracks,
                 nativePlaylist: nativeGroup.native,
                 coverImage: cover
@@ -479,6 +482,46 @@ class IPodMusicLibrary {
         playlists.remove(at: pIdx)
         onLibraryUpdated?()
         return true
+    }
+
+    @discardableResult
+    func renamePlaylist(id playlistId: String, to newName: String) -> IPodPlaylistGroup? {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let pIdx = playlists.firstIndex(where: { $0.id == playlistId }) else { return nil }
+
+        var custom = loadCustomPlaylists()
+        if let cIdx = custom.firstIndex(where: { $0.id == playlistId }) {
+            custom[cIdx].name = trimmed
+            saveCustomPlaylists(custom)
+        } else {
+            var renamed = UserDefaults.standard.dictionary(forKey: renamedNativePlaylistsDefaultsKey) as? [String: String] ?? [:]
+            renamed[playlistId] = trimmed
+            UserDefaults.standard.set(renamed, forKey: renamedNativePlaylistsDefaultsKey)
+        }
+
+        let cachePrefix = "\(playlistId)_"
+        for key in renderedCoverCache.keys where key.hasPrefix(cachePrefix) {
+            renderedCoverCache.removeValue(forKey: key)
+        }
+
+        let old = playlists[pIdx]
+        let covers = loadCoversMap()
+        let updatedCover = resolveCoverImage(
+            playlistId: old.id,
+            name: trimmed,
+            tracks: old.tracks,
+            coverMeta: covers[old.id]
+        )
+        let updatedGroup = IPodPlaylistGroup(
+            id: old.id,
+            name: trimmed,
+            tracks: old.tracks,
+            nativePlaylist: old.nativePlaylist,
+            coverImage: updatedCover
+        )
+        playlists[pIdx] = updatedGroup
+        return updatedGroup
     }
 
     @discardableResult
