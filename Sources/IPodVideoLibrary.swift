@@ -1,4 +1,173 @@
 import UIKit
+import Darwin
+
+final class IPodLocalHLSServer {
+    static let shared = IPodLocalHLSServer()
+
+    private let lock = NSLock()
+    private var manifests: [String: Data] = [:]
+    private var tokenOrder: [String] = []
+    private var tokenByBodyHash: [String: String] = [:]
+    private var listenFD: Int32 = -1
+    private(set) var port: UInt16 = 0
+    private let acceptQueue = DispatchQueue(label: "ipod.local.hls.accept", qos: .userInitiated)
+    private let clientQueue = DispatchQueue(label: "ipod.local.hls.client", qos: .userInitiated, attributes: .concurrent)
+
+    private init() {}
+
+    func registerManifest(_ body: String) -> URL? {
+        guard ensureRunning(), port > 0, let data = body.data(using: .utf8) else { return nil }
+        let cacheKey = "\(body.count)_\(body.hashValue)"
+        lock.lock()
+        if let existingToken = tokenByBodyHash[cacheKey], manifests[existingToken] == data {
+            let currentPort = port
+            lock.unlock()
+            return URL(string: "http://127.0.0.1:\(currentPort)/\(existingToken).m3u8")
+        }
+        let token = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        manifests[token] = data
+        tokenOrder.append(token)
+        tokenByBodyHash[cacheKey] = token
+        while tokenOrder.count > 128 {
+            let evicted = tokenOrder.removeFirst()
+            manifests.removeValue(forKey: evicted)
+        }
+        let currentPort = port
+        lock.unlock()
+        return URL(string: "http://127.0.0.1:\(currentPort)/\(token).m3u8")
+    }
+
+    private func ensureRunning() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if listenFD >= 0 && port > 0 {
+            return true
+        }
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+
+        var yes: Int32 = 1
+        Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let bindOK: Int32 = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindOK == 0 else {
+            Darwin.close(fd)
+            return false
+        }
+
+        var boundAddr = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameOK: Int32 = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.getsockname(fd, sockPtr, &boundLen)
+            }
+        }
+        guard nameOK == 0, Darwin.listen(fd, 16) == 0 else {
+            Darwin.close(fd)
+            return false
+        }
+
+        let assignedPort = UInt16(bigEndian: boundAddr.sin_port)
+        guard assignedPort > 0 else {
+            Darwin.close(fd)
+            return false
+        }
+        self.listenFD = fd
+        self.port = assignedPort
+        self.tokenByBodyHash.removeAll()
+
+        acceptQueue.async { [weak self] in
+            self?.acceptLoop(listenFD: fd)
+        }
+        return true
+    }
+
+    private func acceptLoop(listenFD: Int32) {
+        while true {
+            var clientAddr = sockaddr()
+            var clientLen = socklen_t(MemoryLayout<sockaddr>.size)
+            let clientFD = Darwin.accept(listenFD, &clientAddr, &clientLen)
+            if clientFD < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            var noSigPipe: Int32 = 1
+            Darwin.setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            clientQueue.async { [weak self] in
+                self?.handleClient(clientFD: clientFD)
+            }
+        }
+        lock.lock()
+        if self.listenFD == listenFD {
+            self.listenFD = -1
+            self.port = 0
+        }
+        lock.unlock()
+        Darwin.close(listenFD)
+    }
+
+    private func handleClient(clientFD: Int32) {
+        defer { Darwin.close(clientFD) }
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let bytesRead = Darwin.recv(clientFD, &buffer, buffer.count, 0)
+        guard bytesRead > 0 else { return }
+        let reqText = String(bytes: buffer[0..<bytesRead], encoding: .utf8) ?? ""
+        let firstLine = reqText.components(separatedBy: "\r\n").first ?? ""
+        let parts = firstLine.split(separator: " ")
+        guard parts.count >= 2 else { return }
+        let method = String(parts[0]).uppercased()
+        var path = String(parts[1])
+        if let qIdx = path.firstIndex(of: "?") {
+            path = String(path[..<qIdx])
+        }
+        let token = path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .replacingOccurrences(of: ".m3u8", with: "")
+
+        lock.lock()
+        let body = manifests[token]
+        lock.unlock()
+
+        if let body = body {
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.apple.mpegurl\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+            if let headerData = header.data(using: .utf8) {
+                sendAll(headerData, to: clientFD)
+                if method != "HEAD" {
+                    sendAll(body, to: clientFD)
+                }
+            }
+        } else {
+            let notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            if let data = notFound.data(using: .utf8) {
+                sendAll(data, to: clientFD)
+            }
+        }
+    }
+
+    private func sendAll(_ data: Data, to fd: Int32) {
+        data.withUnsafeBytes { (rawBuf: UnsafeRawBufferPointer) in
+            guard let base = rawBuf.baseAddress else { return }
+            var totalSent = 0
+            while totalSent < data.count {
+                let n = Darwin.send(fd, base.advanced(by: totalSent), data.count - totalSent, 0)
+                if n <= 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                totalSent += n
+            }
+        }
+    }
+}
 
 struct IPodVideoItem: Codable {
     let videoId: String
@@ -16,9 +185,38 @@ struct IPodVideoQualityOption: Equatable {
     let peakBitRate: Double
     let directURL: URL?
     let userAgent: String?
+    let hlsManifestBody: String?
+
+    init(
+        id: String,
+        label: String,
+        height: Int,
+        maxSize: CGSize,
+        peakBitRate: Double,
+        directURL: URL?,
+        userAgent: String?,
+        hlsManifestBody: String? = nil
+    ) {
+        self.id = id
+        self.label = label
+        self.height = height
+        self.maxSize = maxSize
+        self.peakBitRate = peakBitRate
+        self.directURL = directURL
+        self.userAgent = userAgent
+        self.hlsManifestBody = hlsManifestBody
+    }
+
+    func resolvedPlaybackURL() -> URL? {
+        if let body = hlsManifestBody, !body.isEmpty,
+           let localURL = IPodLocalHLSServer.shared.registerManifest(body) {
+            return localURL
+        }
+        return directURL
+    }
 
     static func == (lhs: IPodVideoQualityOption, rhs: IPodVideoQualityOption) -> Bool {
-        return lhs.id == rhs.id && lhs.height == rhs.height && lhs.directURL == rhs.directURL
+        return lhs.id == rhs.id && lhs.height == rhs.height && lhs.directURL == rhs.directURL && lhs.hlsManifestBody == rhs.hlsManifestBody
     }
 }
 
@@ -86,6 +284,15 @@ final class IPodVideoLibrary {
         cfg.timeoutIntervalForRequest = 10.0
         cfg.timeoutIntervalForResource = 16.0
         cfg.httpMaximumConnectionsPerHost = 6
+        return URLSession(configuration: cfg)
+    }()
+
+    private lazy var thumbnailSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 8.0
+        cfg.timeoutIntervalForResource = 12.0
+        cfg.httpMaximumConnectionsPerHost = 6
+        cfg.requestCachePolicy = .returnCacheDataElseLoad
         return URLSession(configuration: cfg)
     }()
 
@@ -1126,35 +1333,67 @@ final class IPodVideoLibrary {
             }
 
             let lines = body.components(separatedBy: .newlines)
-            var audioCandidates: [(groupId: String, uri: URL)] = []
-            var bestBandwidthByHeight: [Int: (width: Int, bandwidth: Double, isAVC: Bool)] = [:]
+            var audioCandidates: [(groupId: String, uri: URL, rawLine: String)] = []
+            var bestVariantByHeight: [Int: (
+                width: Int,
+                bandwidth: Double,
+                isAVC: Bool,
+                streamInfLine: String,
+                variantURI: String,
+                audioGroupId: String?
+            )] = [:]
 
-            for line in lines {
-                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            var idx = 0
+            while idx < lines.count {
+                let trimmed = lines[idx].trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.hasPrefix("#EXT-X-MEDIA:") && trimmed.contains("TYPE=AUDIO") {
                     if let uriStr = Self.extractHLSAttribute("URI", from: trimmed),
-                       let audioURL = URL(string: uriStr) {
+                       let audioURL = URL(string: uriStr, relativeTo: url)?.absoluteURL {
                         let gid = Self.extractHLSAttribute("GROUP-ID", from: trimmed) ?? ""
-                        audioCandidates.append((gid, audioURL))
+                        let fixedLine = trimmed.replacingOccurrences(of: "URI=\"\(uriStr)\"", with: "URI=\"\(audioURL.absoluteString)\"")
+                        audioCandidates.append((gid, audioURL, fixedLine))
                     }
-                } else if trimmed.hasPrefix("#EXT-X-STREAM-INF:") {
-                    guard let resStr = Self.extractHLSRawToken("RESOLUTION", from: trimmed) else { continue }
-                    let dims = resStr.split(separator: "x").compactMap { Int($0) }
-                    guard dims.count == 2, dims[1] >= 144 else { continue }
-                    let width = dims[0]
-                    let height = dims[1]
-                    let bw = Double(Self.extractHLSRawToken("BANDWIDTH", from: trimmed) ?? "") ?? 0
-                    let codecs = (Self.extractHLSAttribute("CODECS", from: trimmed) ?? "").lowercased()
-                    let isAVC = codecs.contains("avc1")
-
-                    if let existing = bestBandwidthByHeight[height] {
-                        if (isAVC && !existing.isAVC) || (isAVC == existing.isAVC && bw > existing.bandwidth) {
-                            bestBandwidthByHeight[height] = (width, bw, isAVC)
-                        }
-                    } else {
-                        bestBandwidthByHeight[height] = (width, bw, isAVC)
-                    }
+                    idx += 1
+                    continue
                 }
+                if trimmed.hasPrefix("#EXT-X-STREAM-INF:") {
+                    var nextIdx = idx + 1
+                    var foundURI: String?
+                    while nextIdx < lines.count {
+                        let candidate = lines[nextIdx].trimmingCharacters(in: .whitespacesAndNewlines)
+                        if candidate.isEmpty {
+                            nextIdx += 1
+                            continue
+                        }
+                        if !candidate.hasPrefix("#") {
+                            foundURI = URL(string: candidate, relativeTo: url)?.absoluteString ?? candidate
+                        }
+                        break
+                    }
+                    if let variantURI = foundURI,
+                       let resStr = Self.extractHLSRawToken("RESOLUTION", from: trimmed) {
+                        let dims = resStr.split(separator: "x").compactMap { Int($0) }
+                        if dims.count == 2, dims[1] >= 144 {
+                            let width = dims[0]
+                            let height = dims[1]
+                            let bw = Double(Self.extractHLSRawToken("BANDWIDTH", from: trimmed) ?? "") ?? 0
+                            let codecs = (Self.extractHLSAttribute("CODECS", from: trimmed) ?? "").lowercased()
+                            let isAVC = codecs.contains("avc1")
+                            let audioGroup = Self.extractHLSAttribute("AUDIO", from: trimmed)
+
+                            if let existing = bestVariantByHeight[height] {
+                                if (isAVC && !existing.isAVC) || (isAVC == existing.isAVC && bw > existing.bandwidth) {
+                                    bestVariantByHeight[height] = (width, bw, isAVC, trimmed, variantURI, audioGroup)
+                                }
+                            } else {
+                                bestVariantByHeight[height] = (width, bw, isAVC, trimmed, variantURI, audioGroup)
+                            }
+                        }
+                    }
+                    idx = max(idx + 1, nextIdx)
+                    continue
+                }
+                idx += 1
             }
 
             let preferredAudioURL = audioCandidates.sorted {
@@ -1170,23 +1409,36 @@ final class IPodVideoLibrary {
                     height: 0,
                     maxSize: .zero,
                     peakBitRate: 0,
-                    directURL: nil,
-                    userAgent: nil
+                    directURL: url,
+                    userAgent: userAgent
                 )
             ]
 
-            let sortedHeights = bestBandwidthByHeight.keys.filter { $0 <= 1080 }.sorted(by: >)
-            let heightsToUse = sortedHeights.isEmpty ? bestBandwidthByHeight.keys.sorted(by: >) : sortedHeights
+            let sortedHeights = bestVariantByHeight.keys.filter { $0 <= 1080 }.sorted(by: >)
+            let heightsToUse = sortedHeights.isEmpty ? bestVariantByHeight.keys.sorted(by: >) : sortedHeights
             for h in heightsToUse {
-                if let info = bestBandwidthByHeight[h] {
+                if let info = bestVariantByHeight[h] {
+                    var manifestLines = ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS"]
+                    if let gid = info.audioGroupId, !gid.isEmpty {
+                        let matchingAudio = audioCandidates.filter { $0.groupId == gid }
+                        for audio in matchingAudio {
+                            manifestLines.append(audio.rawLine)
+                        }
+                    }
+                    manifestLines.append(info.streamInfLine)
+                    manifestLines.append(info.variantURI)
+                    let manifestBody = manifestLines.joined(separator: "\n") + "\n"
+                    let localURL = IPodLocalHLSServer.shared.registerManifest(manifestBody)
+
                     options.append(IPodVideoQualityOption(
                         id: "\(h)p",
                         label: "\(h)p",
                         height: h,
                         maxSize: CGSize(width: info.width, height: h),
-                        peakBitRate: info.bandwidth > 0 ? info.bandwidth * 1.12 : 0,
-                        directURL: nil,
-                        userAgent: nil
+                        peakBitRate: 0,
+                        directURL: localURL,
+                        userAgent: userAgent,
+                        hlsManifestBody: manifestBody
                     ))
                 }
             }
@@ -1202,10 +1454,10 @@ final class IPodVideoLibrary {
     private static func defaultHLSFallbackOptions() -> [IPodVideoQualityOption] {
         return [
             IPodVideoQualityOption(id: "auto", label: "Auto", height: 0, maxSize: .zero, peakBitRate: 0, directURL: nil, userAgent: nil),
-            IPodVideoQualityOption(id: "1080p", label: "1080p", height: 1080, maxSize: CGSize(width: 1920, height: 1080), peakBitRate: 4_800_000, directURL: nil, userAgent: nil),
-            IPodVideoQualityOption(id: "720p", label: "720p", height: 720, maxSize: CGSize(width: 1280, height: 720), peakBitRate: 1_800_000, directURL: nil, userAgent: nil),
-            IPodVideoQualityOption(id: "480p", label: "480p", height: 480, maxSize: CGSize(width: 854, height: 480), peakBitRate: 950_000, directURL: nil, userAgent: nil),
-            IPodVideoQualityOption(id: "360p", label: "360p", height: 360, maxSize: CGSize(width: 640, height: 360), peakBitRate: 650_000, directURL: nil, userAgent: nil)
+            IPodVideoQualityOption(id: "1080p", label: "1080p", height: 1080, maxSize: CGSize(width: 1920, height: 1080), peakBitRate: 0, directURL: nil, userAgent: nil),
+            IPodVideoQualityOption(id: "720p", label: "720p", height: 720, maxSize: CGSize(width: 1280, height: 720), peakBitRate: 0, directURL: nil, userAgent: nil),
+            IPodVideoQualityOption(id: "480p", label: "480p", height: 480, maxSize: CGSize(width: 854, height: 480), peakBitRate: 0, directURL: nil, userAgent: nil),
+            IPodVideoQualityOption(id: "360p", label: "360p", height: 360, maxSize: CGSize(width: 640, height: 360), peakBitRate: 0, directURL: nil, userAgent: nil)
         ]
     }
 
@@ -1279,35 +1531,156 @@ final class IPodVideoLibrary {
     }
 
     // MARK: - Artwork Helpers
+    private func thumbnailCandidateURLs(for item: IPodVideoItem) -> [URL] {
+        var urls: [URL] = []
+        var seen = Set<String>()
+        func appendURL(_ raw: String) {
+            let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty, !seen.contains(s), let u = URL(string: s) else { return }
+            seen.insert(s)
+            urls.append(u)
+        }
+        let lowerPrimary = item.thumbnailURL.lowercased()
+        let isWebp = lowerPrimary.contains("vi_webp") || lowerPrimary.contains(".webp")
+        if !isWebp {
+            appendURL(item.thumbnailURL)
+        }
+        appendURL("https://i.ytimg.com/vi/\(item.videoId)/mqdefault.jpg")
+        appendURL("https://i.ytimg.com/vi/\(item.videoId)/hqdefault.jpg")
+        if isWebp {
+            appendURL(item.thumbnailURL)
+        }
+        return urls
+    }
+
     private func loadArtworksAsync(for items: [IPodVideoItem]) {
+        var pending: [(videoId: String, candidates: [URL])] = []
         for item in items {
             let vid = item.videoId
+            guard !vid.isEmpty else { continue }
             cacheLock.lock()
-            let alreadyCached = artworkByVideoId[vid] != nil || inFlightArtworkIds.contains(vid)
-            if !alreadyCached {
+            let cached = artworkByVideoId[vid]
+            let inFlight = inFlightArtworkIds.contains(vid)
+            if cached == nil && !inFlight {
                 inFlightArtworkIds.insert(vid)
             }
             cacheLock.unlock()
-            guard !alreadyCached, let url = URL(string: item.thumbnailURL) else { continue }
 
-            session.dataTask(with: url) { [weak self] data, _, _ in
-                guard let self = self else { return }
-                let image = data.flatMap { UIImage(data: $0) }
-                self.cacheLock.lock()
-                self.inFlightArtworkIds.remove(vid)
-                if let image = image {
-                    self.artworkByVideoId[vid] = image
+            if let cached = cached {
+                let trackId = "ytvideo_\(vid)"
+                DispatchQueue.main.async {
+                    self.onVideoArtworkLoaded?(trackId, cached)
                 }
-                self.cacheLock.unlock()
-
-                if let image = image {
-                    let trackId = "ytvideo_\(vid)"
-                    DispatchQueue.main.async {
-                        self.onVideoArtworkLoaded?(trackId, image)
-                    }
-                }
-            }.resume()
+                continue
+            }
+            guard !inFlight else { continue }
+            let candidates = thumbnailCandidateURLs(for: item)
+            if candidates.isEmpty {
+                cacheLock.lock()
+                inFlightArtworkIds.remove(vid)
+                cacheLock.unlock()
+                continue
+            }
+            pending.append((videoId: vid, candidates: candidates))
         }
+
+        guard !pending.isEmpty else { return }
+
+        var cursor = 0
+        let queueLock = NSLock()
+        let workerCount = min(6, pending.count)
+
+        func runNext() {
+            queueLock.lock()
+            guard cursor < pending.count else {
+                queueLock.unlock()
+                return
+            }
+            let work = pending[cursor]
+            cursor += 1
+            queueLock.unlock()
+
+            self.downloadThumbnailWithFallback(
+                candidates: work.candidates,
+                index: 0,
+                videoId: work.videoId
+            ) {
+                runNext()
+            }
+        }
+
+        for _ in 0..<workerCount {
+            runNext()
+        }
+    }
+
+    private func downloadThumbnailWithFallback(
+        candidates: [URL],
+        index: Int,
+        videoId: String,
+        completion: @escaping () -> Void
+    ) {
+        guard candidates.indices.contains(index) else {
+            cacheLock.lock()
+            inFlightArtworkIds.remove(videoId)
+            cacheLock.unlock()
+            completion()
+            return
+        }
+        let url = candidates[index]
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8.0
+        req.setValue("image/jpeg,image/png,image/*;q=0.8", forHTTPHeaderField: "Accept")
+        thumbnailSession.dataTask(with: req) { [weak self] data, response, error in
+            guard let self = self else {
+                completion()
+                return
+            }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if error == nil, (200...299).contains(code),
+               let data = data, !data.isEmpty,
+               let rawImg = UIImage(data: data) {
+                let crisp = self.downsampleVideoThumbnail(rawImg, targetSize: CGSize(width: 384, height: 216))
+                self.cacheLock.lock()
+                self.inFlightArtworkIds.remove(videoId)
+                self.artworkByVideoId[videoId] = crisp
+                self.cacheLock.unlock()
+                let trackId = "ytvideo_\(videoId)"
+                DispatchQueue.main.async {
+                    self.onVideoArtworkLoaded?(trackId, crisp)
+                }
+                completion()
+                return
+            }
+
+            self.downloadThumbnailWithFallback(
+                candidates: candidates,
+                index: index + 1,
+                videoId: videoId,
+                completion: completion
+            )
+        }.resume()
+    }
+
+    private func downsampleVideoThumbnail(_ image: UIImage, targetSize: CGSize) -> UIImage {
+        UIGraphicsBeginImageContextWithOptions(targetSize, true, 1.0)
+        defer { UIGraphicsEndImageContext() }
+        let imgSize = image.size
+        guard imgSize.width > 0 && imgSize.height > 0 else {
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+            return UIGraphicsGetImageFromCurrentImageContext() ?? image
+        }
+        let scale = max(targetSize.width / imgSize.width, targetSize.height / imgSize.height)
+        let drawW = imgSize.width * scale
+        let drawH = imgSize.height * scale
+        let drawRect = CGRect(
+            x: (targetSize.width - drawW) / 2.0,
+            y: (targetSize.height - drawH) / 2.0,
+            width: drawW,
+            height: drawH
+        )
+        image.draw(in: drawRect)
+        return UIGraphicsGetImageFromCurrentImageContext() ?? image
     }
 
     private func makeTrack(from item: IPodVideoItem) -> IPodTrack {

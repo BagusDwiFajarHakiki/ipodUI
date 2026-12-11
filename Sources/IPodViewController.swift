@@ -95,6 +95,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var committingWheelSeekTarget: TimeInterval?
     private var committingWheelSeekDeadline: TimeInterval = 0
     private var radioAccumulatedSeconds: TimeInterval = 0
+    private var isLiveStreamBehindEdge = false
+    private var liveSeekHoldUntil: TimeInterval = 0
 
     override var prefersStatusBarHidden: Bool {
         return true
@@ -717,7 +719,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private func loadVideosCatalog(showLoading: Bool = true, transitionDirection: Int = 0) {
         activeVideoSearchQuery = nil
         if showLoading {
-            screenView.showCoverFlowLoading(title: "Videos", loadingText: "Loading recommendations...", transitionDirection: transitionDirection)
+            screenView.showCoverFlowLoading(title: "Videos", loadingText: "Loading Videos", isVideoMode: true, transitionDirection: transitionDirection)
         }
         IPodVideoLibrary.shared.refreshFeed { [weak self] _ in
             guard let self = self else { return }
@@ -757,7 +759,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     private func performVideoSearch(query: String) {
         activeVideoSearchQuery = query
-        screenView.showCoverFlowLoading(title: query, loadingText: "Searching videos...")
+        screenView.showCoverFlowLoading(title: query, loadingText: "Searching videos...", isVideoMode: true)
         IPodVideoLibrary.shared.searchVideos(query: query) { [weak self] found in
             guard let self = self else { return }
             guard let top = self.menuStack.last, case .videos = top.node, !self.isNowPlayingActive else {
@@ -996,14 +998,15 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             if IPodVideoLibrary.shared.isFetchingVideos {
                 screenView.showCoverFlowLoading(
                     title: baseTitle,
-                    loadingText: isSearching ? "Searching videos..." : "Loading recommendations...",
+                    loadingText: isSearching ? "Searching videos..." : "Loading Videos",
+                    isVideoMode: true,
                     transitionDirection: transitionDirection
                 )
                 return
             }
             let tracks = IPodVideoLibrary.shared.displayTracks
             if tracks.isEmpty && IPodVideoLibrary.shared.lastFetchWasNetworkError {
-                screenView.showCoverFlowNoInternet(title: baseTitle, transitionDirection: transitionDirection)
+                screenView.showCoverFlowNoInternet(title: baseTitle, isVideoMode: true, transitionDirection: transitionDirection)
                 return
             }
             screenView.showSongsCoverFlow(
@@ -1018,6 +1021,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 refreshSubtitle: isSearching ? "Reload video results" : "Reload video recommendations",
                 emptyTitle: "No Videos",
                 emptySubtitle: "Tap Refresh or Search",
+                isVideoMode: true,
                 transitionDirection: transitionDirection
             )
             return
@@ -2542,6 +2546,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             }
             currentVideoStream = nil
             activeVideoQuality = nil
+            isLiveStreamBehindEdge = false
+            liveSeekHoldUntil = 0
             screenView.updatePortraitVideoAspectRatio(16.0 / 9.0)
         }
 
@@ -2562,6 +2568,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             screenView.setVideoBuffering(!isVideoAudioOnlyMode)
             if isLandscapeVideoFullscreen {
                 videoFullscreenOverlay.updateMetadata(title: track.title, channel: track.artist)
+                if track.duration <= 0 {
+                    videoFullscreenOverlay.updateLiveProgress(fraction: 1.0, isAtLiveEdge: true)
+                }
             }
         } else {
             screenView.setVideoBuffering(false)
@@ -2623,9 +2632,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                         }
                     }
                     self.currentVideoStream = stream
-                    let chosenQuality = self.isLandscapeVideoFullscreen
-                        ? (self.activeVideoQuality ?? stream.defaultPortraitQuality)
-                        : stream.defaultPortraitQuality
+                    let chosenQuality: IPodVideoQualityOption
+                    if self.isLandscapeVideoFullscreen, let prevId = self.activeVideoQuality?.id,
+                       let matched = stream.qualityOptions.first(where: { $0.id == prevId }) {
+                        chosenQuality = matched
+                    } else {
+                        chosenQuality = stream.defaultPortraitQuality
+                    }
                     self.activeVideoQuality = chosenQuality
                     self.screenView.updateVideoPresentationState(
                         isVideo: true,
@@ -2633,7 +2646,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                         qualityLabel: chosenQuality.label
                     )
                     if self.isLandscapeVideoFullscreen {
+                        self.videoFullscreenOverlay.updateMetadata(title: updatedTrack.title, channel: updatedTrack.artist)
                         self.videoFullscreenOverlay.updateQualities(stream.qualityOptions, activeQuality: chosenQuality)
+                        if self.isCurrentTrackLiveVideo(updatedTrack, item: nil) {
+                            self.videoFullscreenOverlay.updateLiveProgress(fraction: 1.0, isAtLiveEdge: true)
+                        }
                     }
                     self.currentStreamFallbacks = stream.fallbackCandidates
                     let playbackURL: URL
@@ -2641,7 +2658,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     if self.isVideoAudioOnlyMode, let audioURL = stream.audioOnlyURL {
                         playbackURL = audioURL
                         playbackUA = stream.audioOnlyUserAgent ?? stream.userAgent
-                    } else if let direct = chosenQuality.directURL {
+                    } else if let direct = chosenQuality.resolvedPlaybackURL() {
                         playbackURL = direct
                         playbackUA = chosenQuality.userAgent ?? stream.userAgent
                     } else {
@@ -2727,12 +2744,23 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
         let item = AVPlayerItem(asset: asset)
         if !url.isFileURL {
-            item.preferredForwardBufferDuration = track.id.hasPrefix("radio_") ? 2.0 : 20.0
+            if track.id.hasPrefix("radio_") {
+                item.preferredForwardBufferDuration = 2.0
+            } else if IPodVideoLibrary.isVideoTrackId(track.id) {
+                item.preferredForwardBufferDuration = 12.0
+            } else {
+                item.preferredForwardBufferDuration = 20.0
+            }
         }
         if IPodVideoLibrary.isVideoTrackId(track.id) && !isVideoAudioOnlyMode,
            let q = activeVideoQuality {
-            item.preferredMaximumResolution = q.maxSize
-            item.preferredPeakBitRate = q.peakBitRate
+            if (q.hlsManifestBody == nil && q.directURL == nil) || q.id == "auto" {
+                item.preferredMaximumResolution = q.maxSize
+                item.preferredPeakBitRate = 0
+            } else {
+                item.preferredMaximumResolution = .zero
+                item.preferredPeakBitRate = 0
+            }
         }
 
         let avPlayer = AVPlayer(playerItem: item)
@@ -2757,9 +2785,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         if resumeFromSeconds > 1.0 {
             let seekTarget = CMTime(seconds: resumeFromSeconds, preferredTimescale: 600)
             player?.seek(to: seekTarget, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-                self?.player?.play()
+                if self?.isPlaying == true {
+                    self?.player?.play()
+                }
             }
-        } else {
+        } else if isPlaying {
             player?.play()
         }
 
@@ -3268,7 +3298,24 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
                 }
                 if self.isLandscapeVideoFullscreen {
-                    self.videoFullscreenOverlay.updateProgress(elapsed: displayElapsed, duration: validDur)
+                    if self.isCurrentTrackLiveVideo(track, item: item) {
+                        if CACurrentMediaTime() < self.liveSeekHoldUntil || !self.isLiveStreamBehindEdge {
+                            self.videoFullscreenOverlay.updateLiveProgress(fraction: 1.0, isAtLiveEdge: true)
+                        } else if let b = self.liveSeekableBounds(for: item) {
+                            let span = max(1.0, b.end - b.start)
+                            let frac = min(max((elapsed - b.start) / span, 0.0), 1.0)
+                            if (b.end - elapsed) <= 18.0 {
+                                self.isLiveStreamBehindEdge = false
+                                self.videoFullscreenOverlay.updateLiveProgress(fraction: 1.0, isAtLiveEdge: true)
+                            } else {
+                                self.videoFullscreenOverlay.updateLiveProgress(fraction: frac, isAtLiveEdge: false)
+                            }
+                        } else {
+                            self.videoFullscreenOverlay.updateLiveProgress(fraction: 1.0, isAtLiveEdge: true)
+                        }
+                    } else {
+                        self.videoFullscreenOverlay.updateProgress(elapsed: displayElapsed, duration: validDur)
+                    }
                 }
                 if IPodVideoLibrary.isVideoTrackId(track.id) && !self.isVideoAudioOnlyMode {
                     let isBuffering = self.isPlaying && (item.status != .readyToPlay || (player.rate == 0 && !item.isPlaybackLikelyToKeepUp))
@@ -3399,8 +3446,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         videoFullscreenOverlay.onSelectQuality = { [weak self] option in
             self?.applyVideoQuality(option, showBanner: true)
         }
-        videoFullscreenOverlay.onRequestAudioOnly = { [weak self] in
-            self?.switchVideoToAudioOnlyMode(true)
+        videoFullscreenOverlay.onJumpToLive = { [weak self] in
+            self?.jumpToLiveEdge()
         }
     }
 
@@ -3413,9 +3460,84 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }, completion: nil)
     }
 
+    private func isCurrentTrackLiveVideo(_ track: IPodTrack, item: AVPlayerItem?) -> Bool {
+        guard IPodVideoLibrary.isVideoTrackId(track.id) else { return false }
+        if track.duration <= 0 { return true }
+        if let item = item {
+            let d = CMTimeGetSeconds(item.duration)
+            if !d.isFinite || d <= 0 { return true }
+        }
+        return false
+    }
+
+    private func liveSeekableBounds(for item: AVPlayerItem?) -> (start: TimeInterval, end: TimeInterval)? {
+        guard let item = item else { return nil }
+        for val in item.seekableTimeRanges.reversed() {
+            let range = val.timeRangeValue
+            let start = CMTimeGetSeconds(range.start)
+            let dur = CMTimeGetSeconds(range.duration)
+            if start.isFinite && dur.isFinite && dur > 5.0 {
+                return (start: start, end: start + dur)
+            }
+        }
+        return nil
+    }
+
+    private func jumpToLiveEdge() {
+        guard let player = player, currentQueue.indices.contains(currentTrackIndex) else { return }
+        resetWatchdogState()
+        isLiveStreamBehindEdge = false
+        liveSeekHoldUntil = CACurrentMediaTime() + 4.0
+        if isLandscapeVideoFullscreen {
+            videoFullscreenOverlay.updateLiveProgress(fraction: 1.0, isAtLiveEdge: true)
+        }
+        if let b = liveSeekableBounds(for: player.currentItem) {
+            let targetSec = max(b.start, b.end - 1.5)
+            let targetTime = CMTime(seconds: targetSec, preferredTimescale: 600)
+            player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                DispatchQueue.main.async {
+                    if self?.isPlaying == true && player.rate == 0 {
+                        player.play()
+                    }
+                }
+            }
+        }
+        if isPlaying && player.rate == 0 {
+            player.play()
+        }
+    }
+
     private func seekVideoBySecondsImmediate(_ delta: Double) {
         guard let player = player, currentQueue.indices.contains(currentTrackIndex) else { return }
         let track = currentQueue[currentTrackIndex]
+        if isCurrentTrackLiveVideo(track, item: player.currentItem) {
+            guard let b = liveSeekableBounds(for: player.currentItem) else { return }
+            let rawCurrent = CMTimeGetSeconds(player.currentTime())
+            let baseSec = (rawCurrent.isFinite && rawCurrent >= b.start) ? rawCurrent : max(b.start, b.end - 2.0)
+            let rawTarget = baseSec + delta
+            if rawTarget >= (b.end - 18.0) {
+                jumpToLiveEdge()
+                return
+            }
+            let targetSec = min(max(b.start, rawTarget), max(b.start, b.end - 2.0))
+            resetWatchdogState()
+            isLiveStreamBehindEdge = true
+            liveSeekHoldUntil = CACurrentMediaTime() + 1.5
+            let frac = min(max((targetSec - b.start) / max(1.0, b.end - b.start), 0.0), 1.0)
+            if isLandscapeVideoFullscreen {
+                videoFullscreenOverlay.updateLiveProgress(fraction: frac, isAtLiveEdge: false)
+            }
+            let targetTime = CMTime(seconds: targetSec, preferredTimescale: 600)
+            player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                DispatchQueue.main.async {
+                    if self?.isPlaying == true && player.rate == 0 {
+                        player.play()
+                    }
+                }
+            }
+            return
+        }
+
         let itemDur = player.currentItem.map { CMTimeGetSeconds($0.duration) } ?? track.duration
         let validDur = (itemDur.isFinite && itemDur > 0) ? itemDur : track.duration
         guard validDur > 0 else { return }
@@ -3443,6 +3565,40 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private func seekVideoToFraction(_ fraction: Double, commit: Bool) {
         guard let player = player, currentQueue.indices.contains(currentTrackIndex) else { return }
         let track = currentQueue[currentTrackIndex]
+        if isCurrentTrackLiveVideo(track, item: player.currentItem) {
+            let clamped = min(max(fraction, 0.0), 1.0)
+            guard let b = liveSeekableBounds(for: player.currentItem) else {
+                if commit && isLandscapeVideoFullscreen {
+                    videoFullscreenOverlay.updateLiveProgress(fraction: 1.0, isAtLiveEdge: true)
+                }
+                return
+            }
+            let atEdge = clamped >= 0.990
+            if !commit {
+                return
+            }
+            if atEdge {
+                jumpToLiveEdge()
+                return
+            }
+            let targetSec = min(max(b.start, b.start + (b.end - b.start) * clamped), max(b.start, b.end - 2.0))
+            resetWatchdogState()
+            isLiveStreamBehindEdge = true
+            liveSeekHoldUntil = CACurrentMediaTime() + 1.5
+            if isLandscapeVideoFullscreen {
+                videoFullscreenOverlay.updateLiveProgress(fraction: clamped, isAtLiveEdge: false)
+            }
+            let targetTime = CMTime(seconds: targetSec, preferredTimescale: 600)
+            player.seek(to: targetTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                DispatchQueue.main.async {
+                    if self?.isPlaying == true && player.rate == 0 {
+                        player.play()
+                    }
+                }
+            }
+            return
+        }
+
         let itemDur = player.currentItem.map { CMTimeGetSeconds($0.duration) } ?? track.duration
         let validDur = (itemDur.isFinite && itemDur > 0) ? itemDur : track.duration
         guard validDur > 0 else { return }
@@ -3477,6 +3633,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         isLandscapeVideoFullscreen = true
         isVideoAudioOnlyMode = false
 
+        let shellSnap = view.snapshotView(afterScreenUpdates: false)
+        if let snap = shellSnap {
+            snap.frame = view.bounds
+            snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.insertSubview(snap, belowSubview: videoFullscreenOverlay)
+        }
+
         screenView.portraitVideoLayer.player = nil
         NSLayoutConstraint.deactivate(portraitShellConstraints)
         ambientGlowImageView.isHidden = true
@@ -3488,21 +3651,50 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let qualities = currentVideoStream?.qualityOptions ?? [
             IPodVideoQualityOption(id: "480p", label: "480p", height: 480, maxSize: CGSize(width: 854, height: 480), peakBitRate: 0, directURL: nil, userAgent: nil)
         ]
+        let isLive = isCurrentTrackLiveVideo(track, item: player?.currentItem)
+        videoFullscreenOverlay.alpha = 0.0
+        videoFullscreenOverlay.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
         videoFullscreenOverlay.present(
             title: track.title,
             channel: track.artist,
             qualities: qualities,
             activeQuality: activeVideoQuality,
-            isPlaying: isPlaying
+            isPlaying: isPlaying,
+            isLive: isLive
         )
         if let player = player {
-            let itemDur = player.currentItem.map { CMTimeGetSeconds($0.duration) } ?? track.duration
-            let validDur = (itemDur.isFinite && itemDur > 0) ? itemDur : track.duration
-            let elapsed = CMTimeGetSeconds(player.currentTime())
-            videoFullscreenOverlay.updateProgress(elapsed: elapsed.isFinite ? elapsed : 0, duration: validDur)
+            if isLive {
+                if isLiveStreamBehindEdge, let b = liveSeekableBounds(for: player.currentItem) {
+                    let cur = CMTimeGetSeconds(player.currentTime())
+                    let frac = cur.isFinite ? min(max((cur - b.start) / max(1.0, b.end - b.start), 0.0), 1.0) : 1.0
+                    videoFullscreenOverlay.updateLiveProgress(fraction: frac, isAtLiveEdge: false)
+                } else {
+                    videoFullscreenOverlay.updateLiveProgress(fraction: 1.0, isAtLiveEdge: true)
+                }
+            } else {
+                let itemDur = player.currentItem.map { CMTimeGetSeconds($0.duration) } ?? track.duration
+                let validDur = (itemDur.isFinite && itemDur > 0) ? itemDur : track.duration
+                let elapsed = CMTimeGetSeconds(player.currentTime())
+                videoFullscreenOverlay.updateProgress(elapsed: elapsed.isFinite ? elapsed : 0, duration: validDur)
+            }
         }
         updateIdleTimerForLyrics()
         rotateInterface(to: .landscapeRight)
+
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0,
+            options: [.curveEaseOut, .beginFromCurrentState],
+            animations: {
+                shellSnap?.alpha = 0.0
+                shellSnap?.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
+                self.videoFullscreenOverlay.alpha = 1.0
+                self.videoFullscreenOverlay.transform = .identity
+            },
+            completion: { _ in
+                shellSnap?.removeFromSuperview()
+            }
+        )
     }
 
     private func exitLandscapeVideoFullscreen(completion: (() -> Void)? = nil) {
@@ -3511,12 +3703,25 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             return
         }
         isLandscapeVideoFullscreen = false
+
+        let landscapeSnap = videoFullscreenOverlay.snapshotView(afterScreenUpdates: false)
+        if let snap = landscapeSnap {
+            snap.frame = videoFullscreenOverlay.bounds
+            snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.addSubview(snap)
+        }
+
         videoFullscreenOverlay.dismissOverlay()
 
         ambientGlowImageView.isHidden = false
         mirrorContainerView.isHidden = false
         screenView.isHidden = false
         clickWheel.isHidden = false
+        ambientGlowImageView.alpha = 0.0
+        mirrorContainerView.alpha = 0.0
+        screenView.alpha = 0.0
+        clickWheel.alpha = 0.0
+        screenView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
         lastGlowSize = .zero
         lastMirrorSize = .zero
         NSLayoutConstraint.activate(portraitShellConstraints)
@@ -3541,7 +3746,25 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         updateIdleTimerForLyrics()
         rotateInterface(to: .portrait)
         view.setNeedsLayout()
-        completion?()
+
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0.03,
+            options: [.curveEaseOut, .beginFromCurrentState],
+            animations: {
+                landscapeSnap?.alpha = 0.0
+                landscapeSnap?.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+                self.ambientGlowImageView.alpha = 1.0
+                self.mirrorContainerView.alpha = 1.0
+                self.screenView.alpha = 1.0
+                self.clickWheel.alpha = 1.0
+                self.screenView.transform = .identity
+            },
+            completion: { _ in
+                landscapeSnap?.removeFromSuperview()
+                completion?()
+            }
+        )
     }
 
     private func applyVideoQuality(_ quality: IPodVideoQualityOption, showBanner: Bool) {
@@ -3556,13 +3779,24 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
         guard !isVideoAudioOnlyMode else { return }
 
-        if let stream = currentVideoStream, !stream.isHLS,
-           let directURL = quality.directURL,
+        if let stream = currentVideoStream,
+           let directURL = quality.resolvedPlaybackURL(),
            directURL != currentPlayerURL,
            currentQueue.indices.contains(currentTrackIndex) {
             let track = currentQueue[currentTrackIndex]
+            let isLive = isCurrentTrackLiveVideo(track, item: player?.currentItem)
             let rawSec = player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
-            let resumeSec = (rawSec.isFinite && rawSec > 0) ? rawSec : max(0, lastObservedElapsed)
+            let resumeSec: Double
+            if isLive {
+                isLiveStreamBehindEdge = false
+                liveSeekHoldUntil = CACurrentMediaTime() + 4.0
+                resumeSec = 0
+                if isLandscapeVideoFullscreen {
+                    videoFullscreenOverlay.updateLiveProgress(fraction: 1.0, isAtLiveEdge: true)
+                }
+            } else {
+                resumeSec = (rawSec.isFinite && rawSec > 0) ? rawSec : max(0, lastObservedElapsed)
+            }
             let wasPlaying = isPlaying
             startAVPlayer(with: directURL, userAgent: quality.userAgent ?? stream.userAgent, track: track, resumeFromSeconds: resumeSec)
             if !wasPlaying {
@@ -3573,7 +3807,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             }
         } else if let item = player?.currentItem {
             item.preferredMaximumResolution = quality.maxSize
-            item.preferredPeakBitRate = quality.peakBitRate
+            item.preferredPeakBitRate = 0
         }
 
         if showBanner {
@@ -3602,8 +3836,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         )
         updateIdleTimerForLyrics()
 
+        let isLiveVideo = isCurrentTrackLiveVideo(track, item: player?.currentItem)
         let rawSec = player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
-        let resumeSec = (rawSec.isFinite && rawSec > 0) ? rawSec : max(0, lastObservedElapsed)
+        let resumeSec = isLiveVideo ? 0 : ((rawSec.isFinite && rawSec > 0) ? rawSec : max(0, lastObservedElapsed))
         let wasPlaying = isPlaying
 
         if isVideoAudioOnlyMode {
@@ -3636,7 +3871,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         } else {
             if let stream = currentVideoStream {
                 let targetQuality = activeVideoQuality ?? stream.defaultPortraitQuality
-                let targetURL = targetQuality.directURL ?? stream.url
+                let targetURL = targetQuality.resolvedPlaybackURL() ?? stream.url
                 let targetUA = targetQuality.userAgent ?? stream.userAgent
                 if currentPlayerURL != targetURL {
                     startAVPlayer(with: targetURL, userAgent: targetUA, track: track, resumeFromSeconds: resumeSec)
@@ -3650,8 +3885,12 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                         for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video {
                             itemTrack.isEnabled = true
                         }
-                        item.preferredMaximumResolution = targetQuality.maxSize
-                        item.preferredPeakBitRate = targetQuality.peakBitRate
+                        if targetQuality.resolvedPlaybackURL() == nil || targetQuality.id == "auto" {
+                            item.preferredMaximumResolution = targetQuality.maxSize
+                        } else {
+                            item.preferredMaximumResolution = .zero
+                        }
+                        item.preferredPeakBitRate = 0
                     }
                     screenView.portraitVideoLayer.player = isLandscapeVideoFullscreen ? nil : player
                 }

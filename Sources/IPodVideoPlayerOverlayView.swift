@@ -1,7 +1,7 @@
 import UIKit
 import AVFoundation
 
-final class IPodVideoPlayerOverlayView: UIView {
+final class IPodVideoPlayerOverlayView: UIView, UIGestureRecognizerDelegate {
     var onExitFullscreen: (() -> Void)?
     var onTogglePlayPause: (() -> Void)?
     var onSeekBySeconds: ((Double) -> Void)?
@@ -9,7 +9,7 @@ final class IPodVideoPlayerOverlayView: UIView {
     var onNextTrack: (() -> Void)?
     var onPreviousTrack: (() -> Void)?
     var onSelectQuality: ((IPodVideoQualityOption) -> Void)?
-    var onRequestAudioOnly: (() -> Void)?
+    var onJumpToLive: (() -> Void)?
 
     private let videoSurfaceView = UIView()
     let playerLayer = AVPlayerLayer()
@@ -18,10 +18,8 @@ final class IPodVideoPlayerOverlayView: UIView {
     private let topGradientLayer = CAGradientLayer()
     private let bottomGradientLayer = CAGradientLayer()
 
-    private let backButton = UIButton(type: .custom)
     private let titleLabel = UILabel()
     private let channelLabel = UILabel()
-    private let audioOnlyButton = UIButton(type: .custom)
     private let qualityButton = UIButton(type: .custom)
 
     private let prevTrackButton = UIButton(type: .custom)
@@ -31,10 +29,13 @@ final class IPodVideoPlayerOverlayView: UIView {
     private let nextTrackButton = UIButton(type: .custom)
 
     private let timeLabel = UILabel()
+    private let liveStatusButton = UIButton(type: .custom)
     private let progressSlider = UISlider()
     private let collapseButton = UIButton(type: .custom)
 
     private let doubleTapFeedbackLabel = UILabel()
+
+    private weak var dismissSheetTapGesture: UITapGestureRecognizer?
 
     // Resolution picker sheet
     private let qualityBackdrop = UIView()
@@ -46,6 +47,8 @@ final class IPodVideoPlayerOverlayView: UIView {
     private var activeQuality: IPodVideoQualityOption?
     private var isCurrentlyPlaying: Bool = false
     private var isScrubbing: Bool = false
+    private var isLiveStreamMode: Bool = false
+    private var isAtLiveEdge: Bool = true
     private var totalDuration: TimeInterval = 0
     private var hudHideTimer: Timer?
     private var isHudVisible: Bool = true
@@ -87,8 +90,10 @@ final class IPodVideoPlayerOverlayView: UIView {
 
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
         singleTap.numberOfTapsRequired = 1
+        singleTap.delegate = self
         let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         doubleTap.numberOfTapsRequired = 2
+        doubleTap.delegate = self
         singleTap.require(toFail: doubleTap)
         videoSurfaceView.addGestureRecognizer(singleTap)
         videoSurfaceView.addGestureRecognizer(doubleTap)
@@ -99,10 +104,12 @@ final class IPodVideoPlayerOverlayView: UIView {
 
         let hudTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
         hudTap.cancelsTouchesInView = false
+        hudTap.delegate = self
         hudTap.require(toFail: doubleTap)
         hudContainer.addGestureRecognizer(hudTap)
         let hudDoubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
         hudDoubleTap.numberOfTapsRequired = 2
+        hudDoubleTap.delegate = self
         hudContainer.addGestureRecognizer(hudDoubleTap)
 
         topGradientLayer.colors = [
@@ -117,14 +124,6 @@ final class IPodVideoPlayerOverlayView: UIView {
         ]
         hudContainer.layer.addSublayer(bottomGradientLayer)
 
-        backButton.setImage(makeChevronDownIcon(size: CGSize(width: 22, height: 22)), for: .normal)
-        backButton.tintColor = .white
-        backButton.backgroundColor = UIColor.white.withAlphaComponent(0.14)
-        backButton.layer.cornerRadius = 18
-        backButton.addTarget(self, action: #selector(didTapExit), for: .touchUpInside)
-        backButton.translatesAutoresizingMaskIntoConstraints = false
-        hudContainer.addSubview(backButton)
-
         titleLabel.font = UIFont.systemFont(ofSize: 15, weight: .bold)
         titleLabel.textColor = .white
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -136,18 +135,6 @@ final class IPodVideoPlayerOverlayView: UIView {
         channelLabel.lineBreakMode = .byTruncatingTail
         channelLabel.translatesAutoresizingMaskIntoConstraints = false
         hudContainer.addSubview(channelLabel)
-
-        audioOnlyButton.setImage(makeHeadphonesIcon(size: CGSize(width: 15, height: 15)), for: .normal)
-        audioOnlyButton.setTitle(" Audio", for: .normal)
-        audioOnlyButton.titleLabel?.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
-        audioOnlyButton.tintColor = .white
-        audioOnlyButton.setTitleColor(.white, for: .normal)
-        audioOnlyButton.backgroundColor = UIColor.white.withAlphaComponent(0.16)
-        audioOnlyButton.layer.cornerRadius = 14
-        audioOnlyButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 10, bottom: 6, right: 11)
-        audioOnlyButton.addTarget(self, action: #selector(didTapAudioOnly), for: .touchUpInside)
-        audioOnlyButton.translatesAutoresizingMaskIntoConstraints = false
-        hudContainer.addSubview(audioOnlyButton)
 
         qualityButton.setImage(makeSettingsGearIcon(size: CGSize(width: 15, height: 15)), for: .normal)
         qualityButton.setTitle(" 480p", for: .normal)
@@ -207,6 +194,15 @@ final class IPodVideoPlayerOverlayView: UIView {
         timeLabel.translatesAutoresizingMaskIntoConstraints = false
         hudContainer.addSubview(timeLabel)
 
+        liveStatusButton.setTitle("● LIVE", for: .normal)
+        liveStatusButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .heavy)
+        liveStatusButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 0, bottom: 4, right: 12)
+        liveStatusButton.isHidden = true
+        liveStatusButton.addTarget(self, action: #selector(didTapLiveStatus), for: .touchUpInside)
+        liveStatusButton.translatesAutoresizingMaskIntoConstraints = false
+        hudContainer.addSubview(liveStatusButton)
+        applyLiveStatusAppearance()
+
         progressSlider.minimumValue = 0.0
         progressSlider.maximumValue = 1.0
         progressSlider.minimumTrackTintColor = UIColor(red: 0.94, green: 0.16, blue: 0.16, alpha: 1.0)
@@ -244,6 +240,9 @@ final class IPodVideoPlayerOverlayView: UIView {
         qualityBackdrop.translatesAutoresizingMaskIntoConstraints = false
         addSubview(qualityBackdrop)
         let dismissSheetTap = UITapGestureRecognizer(target: self, action: #selector(dismissQualitySheet))
+        dismissSheetTap.cancelsTouchesInView = false
+        dismissSheetTap.delegate = self
+        dismissSheetTapGesture = dismissSheetTap
         qualityBackdrop.addGestureRecognizer(dismissSheetTap)
 
         qualitySheet.backgroundColor = UIColor(white: 0.12, alpha: 0.96)
@@ -278,24 +277,16 @@ final class IPodVideoPlayerOverlayView: UIView {
             hudContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
             hudContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
 
-            backButton.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
-            backButton.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 14),
-            backButton.widthAnchor.constraint(equalToConstant: 36),
-            backButton.heightAnchor.constraint(equalToConstant: 36),
-
-            titleLabel.topAnchor.constraint(equalTo: backButton.topAnchor, constant: -1),
-            titleLabel.leadingAnchor.constraint(equalTo: backButton.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: audioOnlyButton.leadingAnchor, constant: -12),
+            titleLabel.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
+            titleLabel.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: qualityButton.leadingAnchor, constant: -12),
 
             channelLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
             channelLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            channelLabel.trailingAnchor.constraint(lessThanOrEqualTo: audioOnlyButton.leadingAnchor, constant: -12),
+            channelLabel.trailingAnchor.constraint(lessThanOrEqualTo: qualityButton.leadingAnchor, constant: -12),
 
-            qualityButton.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
+            qualityButton.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor, constant: 6),
             qualityButton.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -14),
-
-            audioOnlyButton.centerYAnchor.constraint(equalTo: backButton.centerYAnchor),
-            audioOnlyButton.trailingAnchor.constraint(equalTo: qualityButton.leadingAnchor, constant: -8),
 
             playPauseButton.centerXAnchor.constraint(equalTo: hudContainer.centerXAnchor),
             playPauseButton.centerYAnchor.constraint(equalTo: hudContainer.centerYAnchor),
@@ -324,6 +315,9 @@ final class IPodVideoPlayerOverlayView: UIView {
 
             timeLabel.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
             timeLabel.bottomAnchor.constraint(equalTo: progressSlider.topAnchor, constant: -4),
+
+            liveStatusButton.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+            liveStatusButton.bottomAnchor.constraint(equalTo: progressSlider.topAnchor, constant: -1),
 
             collapseButton.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -14),
             collapseButton.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -12),
@@ -364,10 +358,22 @@ final class IPodVideoPlayerOverlayView: UIView {
         channel: String,
         qualities: [IPodVideoQualityOption],
         activeQuality: IPodVideoQualityOption?,
-        isPlaying: Bool
+        isPlaying: Bool,
+        isLive: Bool = false
     ) {
         titleLabel.text = title
         channelLabel.text = channel
+        isLiveStreamMode = isLive
+        if isLive {
+            isAtLiveEdge = true
+            timeLabel.isHidden = true
+            liveStatusButton.isHidden = false
+            progressSlider.value = 1.0
+            applyLiveStatusAppearance()
+        } else {
+            timeLabel.isHidden = false
+            liveStatusButton.isHidden = true
+        }
         updateQualities(qualities, activeQuality: activeQuality)
         updatePlayState(isPlaying: isPlaying)
 
@@ -418,12 +424,33 @@ final class IPodVideoPlayerOverlayView: UIView {
     }
 
     func updateProgress(elapsed: TimeInterval, duration: TimeInterval) {
+        isLiveStreamMode = false
+        timeLabel.isHidden = false
+        liveStatusButton.isHidden = true
         guard !isScrubbing else { return }
         totalDuration = max(0, duration)
         let safeElapsed = max(0, elapsed)
         let frac = totalDuration > 0 ? Float(min(max(safeElapsed / totalDuration, 0.0), 1.0)) : 0.0
         progressSlider.value = frac
         timeLabel.text = "\(formatClock(safeElapsed)) / \(totalDuration > 0 ? formatClock(totalDuration) : "--:--")"
+    }
+
+    func updateLiveProgress(fraction: Double, isAtLiveEdge: Bool) {
+        isLiveStreamMode = true
+        timeLabel.isHidden = true
+        liveStatusButton.isHidden = false
+        guard !isScrubbing else { return }
+        self.isAtLiveEdge = isAtLiveEdge
+        applyLiveStatusAppearance()
+        let clamped = Float(min(max(fraction, 0.0), 1.0))
+        progressSlider.value = isAtLiveEdge ? 1.0 : clamped
+    }
+
+    private func applyLiveStatusAppearance() {
+        let color = isAtLiveEdge
+            ? UIColor(red: 0.96, green: 0.20, blue: 0.20, alpha: 1.0)
+            : UIColor.white
+        liveStatusButton.setTitleColor(color, for: .normal)
     }
 
     // MARK: - HUD & Gestures
@@ -486,17 +513,35 @@ final class IPodVideoPlayerOverlayView: UIView {
         }
     }
 
+    // MARK: - UIGestureRecognizerDelegate
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === dismissSheetTapGesture {
+            if let v = touch.view, v.isDescendant(of: qualitySheet) {
+                return false
+            }
+            return true
+        }
+        var current: UIView? = touch.view
+        while let view = current {
+            if view is UIControl {
+                return false
+            }
+            if view === qualitySheet || view === qualityBackdrop {
+                return false
+            }
+            current = view.superview
+        }
+        return true
+    }
+
     // MARK: - Actions
     @objc private func didTapExit() {
         onExitFullscreen?()
     }
 
-    @objc private func didTapAudioOnly() {
-        onRequestAudioOnly?()
-    }
-
     @objc private func didTapPlayPause() {
         onTogglePlayPause?()
+        scheduleHudAutoHide()
     }
 
     @objc private func didTapRewind10() {
@@ -574,7 +619,22 @@ final class IPodVideoPlayerOverlayView: UIView {
         hudHideTimer?.invalidate()
     }
 
+    @objc private func didTapLiveStatus() {
+        isAtLiveEdge = true
+        applyLiveStatusAppearance()
+        progressSlider.value = 1.0
+        onJumpToLive?()
+        scheduleHudAutoHide()
+    }
+
     @objc private func sliderValueChanged() {
+        if isLiveStreamMode {
+            let frac = Double(progressSlider.value)
+            isAtLiveEdge = frac >= 0.990
+            applyLiveStatusAppearance()
+            onSeekToFraction?(frac, false)
+            return
+        }
         let previewSec = Double(progressSlider.value) * totalDuration
         timeLabel.text = "\(formatClock(previewSec)) / \(totalDuration > 0 ? formatClock(totalDuration) : "--:--")"
         onSeekToFraction?(Double(progressSlider.value), false)
@@ -598,21 +658,6 @@ final class IPodVideoPlayerOverlayView: UIView {
     }
 
     // MARK: - CoreGraphics Vector Icons (iOS 12+ compatible)
-    private func makeChevronDownIcon(size: CGSize) -> UIImage? {
-        UIGraphicsBeginImageContextWithOptions(size, false, 0)
-        defer { UIGraphicsEndImageContext() }
-        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
-        ctx.setStrokeColor(UIColor.white.cgColor)
-        ctx.setLineWidth(2.2)
-        ctx.setLineCap(.round)
-        ctx.setLineJoin(.round)
-        ctx.move(to: CGPoint(x: size.width * 0.24, y: size.height * 0.36))
-        ctx.addLine(to: CGPoint(x: size.width * 0.50, y: size.height * 0.66))
-        ctx.addLine(to: CGPoint(x: size.width * 0.76, y: size.height * 0.36))
-        ctx.strokePath()
-        return UIGraphicsGetImageFromCurrentImageContext()?.withRenderingMode(.alwaysTemplate)
-    }
-
     private func makePlayGlyph(size: CGSize) -> UIImage? {
         UIGraphicsBeginImageContextWithOptions(size, false, 0)
         defer { UIGraphicsEndImageContext() }
@@ -709,21 +754,6 @@ final class IPodVideoPlayerOverlayView: UIView {
             ctx.addLine(to: p2)
         }
         ctx.strokePath()
-        return UIGraphicsGetImageFromCurrentImageContext()?.withRenderingMode(.alwaysTemplate)
-    }
-
-    private func makeHeadphonesIcon(size: CGSize) -> UIImage? {
-        UIGraphicsBeginImageContextWithOptions(size, false, 0)
-        defer { UIGraphicsEndImageContext() }
-        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
-        ctx.setStrokeColor(UIColor.white.cgColor)
-        ctx.setFillColor(UIColor.white.cgColor)
-        ctx.setLineWidth(1.6)
-        let c = CGPoint(x: size.width * 0.5, y: size.height * 0.55)
-        ctx.addArc(center: c, radius: size.width * 0.36, startAngle: .pi, endAngle: 0, clockwise: false)
-        ctx.strokePath()
-        ctx.fill(CGRect(x: size.width * 0.10, y: size.height * 0.52, width: size.width * 0.16, height: size.height * 0.34))
-        ctx.fill(CGRect(x: size.width * 0.74, y: size.height * 0.52, width: size.width * 0.16, height: size.height * 0.34))
         return UIGraphicsGetImageFromCurrentImageContext()?.withRenderingMode(.alwaysTemplate)
     }
 

@@ -245,6 +245,15 @@ class IPodCoverFlowCell: UICollectionViewCell {
     let reflectionClipView = UIView()
     let reflectionImageView = UIImageView()
     var reflectionClipHeightConstraint: NSLayoutConstraint!
+    private var coverTopConstraint: NSLayoutConstraint!
+    private var coverWidthConstraint: NSLayoutConstraint!
+    private var coverHeightConstraint: NSLayoutConstraint!
+    private var reflectionWidthConstraint: NSLayoutConstraint!
+    private var reflectionImageWidthConstraint: NSLayoutConstraint!
+    private var reflectionImageHeightConstraint: NSLayoutConstraint!
+    private var currentCoverWidth: CGFloat = 100
+    private var currentCoverHeight: CGFloat = 100
+    private var currentReflectionHeight: CGFloat = 76
     private let reflectionMask = CAGradientLayer()
     private let selectionDimView = UIView()
     private let selectionCheckBadge = UIImageView()
@@ -329,13 +338,19 @@ class IPodCoverFlowCell: UICollectionViewCell {
         reflectionMask.locations = [0.0, 0.45, 0.95, 1.0]
         reflectionClipView.layer.mask = reflectionMask
 
+        coverTopConstraint = coverImageView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6)
+        coverWidthConstraint = coverImageView.widthAnchor.constraint(equalToConstant: 100)
+        coverHeightConstraint = coverImageView.heightAnchor.constraint(equalToConstant: 100)
+        reflectionWidthConstraint = reflectionClipView.widthAnchor.constraint(equalToConstant: 100)
         reflectionClipHeightConstraint = reflectionClipView.heightAnchor.constraint(equalToConstant: 76)
+        reflectionImageWidthConstraint = reflectionImageView.widthAnchor.constraint(equalToConstant: 100)
+        reflectionImageHeightConstraint = reflectionImageView.heightAnchor.constraint(equalToConstant: 100)
 
         NSLayoutConstraint.activate([
-            coverImageView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
+            coverTopConstraint,
             coverImageView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            coverImageView.widthAnchor.constraint(equalToConstant: 100),
-            coverImageView.heightAnchor.constraint(equalToConstant: 100),
+            coverWidthConstraint,
+            coverHeightConstraint,
 
             selectionDimView.topAnchor.constraint(equalTo: coverImageView.topAnchor),
             selectionDimView.bottomAnchor.constraint(equalTo: coverImageView.bottomAnchor),
@@ -357,13 +372,13 @@ class IPodCoverFlowCell: UICollectionViewCell {
 
             reflectionClipView.topAnchor.constraint(equalTo: coverImageView.bottomAnchor, constant: 1),
             reflectionClipView.centerXAnchor.constraint(equalTo: coverImageView.centerXAnchor),
-            reflectionClipView.widthAnchor.constraint(equalToConstant: 100),
+            reflectionWidthConstraint,
             reflectionClipHeightConstraint,
 
             reflectionImageView.topAnchor.constraint(equalTo: reflectionClipView.topAnchor),
             reflectionImageView.centerXAnchor.constraint(equalTo: reflectionClipView.centerXAnchor),
-            reflectionImageView.widthAnchor.constraint(equalToConstant: 100),
-            reflectionImageView.heightAnchor.constraint(equalToConstant: 100)
+            reflectionImageWidthConstraint,
+            reflectionImageHeightConstraint
         ])
     }
 
@@ -390,7 +405,10 @@ class IPodCoverFlowCell: UICollectionViewCell {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        reflectionMask.frame = CGRect(x: 0, y: 0, width: 100, height: 76)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        reflectionMask.frame = CGRect(x: 0, y: 0, width: currentCoverWidth, height: currentReflectionHeight)
+        CATransaction.commit()
     }
 
     func setReflectionRevealed(_ revealed: Bool, animated: Bool) {
@@ -425,8 +443,28 @@ class IPodCoverFlowCell: UICollectionViewCell {
         accentColor: UIColor = .systemBlue,
         videoBadgeText: String? = nil,
         isLiveBadge: Bool = false,
-        liveBadgeColor: UIColor = .systemBlue
+        liveBadgeColor: UIColor = .systemBlue,
+        isVideoAspect: Bool = false
     ) {
+        let targetW: CGFloat = isVideoAspect ? 178.0 : 100.0
+        let targetH: CGFloat = 100.0
+        let targetTop: CGFloat = 6.0
+        let targetRefH: CGFloat = 76.0
+        currentCoverWidth = targetW
+        currentCoverHeight = targetH
+        currentReflectionHeight = targetRefH
+
+        coverTopConstraint.constant = targetTop
+        coverWidthConstraint.constant = targetW
+        coverHeightConstraint.constant = targetH
+        reflectionWidthConstraint.constant = targetW
+        reflectionImageWidthConstraint.constant = targetW
+        reflectionImageHeightConstraint.constant = targetH
+        coverImageView.contentMode = (isVideoAspect && !showReflection) ? .scaleAspectFit : .scaleAspectFill
+        let cornerR: CGFloat = (isVideoAspect && showReflection) ? 5.0 : 0.0
+        coverImageView.layer.cornerRadius = cornerR
+        reflectionImageView.layer.cornerRadius = cornerR
+
         contentView.transform = .identity
         contentView.alpha = 1.0
         coverImageView.transform = .identity
@@ -434,7 +472,11 @@ class IPodCoverFlowCell: UICollectionViewCell {
         coverImageView.image = image
         reflectionClipView.isHidden = !showReflection
         reflectionClipView.transform = .identity
-        reflectionClipHeightConstraint.constant = 76
+        reflectionClipHeightConstraint.constant = targetRefH
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        reflectionMask.frame = CGRect(x: 0, y: 0, width: targetW, height: targetRefH)
+        CATransaction.commit()
         setReflectionRevealed(showReflection, animated: false)
         reflectionImageView.isHidden = !showReflection
         reflectionImageView.alpha = showReflection ? 0.34 : 0.0
@@ -2291,8 +2333,11 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private(set) var isCoverFlowActive = false
     private(set) var isCoverFlowOffline = false
     private var isLiveTrackMode = false
+    private var isCoverVideoMode = false
     private let coverItemWidth: CGFloat = 104
     private let coverItemSpacing: CGFloat = -60
+    private var currentCoverItemWidth: CGFloat { isCoverVideoMode ? 182 : coverItemWidth }
+    private var currentCoverItemSpacing: CGFloat { isCoverVideoMode ? -124 : coverItemSpacing }
     private var displayLink: CADisplayLink?
     private var targetCoverOffsetX: CGFloat = 0
     private var hiddenCoverReturnIndex: Int?
@@ -3405,6 +3450,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         artworkReflectionMask.frame = CGRect(x: 0, y: 0, width: 124, height: nowPlayingReflectionHeight)
         updateMenuRowHeightIfNeeded()
         if let layout = coverCollectionView.collectionViewLayout as? UICollectionViewFlowLayout {
+            let itemW = currentCoverItemWidth
+            let spacing = currentCoverItemSpacing
+            if layout.itemSize.width != itemW || layout.minimumLineSpacing != spacing {
+                layout.minimumLineSpacing = spacing
+                layout.itemSize = CGSize(width: itemW, height: 184)
+            }
             let sideInset = max(0, (bounds.width - layout.itemSize.width) / 2.0)
             layout.sectionInset = UIEdgeInsets(top: 0, left: sideInset, bottom: 0, right: sideInset)
         }
@@ -3888,6 +3939,20 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         performMenuSlideTransition(incomingView: tableView, snapshot: outgoingSnapshot, direction: transitionDirection)
     }
 
+    private func syncCoverFlowLayoutMetrics() {
+        guard let layout = coverCollectionView.collectionViewLayout as? UICollectionViewFlowLayout else { return }
+        let targetW = currentCoverItemWidth
+        let targetSpacing = currentCoverItemSpacing
+        let targetSize = CGSize(width: targetW, height: 184)
+        let sideInset = max(0, (bounds.width - targetW) / 2.0)
+        if layout.itemSize != targetSize || layout.minimumLineSpacing != targetSpacing || layout.sectionInset.left != sideInset {
+            layout.minimumLineSpacing = targetSpacing
+            layout.itemSize = targetSize
+            layout.sectionInset = UIEdgeInsets(top: 0, left: sideInset, bottom: 0, right: sideInset)
+            layout.invalidateLayout()
+        }
+    }
+
     private func currentCoverFlowCenterFrame() -> CGRect {
         let centerIndexPath = IndexPath(item: self.selectedIndex, section: 0)
         if let cell = coverCollectionView.cellForItem(at: centerIndexPath) as? IPodCoverFlowCell {
@@ -3895,13 +3960,18 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
         let targetCenterX = bounds.width / 2.0
         let targetTopY: CGFloat = 28.0 + 4.0 + 6.0
+        if isCoverVideoMode {
+            return CGRect(x: targetCenterX - 89.0, y: targetTopY, width: 178.0, height: 100.0)
+        }
         return CGRect(x: targetCenterX - 50.0, y: targetTopY, width: 100.0, height: 100.0)
     }
 
-    func showCoverFlowLoading(title: String, loadingText: String = "Loading songs...", transitionDirection: Int = 0) {
+    func showCoverFlowLoading(title: String, loadingText: String = "Loading songs...", isVideoMode: Bool = false, transitionDirection: Int = 0) {
         let outgoingSnapshot = captureContentSnapshotIfPossible(direction: transitionDirection)
         stopSmoothScrollDisplayLink()
         setBaseHeaderTitle(title, animated: transitionDirection != 0)
+        self.isCoverVideoMode = isVideoMode
+        syncCoverFlowLayoutMetrics()
         coverTracks = []
         coverPlaylists = []
         coverItems = []
@@ -3937,10 +4007,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         performMenuSlideTransition(incomingView: coverFlowContainer, snapshot: outgoingSnapshot, direction: transitionDirection)
     }
 
-    func showCoverFlowNoInternet(title: String, transitionDirection: Int = 0) {
+    func showCoverFlowNoInternet(title: String, isVideoMode: Bool = false, transitionDirection: Int = 0) {
         let outgoingSnapshot = captureContentSnapshotIfPossible(direction: transitionDirection)
         stopSmoothScrollDisplayLink()
         setBaseHeaderTitle(title, animated: transitionDirection != 0)
+        self.isCoverVideoMode = isVideoMode
+        syncCoverFlowLayoutMetrics()
         coverTracks = []
         coverPlaylists = []
         coverItems = []
@@ -3995,6 +4067,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         showPinnedCheckmark: Bool = false,
         emptyTitle: String = "No Songs",
         emptySubtitle: String = "Sync music to Library/Documents",
+        isVideoMode: Bool = false,
         transitionDirection: Int = 0
     ) {
         let slideDir = animateFromNowPlaying ? 0 : transitionDirection
@@ -4002,10 +4075,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         stopSmoothScrollDisplayLink()
         let wasNowPlaying = !nowPlayingContainer.isHidden
         let wasLoading = !coverLoadingStack.isHidden
+        let videoExitSnapshot = (animateFromNowPlaying && wasNowPlaying && isVideoMode)
+            ? nowPlayingContainer.snapshotView(afterScreenUpdates: false)
+            : nil
         let sourceArtworkFrame = artworkView.convert(artworkView.bounds, to: self)
         let sourceArtworkImage = artworkView.image
 
         setBaseHeaderTitle(title, animated: slideDir != 0)
+        self.isCoverVideoMode = isVideoMode
+        syncCoverFlowLayoutMetrics()
         self.coverTracks = tracks
         self.coverPlaylists = []
         self.hasLeadingSearch = showStreamingRefresh
@@ -4044,7 +4122,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             wasNowPlaying: wasNowPlaying,
             wasLoading: wasLoading,
             sourceArtworkFrame: sourceArtworkFrame,
-            sourceArtworkImage: sourceArtworkImage
+            sourceArtworkImage: sourceArtworkImage,
+            videoExitSnapshot: videoExitSnapshot
         )
     }
 
@@ -4057,6 +4136,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         let outgoingSnapshot = captureContentSnapshotIfPossible(direction: transitionDirection)
         stopSmoothScrollDisplayLink()
         setBaseHeaderTitle(title, animated: transitionDirection != 0)
+        self.isCoverVideoMode = false
+        syncCoverFlowLayoutMetrics()
         self.coverTracks = []
         self.coverPlaylists = playlists
         self.hasLeadingSearch = false
@@ -4110,11 +4191,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         wasNowPlaying: Bool,
         wasLoading: Bool,
         sourceArtworkFrame: CGRect,
-        sourceArtworkImage: UIImage?
+        sourceArtworkImage: UIImage?,
+        videoExitSnapshot: UIView? = nil
     ) {
         self.selectedIndex = min(max(0, selectedIndex), max(0, coverItems.count - 1))
         self.isCoverFlowActive = true
-        let shouldFlyBack = animateFromNowPlaying && wasNowPlaying && !coverItems.isEmpty
+        let shouldFlyBack = animateFromNowPlaying && wasNowPlaying && !coverItems.isEmpty && !isCoverVideoMode
         self.hiddenCoverReturnIndex = shouldFlyBack ? self.selectedIndex : nil
 
         nowPlayingContainer.isHidden = true
@@ -4128,12 +4210,13 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverLoadingSpinner.stopAnimating()
         coverLoadingStack.isHidden = true
 
+        syncCoverFlowLayoutMetrics()
         setNeedsLayout()
         layoutIfNeeded()
         coverCollectionView.reloadData()
         coverCollectionView.layoutIfNeeded()
 
-        let stepStride = coverItemWidth + coverItemSpacing
+        let stepStride = currentCoverItemWidth + currentCoverItemSpacing
         targetCoverOffsetX = CGFloat(self.selectedIndex) * stepStride
         coverCollectionView.contentOffset = CGPoint(x: targetCoverOffsetX, y: 0)
         coverCollectionView.layoutIfNeeded()
@@ -4145,6 +4228,31 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             coverTitleLabel.text = coverEmptyTitle
             coverArtistLabel.text = coverEmptySubtitle
             onActiveCoverImageChanged?(nil)
+        }
+
+        if let exitSnap = videoExitSnapshot {
+            exitSnap.frame = coverFlowContainer.frame
+            addSubview(exitSnap)
+            coverCollectionView.alpha = 0.0
+            coverCaptionStack.alpha = 0.0
+            coverFlowContainer.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+            UIView.animate(
+                withDuration: 0.26,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState],
+                animations: {
+                    exitSnap.alpha = 0.0
+                    exitSnap.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
+                    self.coverFlowContainer.transform = .identity
+                    self.coverCollectionView.alpha = 1.0
+                    self.coverCaptionStack.alpha = 1.0
+                },
+                completion: { _ in
+                    exitSnap.removeFromSuperview()
+                    self.applyCoverFlowTransforms()
+                }
+            )
+            return
         }
 
         if slideDir != 0 && !animateFromNowPlaying {
@@ -4300,7 +4408,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         selectedIndex = min(max(0, newSelectedIndex), max(0, newItems.count - 1))
 
         let deletedLastItem = (removedItemIdx >= newItems.count) || (oldItemsCount > 0 && newSelectedIndex < removedItemIdx)
-        let stepStride = coverItemWidth + coverItemSpacing
+        let stepStride = currentCoverItemWidth + currentCoverItemSpacing
         targetCoverOffsetX = CGFloat(selectedIndex) * stepStride
 
         setNeedsLayout()
@@ -4419,7 +4527,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                         accentColor: theme.highlightTop,
                         videoBadgeText: badge.text,
                         isLiveBadge: badge.isLive,
-                        liveBadgeColor: theme.highlightBottom
+                        liveBadgeColor: theme.highlightBottom,
+                        isVideoAspect: isCoverVideoMode
                     )
                 }
                 if itemIdx == selectedIndex {
@@ -4501,7 +4610,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             let next = min(max(0, selectedIndex + delta), coverItems.count - 1)
             if next != selectedIndex {
                 selectedIndex = next
-                let stepStride = coverItemWidth + coverItemSpacing
+                let stepStride = currentCoverItemWidth + currentCoverItemSpacing
                 targetCoverOffsetX = CGFloat(selectedIndex) * stepStride
                 updateCoverFlowCaption(for: selectedIndex)
                 startSmoothScrollDisplayLink()
@@ -4557,7 +4666,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private func applyCoverFlowTransforms() {
         guard isCoverFlowActive else { return }
         let centerX = coverCollectionView.contentOffset.x + coverCollectionView.bounds.width / 2.0
-        let stepStride = coverItemWidth + coverItemSpacing
+        let stepStride = currentCoverItemWidth + currentCoverItemSpacing
 
         for cell in coverCollectionView.visibleCells {
             applyCoverFlowTransform(for: cell, centerX: centerX, stepStride: stepStride)
@@ -4566,7 +4675,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
     private func applyCoverFlowTransform(for cell: UICollectionViewCell, centerX: CGFloat? = nil, stepStride: CGFloat? = nil) {
         let resolvedCenterX = centerX ?? (coverCollectionView.contentOffset.x + coverCollectionView.bounds.width / 2.0)
-        let resolvedStride = stepStride ?? (coverItemWidth + coverItemSpacing)
+        let resolvedStride = stepStride ?? (currentCoverItemWidth + currentCoverItemSpacing)
         let distance = cell.center.x - resolvedCenterX
         let slotOffset = max(-3.6, min(3.6, distance / resolvedStride))
         let absSlot = abs(slotOffset)
@@ -4646,7 +4755,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         let progressReserve: CGFloat = 35.0
         let maxW = max(80.0, cw - sideInset * 2.0)
         let maxH = max(60.0, ch - topInset - progressReserve)
-        let labelBlockNeeded: CGFloat = 38.0
+        let labelBlockNeeded: CGFloat = 24.0
 
         let effectiveAspect: CGFloat = isVideoAudioOnlyActive ? (16.0 / 9.0) : portraitVideoAspectRatio
         let fullWidthH = maxW / effectiveAspect
@@ -4683,8 +4792,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         let shouldShowLabels = isVideoTrackActive && showMetadataLabels
         videoTitleLabel.isHidden = !shouldShowLabels
-        videoChannelLabel.isHidden = !shouldShowLabels
-        videoBadgeLabel.isHidden = !shouldShowLabels
+        videoChannelLabel.isHidden = true
+        videoBadgeLabel.isHidden = true
     }
 
     func setVideoBuffering(_ buffering: Bool) {
@@ -4766,9 +4875,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         portraitVideoContainer.isHidden = !showVideoFrame
         updatePortraitVideoFrameLayout()
         videoTitleLabel.isHidden = !showVideoFrame || isPortraitVideoMetadataHidden
-        videoChannelLabel.isHidden = !showVideoFrame || isPortraitVideoMetadataHidden
-        videoBadgeLabel.isHidden = !showVideoFrame || isPortraitVideoMetadataHidden
-        videoBadgeLabel.text = isVideoAudioOnlyActive ? " AUDIO ONLY " : " \(portraitVideoQualityText) "
+        videoChannelLabel.isHidden = true
+        videoBadgeLabel.isHidden = true
+        videoBadgeLabel.text = nil
         applyVideoAudioOnlyTheme()
 
         let showMusicLayout = !showVideoFrame
@@ -4865,11 +4974,18 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     ) {
         let wasCoverFlow = isCoverFlowActive && !coverFlowContainer.isHidden
         let wasNowPlaying = !nowPlayingContainer.isHidden
+        let isNextTrackVideo = track.id.hasPrefix("ytvideo_")
         let sourceCoverFrame = wasCoverFlow ? currentCoverFlowCenterFrame() : .zero
         let shouldSlideFromMenu = animateFromMenu && !wasCoverFlow && nowPlayingContainer.isHidden
         let outgoingSnapshot = shouldSlideFromMenu ? captureContentSnapshotIfPossible(direction: 1) : nil
+        let videoCoverFlowSnapshot = (animateFromCoverFlow && wasCoverFlow && isNextTrackVideo)
+            ? coverFlowContainer.snapshotView(afterScreenUpdates: false)
+            : nil
         let previousArtworkImage = artworkView.image
         let isSwitchingTrackInPlace = wasNowPlaying && !wasCoverFlow && !shouldSlideFromMenu && transitionDirection != 0 && lastDisplayedTrackId != nil && lastDisplayedTrackId != track.id
+        let outgoingVideoFrameSnapshot = (isSwitchingTrackInPlace && isNextTrackVideo)
+            ? portraitVideoContainer.snapshotView(afterScreenUpdates: false)
+            : nil
 
         let wasPreRetracted = cdRetractedBeforeTrackChange
         cdRetractedBeforeTrackChange = false
@@ -4928,6 +5044,47 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             updateCDDiscSpinState()
         }
         onActiveCoverImageChanged?(track.artworkImage)
+
+        if animateFromCoverFlow && wasCoverFlow && isVideoTrackActive {
+            layoutIfNeeded()
+            if let snap = videoCoverFlowSnapshot {
+                snap.frame = nowPlayingContainer.frame
+                addSubview(snap)
+                UIView.animate(
+                    withDuration: 0.24,
+                    delay: 0,
+                    options: [.curveEaseOut, .beginFromCurrentState],
+                    animations: {
+                        snap.alpha = 0.0
+                        snap.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+                    },
+                    completion: { _ in
+                        snap.removeFromSuperview()
+                    }
+                )
+            }
+            portraitVideoContainer.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
+            portraitVideoContainer.alpha = 0.0
+            videoTitleLabel.alpha = 0.0
+            progressTouchArea.alpha = 0.0
+            elapsedLabel.alpha = 0.0
+            remainingLabel.alpha = 0.0
+            UIView.animate(
+                withDuration: 0.28,
+                delay: 0,
+                options: [.curveEaseOut, .beginFromCurrentState],
+                animations: {
+                    self.portraitVideoContainer.transform = .identity
+                    self.portraitVideoContainer.alpha = 1.0
+                    self.videoTitleLabel.alpha = 1.0
+                    self.progressTouchArea.alpha = 1.0
+                    self.elapsedLabel.alpha = 1.0
+                    self.remainingLabel.alpha = 1.0
+                }
+            )
+            lastDisplayedTrackId = track.id
+            return
+        }
 
         if animateFromCoverFlow && wasCoverFlow && !isVideoTrackActive {
             layoutIfNeeded()
@@ -4988,6 +5145,47 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             artworkReflectionView.alpha = targetReflectionAlpha
             layoutIfNeeded()
             performMenuSlideTransition(incomingView: nowPlayingContainer, snapshot: outgoingSnapshot, direction: 1)
+            lastDisplayedTrackId = track.id
+            return
+        }
+
+        if isSwitchingTrackInPlace && isVideoTrackActive {
+            let dir: CGFloat = transitionDirection > 0 ? 1.0 : -1.0
+            suppressNextOutgoingArtworkSnapshot = false
+            nowPlayingContainer.layoutIfNeeded()
+
+            if let outSnap = outgoingVideoFrameSnapshot {
+                outSnap.frame = portraitVideoContainer.frame
+                nowPlayingContainer.insertSubview(outSnap, aboveSubview: portraitVideoContainer)
+                UIView.animate(
+                    withDuration: 0.20,
+                    delay: 0,
+                    options: [.curveEaseIn, .beginFromCurrentState],
+                    animations: {
+                        outSnap.transform = CGAffineTransform(translationX: -dir * 26.0, y: 0).scaledBy(x: 0.94, y: 0.94)
+                        outSnap.alpha = 0.0
+                    },
+                    completion: { _ in
+                        outSnap.removeFromSuperview()
+                    }
+                )
+            }
+
+            portraitVideoContainer.transform = CGAffineTransform(translationX: dir * 26.0, y: 0).scaledBy(x: 0.94, y: 0.94)
+            portraitVideoContainer.alpha = 0.0
+            videoTitleLabel.transform = CGAffineTransform(translationX: dir * 16.0, y: 0)
+            videoTitleLabel.alpha = 0.0
+            UIView.animate(
+                withDuration: 0.26,
+                delay: 0.02,
+                options: [.curveEaseOut, .beginFromCurrentState],
+                animations: {
+                    self.portraitVideoContainer.transform = .identity
+                    self.portraitVideoContainer.alpha = 1.0
+                    self.videoTitleLabel.transform = .identity
+                    self.videoTitleLabel.alpha = 1.0
+                }
+            )
             lastDisplayedTrackId = track.id
             return
         }
@@ -6648,19 +6846,20 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 accentColor: theme.highlightTop,
                 videoBadgeText: badge.text,
                 isLiveBadge: badge.isLive,
-                liveBadgeColor: theme.highlightBottom
+                liveBadgeColor: theme.highlightBottom,
+                isVideoAspect: isCoverVideoMode
             )
         case .playlist(let group):
             let img = group.coverImage ?? group.tracks.first?.artworkImage ?? makeDefaultNoteArtwork()
-            cell.configure(image: img, showReflection: true)
+            cell.configure(image: img, showReflection: true, isVideoAspect: false)
         case .playlistsCard:
-            cell.configure(image: makePlaylistsCoverImage(), showReflection: false)
+            cell.configure(image: makePlaylistsCoverImage(), showReflection: false, isVideoAspect: false)
         case .newPlaylist:
-            cell.configure(image: makeNewPlaylistCoverImage(), showReflection: false)
+            cell.configure(image: makeNewPlaylistCoverImage(), showReflection: false, isVideoAspect: false)
         case .search:
-            cell.configure(image: makeSearchCoverImage(), showReflection: false)
+            cell.configure(image: makeSearchCoverImage(), showReflection: false, isVideoAspect: isCoverVideoMode)
         case .refresh:
-            cell.configure(image: makeRefreshCoverImage(), showReflection: false)
+            cell.configure(image: makeRefreshCoverImage(), showReflection: false, isVideoAspect: isCoverVideoMode)
         }
         if hiddenCoverReturnIndex == indexPath.item {
             cell.coverImageView.alpha = 0.0
