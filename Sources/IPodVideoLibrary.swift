@@ -935,7 +935,7 @@ final class IPodVideoLibrary {
                             defaultPortraitQuality: defaultPortrait,
                             duration: durationSec,
                             hasFullLengthStream: true,
-                            fallbackCandidates: progressiveFallbacks.map { ($0.url, client.userAgent) }
+                            fallbackCandidates: progressiveFallbacks.map { (url: $0.url, userAgent: client.userAgent) }
                         )
                         completion(.playable(resolved))
                     }
@@ -962,9 +962,9 @@ final class IPodVideoLibrary {
                     }
                     let qualities = Self.buildProgressiveQualityOptions(from: progressive, userAgent: client.userAgent)
                     let defaultPortrait = Self.selectDefaultPortraitQuality(from: qualities)
-                    let fallbacks = progressive
+                    let fallbacks: [(url: URL, userAgent: String)] = progressive
                         .filter { $0.url != bestPrimary.url }
-                        .map { ($0.url, client.userAgent) }
+                        .map { (url: $0.url, userAgent: client.userAgent) }
                     if durationSec == nil, let ms = bestPrimary.approxDurationMs, ms > 0 {
                         durationSec = ms / 1000.0
                     }

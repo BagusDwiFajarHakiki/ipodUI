@@ -3667,7 +3667,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             setNeedsUpdateOfSupportedInterfaceOrientations()
             let mask: UIInterfaceOrientationMask = orientation.isLandscape ? .landscapeRight : .portrait
             if let scene = view.window?.windowScene {
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+                let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
+                scene.requestGeometryUpdate(prefs) { _ in }
             }
         } else {
             UIDevice.current.setValue(orientation.rawValue, forKey: "orientation")
