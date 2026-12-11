@@ -2357,7 +2357,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let portraitVideoContainer = UIView()
     let portraitVideoLayer = AVPlayerLayer()
     private let audioOnlyIconView = UIImageView()
-    private let videoLoadingSpinner = IPodCircularLoadingView()
+    private let videoLoadingSpinner = UIActivityIndicatorView(style: .white)
     private let videoTitleLabel = UILabel()
     private let videoChannelLabel = UILabel()
     private let videoBadgeLabel = UILabel()
@@ -2620,6 +2620,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         audioOnlyIconView.translatesAutoresizingMaskIntoConstraints = false
         portraitVideoContainer.addSubview(audioOnlyIconView)
 
+        videoLoadingSpinner.hidesWhenStopped = true
+        videoLoadingSpinner.color = .white
         videoLoadingSpinner.isHidden = true
         videoLoadingSpinner.translatesAutoresizingMaskIntoConstraints = false
         portraitVideoContainer.addSubview(videoLoadingSpinner)
@@ -3450,7 +3452,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         videoChannelLabel.textColor = theme.secondaryText
         videoBadgeLabel.textColor = theme == .obsidian ? .white : theme.primaryText
         videoBadgeLabel.backgroundColor = theme == .obsidian ? UIColor(white: 1.0, alpha: 0.16) : UIColor(white: 0.0, alpha: 0.10)
-        videoLoadingSpinner.setColor(.white)
+        videoLoadingSpinner.color = .white
         applyVideoAudioOnlyTheme()
         elapsedLabel.textColor = theme.secondaryText
         remainingLabel.textColor = theme.secondaryText

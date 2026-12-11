@@ -524,7 +524,7 @@ final class IPodVideoPlayerOverlayView: UIView {
         rebuildQualityRows()
         qualityBackdrop.isHidden = false
         qualitySheet.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-        UIView.animate(withDuration: 0.20, options: [.curveEaseOut]) {
+        UIView.animate(withDuration: 0.20, delay: 0, options: [.curveEaseOut]) {
             self.qualityBackdrop.alpha = 1.0
             self.qualitySheet.transform = .identity
         }
