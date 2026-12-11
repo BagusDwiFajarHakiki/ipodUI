@@ -173,8 +173,25 @@ struct IPodVideoItem: Codable {
     let videoId: String
     let title: String
     let channelName: String
+    let channelId: String?
     let duration: TimeInterval
     let thumbnailURL: String
+
+    init(
+        videoId: String,
+        title: String,
+        channelName: String,
+        channelId: String? = nil,
+        duration: TimeInterval,
+        thumbnailURL: String
+    ) {
+        self.videoId = videoId
+        self.title = title
+        self.channelName = channelName
+        self.channelId = channelId
+        self.duration = duration
+        self.thumbnailURL = thumbnailURL
+    }
 }
 
 struct IPodVideoQualityOption: Equatable {
@@ -251,6 +268,7 @@ final class IPodVideoLibrary {
     private(set) var lastFetchWasNetworkError = false
 
     private let watchHistoryDefaultsKey = "ipod_video_watch_history_v1"
+    private let watchedVideoIdsDefaultsKey = "ipod_watched_video_ids_v1"
     private let feedTargetCount = 36
     private let discoveryQueries = [
         "review teknologi gadget terbaru indonesia",
@@ -275,6 +293,7 @@ final class IPodVideoLibrary {
         let videoId: String
         let title: String
         let channelName: String
+        var channelId: String?
         var watchCount: Int
         var lastWatchedAt: TimeInterval
     }
@@ -392,22 +411,29 @@ final class IPodVideoLibrary {
         }
     }
 
-    // MARK: - Watch History & Personalized Home Recommendations (Like Streaming)
+    // MARK: - Watch History & Channel-First Home Recommendations
     func recordVideoWatch(track: IPodTrack) {
         guard Self.isVideoTrackId(track.id) else { return }
         let vid = Self.videoId(fromTrackId: track.id)
         guard !vid.isEmpty else { return }
 
+        markVideoWatched(vid)
+
+        let matchedChannelId = videoItem(forTrackId: track.id)?.channelId
         var history = loadWatchHistory()
         let now = Date().timeIntervalSince1970
         if let idx = history.firstIndex(where: { $0.videoId == vid }) {
             history[idx].watchCount += 1
             history[idx].lastWatchedAt = now
+            if let cid = matchedChannelId, !cid.isEmpty {
+                history[idx].channelId = cid
+            }
         } else {
             history.append(VideoWatchHistoryEntry(
                 videoId: vid,
                 title: track.title,
                 channelName: track.artist,
+                channelId: matchedChannelId,
                 watchCount: 1,
                 lastWatchedAt: now
             ))
@@ -417,6 +443,57 @@ final class IPodVideoLibrary {
             history = Array(history.prefix(40))
         }
         saveWatchHistory(history)
+    }
+
+    private func loadWatchedVideoIds() -> [String] {
+        return UserDefaults.standard.stringArray(forKey: watchedVideoIdsDefaultsKey) ?? []
+    }
+
+    private func markVideoWatched(_ videoId: String) {
+        guard !videoId.isEmpty else { return }
+        var ids = loadWatchedVideoIds()
+        ids.removeAll { $0 == videoId }
+        ids.insert(videoId, at: 0)
+        if ids.count > 300 {
+            ids = Array(ids.prefix(300))
+        }
+        UserDefaults.standard.set(ids, forKey: watchedVideoIdsDefaultsKey)
+    }
+
+    private struct FavoriteChannelSeed {
+        let channelId: String?
+        let channelName: String
+        let score: Double
+    }
+
+    private func topFavoriteChannels(maxCount: Int) -> [FavoriteChannelSeed] {
+        let history = loadWatchHistory()
+        guard !history.isEmpty else { return [] }
+        let now = Date().timeIntervalSince1970
+        var byKey: [String: (cid: String?, name: String, score: Double)] = [:]
+
+        for entry in history {
+            let cleanName = entry.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanName.isEmpty, cleanName.lowercased() != "youtube" else { continue }
+            let key = (entry.channelId?.isEmpty == false) ? entry.channelId! : cleanName.lowercased()
+            let days = max(0.0, (now - entry.lastWatchedAt) / 86400.0)
+            let entryScore = Double(entry.watchCount) * 3.0 + max(0.0, 2.5 - days * 0.25)
+            if var existing = byKey[key] {
+                existing.score += entryScore
+                if existing.cid == nil, let cid = entry.channelId, !cid.isEmpty {
+                    existing.cid = cid
+                }
+                byKey[key] = existing
+            } else {
+                byKey[key] = (cid: entry.channelId, name: cleanName, score: entryScore)
+            }
+        }
+
+        let sorted = byKey.values
+            .sorted { $0.score > $1.score }
+            .prefix(maxCount)
+            .map { FavoriteChannelSeed(channelId: $0.cid, channelName: $0.name, score: $0.score) }
+        return Array(sorted)
     }
 
     private func topWatchSeeds(maxCount: Int) -> [VideoWatchHistoryEntry] {
@@ -454,7 +531,9 @@ final class IPodVideoLibrary {
         fetchGeneration += 1
         let activeGen = fetchGeneration
 
-        let seeds = topWatchSeeds(maxCount: 3)
+        let watchedIds = Set(loadWatchedVideoIds())
+        let favoriteChannels = topFavoriteChannels(maxCount: 5)
+        let seeds = topWatchSeeds(maxCount: 2)
         var pickedQueries: [String] = []
         let queryBatch = min(3, discoveryQueries.count)
         for offset in 0..<queryBatch {
@@ -466,9 +545,24 @@ final class IPodVideoLibrary {
 
         let group = DispatchGroup()
         let lock = NSLock()
+        var channelQueuesByIdx: [Int: [IPodVideoItem]] = [:]
         var priorityItems: [IPodVideoItem] = []
         var discoveryItems: [IPodVideoItem] = []
         var anyHTTP200 = false
+
+        for (cIdx, channel) in favoriteChannels.enumerated() {
+            group.enter()
+            fetchChannelLatestVideos(channel: channel) { items, ok200 in
+                lock.lock()
+                if ok200 { anyHTTP200 = true }
+                // Prioritize latest unwatched videos from frequently watched channels (like subscribed Home feed)
+                let unwatched = items.filter { !watchedIds.contains($0.videoId) }
+                let chosen = unwatched.isEmpty ? items : unwatched
+                channelQueuesByIdx[cIdx] = Array(chosen.prefix(5))
+                lock.unlock()
+                group.leave()
+            }
+        }
 
         if !seeds.isEmpty {
             let seedIds = Set(seeds.map { $0.videoId })
@@ -480,31 +574,11 @@ final class IPodVideoLibrary {
                         return
                     }
                     let filtered = related.filter { !seedIds.contains($0.videoId) }
-                    if filtered.count >= 4 {
-                        lock.lock()
-                        if ok200 { anyHTTP200 = true }
-                        priorityItems.append(contentsOf: filtered)
-                        lock.unlock()
-                        group.leave()
-                        return
-                    }
-                    let cleanChannel = seed.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let fallbackQuery = (!cleanChannel.isEmpty && cleanChannel.lowercased() != "youtube")
-                        ? cleanChannel
-                        : seed.title
-                    self.performSearchRequest(query: fallbackQuery) { searchItems, searchOK in
-                        lock.lock()
-                        if ok200 || searchOK { anyHTTP200 = true }
-                        var combined = filtered
-                        var seen = Set(combined.map { $0.videoId })
-                        for item in searchItems where !seedIds.contains(item.videoId) && !seen.contains(item.videoId) {
-                            seen.insert(item.videoId)
-                            combined.append(item)
-                        }
-                        priorityItems.append(contentsOf: combined)
-                        lock.unlock()
-                        group.leave()
-                    }
+                    lock.lock()
+                    if ok200 { anyHTTP200 = true }
+                    priorityItems.append(contentsOf: filtered)
+                    lock.unlock()
+                    group.leave()
                 }
             }
         }
@@ -529,13 +603,34 @@ final class IPodVideoLibrary {
             var finalFeed: [IPodVideoItem] = []
             var seenIds = Set<String>()
 
-            if !priorityItems.isEmpty {
-                let shuffledPriority = priorityItems.shuffled()
-                let priorityCap = 22
-                for item in shuffledPriority where !seenIds.contains(item.videoId) {
+            // Round-robin newest unwatched videos from favorite channels at the very top of Home feed
+            if !favoriteChannels.isEmpty {
+                var depth = 0
+                while depth < 4 && finalFeed.count < 20 {
+                    var addedAtDepth = false
+                    for cIdx in 0..<favoriteChannels.count {
+                        if let list = channelQueuesByIdx[cIdx], depth < list.count {
+                            let item = list[depth]
+                            if !seenIds.contains(item.videoId) {
+                                seenIds.insert(item.videoId)
+                                finalFeed.append(item)
+                                addedAtDepth = true
+                                if finalFeed.count >= 20 { break }
+                            }
+                        }
+                    }
+                    if !addedAtDepth { break }
+                    depth += 1
+                }
+            }
+
+            let unwatchedPriority = priorityItems.filter { !watchedIds.contains($0.videoId) }
+            let priorityPool = unwatchedPriority.isEmpty ? priorityItems : unwatchedPriority
+            if !priorityPool.isEmpty {
+                for item in priorityPool.shuffled() where !seenIds.contains(item.videoId) {
                     seenIds.insert(item.videoId)
                     finalFeed.append(item)
-                    if finalFeed.count >= priorityCap { break }
+                    if finalFeed.count >= 28 { break }
                 }
             }
 
@@ -722,26 +817,92 @@ final class IPodVideoLibrary {
         }.resume()
     }
 
-    private func parseVideoItems(from root: Any) -> [IPodVideoItem] {
+    private func fetchChannelLatestVideos(
+        channel: FavoriteChannelSeed,
+        completion: @escaping ([IPodVideoItem], Bool) -> Void
+    ) {
+        if let cid = channel.channelId, cid.hasPrefix("UC"),
+           let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/browse?prettyPrint=false") {
+            let payload: [String: Any] = [
+                "context": [
+                    "client": [
+                        "clientName": "WEB",
+                        "clientVersion": "2.20250312.04.00",
+                        "hl": "id",
+                        "gl": "ID"
+                    ]
+                ],
+                "browseId": cid,
+                "params": "EgZ2aWRlb3PyBgQKAjoA"
+            ]
+            var request = URLRequest(url: endpoint)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 10.0
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+                forHTTPHeaderField: "User-Agent"
+            )
+            request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+            session.dataTask(with: request) { [weak self] data, response, error in
+                guard let self = self else {
+                    completion([], false)
+                    return
+                }
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if error == nil, status == 200, let data = data,
+                   let json = try? JSONSerialization.jsonObject(with: data) {
+                    let parsed = self.parseVideoItems(
+                        from: json,
+                        defaultChannelName: channel.channelName,
+                        defaultChannelId: cid
+                    )
+                    if !parsed.isEmpty {
+                        completion(parsed, true)
+                        return
+                    }
+                }
+                self.performSearchRequest(query: channel.channelName) { items, ok200 in
+                    let targetLower = channel.channelName.lowercased()
+                    let filtered = items.filter { $0.channelName.lowercased() == targetLower }
+                    completion(filtered.isEmpty ? items : filtered, ok200)
+                }
+            }.resume()
+            return
+        }
+
+        performSearchRequest(query: channel.channelName) { items, ok200 in
+            let targetLower = channel.channelName.lowercased()
+            let filtered = items.filter { $0.channelName.lowercased() == targetLower }
+            completion(filtered.isEmpty ? items : filtered, ok200)
+        }
+    }
+
+    private func parseVideoItems(
+        from root: Any,
+        defaultChannelName: String? = nil,
+        defaultChannelId: String? = nil
+    ) -> [IPodVideoItem] {
         var results: [IPodVideoItem] = []
         var seenIds = Set<String>()
 
         func traverse(_ node: Any) {
             if let dict = node as? [String: Any] {
                 if let vr = dict["videoRenderer"] as? [String: Any],
-                   let parsed = parseVideoRenderer(vr),
+                   let parsed = parseVideoRenderer(vr, defaultChannelName: defaultChannelName, defaultChannelId: defaultChannelId),
                    !seenIds.contains(parsed.videoId) {
                     seenIds.insert(parsed.videoId)
                     results.append(parsed)
                 }
                 if let cvr = dict["compactVideoRenderer"] as? [String: Any],
-                   let parsed = parseVideoRenderer(cvr),
+                   let parsed = parseVideoRenderer(cvr, defaultChannelName: defaultChannelName, defaultChannelId: defaultChannelId),
                    !seenIds.contains(parsed.videoId) {
                     seenIds.insert(parsed.videoId)
                     results.append(parsed)
                 }
                 if let lvm = dict["lockupViewModel"] as? [String: Any],
-                   let parsed = parseLockupViewModel(lvm),
+                   let parsed = parseLockupViewModel(lvm, defaultChannelName: defaultChannelName, defaultChannelId: defaultChannelId),
                    !seenIds.contains(parsed.videoId) {
                     seenIds.insert(parsed.videoId)
                     results.append(parsed)
@@ -760,7 +921,11 @@ final class IPodVideoLibrary {
         return Array(results.prefix(40))
     }
 
-    private func parseVideoRenderer(_ vr: [String: Any]) -> IPodVideoItem? {
+    private func parseVideoRenderer(
+        _ vr: [String: Any],
+        defaultChannelName: String? = nil,
+        defaultChannelId: String? = nil
+    ) -> IPodVideoItem? {
         guard let vid = vr["videoId"] as? String, !vid.isEmpty else { return nil }
         if vr["upcomingEventData"] != nil { return nil }
 
@@ -770,8 +935,14 @@ final class IPodVideoLibrary {
         let rawChannel = extractText(from: vr["ownerText"])
             ?? extractText(from: vr["longBylineText"])
             ?? extractText(from: vr["shortBylineText"])
+            ?? defaultChannelName
             ?? "YouTube"
         let channel = rawChannel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let extractedChannelId = extractBrowseId(from: vr["ownerText"])
+            ?? extractBrowseId(from: vr["longBylineText"])
+            ?? extractBrowseId(from: vr["shortBylineText"])
+            ?? extractBrowseId(from: vr["channelThumbnailSupportedRenderers"])
+            ?? defaultChannelId
 
         let lengthStr = extractText(from: vr["lengthText"]) ?? ""
         let duration = parseDurationText(lengthStr)
@@ -786,12 +957,17 @@ final class IPodVideoLibrary {
             videoId: vid,
             title: title,
             channelName: channel.isEmpty ? "YouTube" : channel,
+            channelId: extractedChannelId,
             duration: duration,
             thumbnailURL: thumbURL
         )
     }
 
-    private func parseLockupViewModel(_ lvm: [String: Any]) -> IPodVideoItem? {
+    private func parseLockupViewModel(
+        _ lvm: [String: Any],
+        defaultChannelName: String? = nil,
+        defaultChannelId: String? = nil
+    ) -> IPodVideoItem? {
         guard let vid = lvm["contentId"] as? String, vid.count == 11 else { return nil }
         guard let metaWrapper = lvm["metadata"] as? [String: Any],
               let lockupMeta = metaWrapper["lockupMetadataViewModel"] as? [String: Any],
@@ -801,7 +977,7 @@ final class IPodVideoLibrary {
             return nil
         }
 
-        var channelName = "YouTube"
+        var channelName = defaultChannelName ?? "YouTube"
         if let metaInner = lockupMeta["metadata"] as? [String: Any],
            let cmvm = metaInner["contentMetadataViewModel"] as? [String: Any],
            let rows = cmvm["metadataRows"] as? [[String: Any]],
@@ -813,6 +989,7 @@ final class IPodVideoLibrary {
            !chan.isEmpty {
             channelName = chan
         }
+        let extractedChannelId = extractBrowseId(from: lockupMeta) ?? defaultChannelId
 
         var duration: TimeInterval = 0
         var isLive = false
@@ -860,9 +1037,31 @@ final class IPodVideoLibrary {
             videoId: vid,
             title: title,
             channelName: channelName,
+            channelId: extractedChannelId,
             duration: duration,
             thumbnailURL: thumbURL
         )
+    }
+
+    private func extractBrowseId(from anyValue: Any?) -> String? {
+        guard let anyValue = anyValue else { return nil }
+        if let dict = anyValue as? [String: Any] {
+            if let bid = dict["browseId"] as? String, bid.hasPrefix("UC") {
+                return bid
+            }
+            for v in dict.values {
+                if let found = extractBrowseId(from: v) {
+                    return found
+                }
+            }
+        } else if let arr = anyValue as? [Any] {
+            for item in arr {
+                if let found = extractBrowseId(from: item) {
+                    return found
+                }
+            }
+        }
+        return nil
     }
 
     private func extractAllBadgeText(from vr: [String: Any]) -> String {
@@ -1275,9 +1474,12 @@ final class IPodVideoLibrary {
     }
 
     private static func selectDefaultProgressiveCandidate(from candidates: [ProgressiveCandidate]) -> ProgressiveCandidate? {
-        let underOrEqual480 = candidates.filter { $0.height <= 480 }
-        if let bestUnder480 = underOrEqual480.last {
-            return bestUnder480
+        if let exact360 = candidates.last(where: { $0.height == 360 }) {
+            return exact360
+        }
+        let underOrEqual360 = candidates.filter { $0.height <= 360 }
+        if let bestUnder360 = underOrEqual360.last {
+            return bestUnder360
         }
         return candidates.first
     }
@@ -1462,21 +1664,27 @@ final class IPodVideoLibrary {
     }
 
     private static func selectDefaultPortraitQuality(from options: [IPodVideoQualityOption]) -> IPodVideoQualityOption {
-        if let exact480 = options.first(where: { $0.height == 480 }) {
-            return exact480
+        if let exact360 = options.first(where: { $0.height == 360 }) {
+            return exact360
         }
-        let nonZeroUnder480 = options
-            .filter { $0.height > 0 && $0.height <= 480 }
+        let nonZeroUnder360 = options
+            .filter { $0.height > 0 && $0.height <= 360 }
             .sorted { $0.height > $1.height }
-        if let best = nonZeroUnder480.first {
+        if let best = nonZeroUnder360.first {
             return best
         }
+        let positiveNonZero = options
+            .filter { $0.height > 0 }
+            .sorted { $0.height < $1.height }
+        if let smallest = positiveNonZero.first {
+            return smallest
+        }
         return options.first ?? IPodVideoQualityOption(
-            id: "480p",
-            label: "480p",
-            height: 480,
-            maxSize: CGSize(width: 854, height: 480),
-            peakBitRate: 950_000,
+            id: "360p",
+            label: "360p",
+            height: 360,
+            maxSize: CGSize(width: 640, height: 360),
+            peakBitRate: 0,
             directURL: nil,
             userAgent: nil
         )

@@ -2400,6 +2400,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let downloadStatusButton = IPodDownloadStatusButton()
     private var isCurrentTrackStreaming = false
     private let portraitVideoContainer = UIView()
+    private let videoPosterImageView = UIImageView()
     let portraitVideoLayer = AVPlayerLayer()
     private let audioOnlyIconView = UIImageView()
     private let videoLoadingSpinner = UIActivityIndicatorView(style: .white)
@@ -2519,6 +2520,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         tableView.delegate = self
         tableView.register(IPodMenuCell.self, forCellReuseIdentifier: "IPodCell")
         tableView.rowHeight = 40
+        tableView.estimatedRowHeight = 0
+        tableView.estimatedSectionHeaderHeight = 0
+        tableView.estimatedSectionFooterHeight = 0
+        if #available(iOS 11.0, *) {
+            tableView.contentInsetAdjustmentBehavior = .never
+        }
         tableView.separatorStyle = .none
         tableView.backgroundColor = .clear
         tableView.isUserInteractionEnabled = false
@@ -2654,9 +2661,16 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         portraitVideoContainer.translatesAutoresizingMaskIntoConstraints = false
         nowPlayingContainer.addSubview(portraitVideoContainer)
 
+        videoPosterImageView.contentMode = .scaleAspectFill
+        videoPosterImageView.clipsToBounds = true
+        videoPosterImageView.alpha = 0.0
+        videoPosterImageView.isUserInteractionEnabled = false
+        videoPosterImageView.translatesAutoresizingMaskIntoConstraints = false
+        portraitVideoContainer.addSubview(videoPosterImageView)
+
         portraitVideoLayer.videoGravity = .resizeAspect
-        portraitVideoLayer.backgroundColor = UIColor.black.cgColor
-        portraitVideoContainer.layer.addSublayer(portraitVideoLayer)
+        portraitVideoLayer.backgroundColor = UIColor.clear.cgColor
+        portraitVideoContainer.layer.insertSublayer(portraitVideoLayer, above: videoPosterImageView.layer)
 
         audioOnlyIconView.image = makeAudioOnlyHeadphonesIcon(size: CGSize(width: 52, height: 52))
         audioOnlyIconView.contentMode = .scaleAspectFit
@@ -2864,7 +2878,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             tableView.topAnchor.constraint(equalTo: headerBar.bottomAnchor, constant: 6),
             tableView.leadingAnchor.constraint(equalTo: leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            tableView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
 
             coverFlowContainer.topAnchor.constraint(equalTo: headerBar.bottomAnchor),
             coverFlowContainer.leadingAnchor.constraint(equalTo: leadingAnchor),
@@ -2949,6 +2963,11 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             videoLoadingSpinner.centerYAnchor.constraint(equalTo: portraitVideoContainer.centerYAnchor),
             videoLoadingSpinner.widthAnchor.constraint(equalToConstant: 24),
             videoLoadingSpinner.heightAnchor.constraint(equalToConstant: 24),
+
+            videoPosterImageView.topAnchor.constraint(equalTo: portraitVideoContainer.topAnchor),
+            videoPosterImageView.bottomAnchor.constraint(equalTo: portraitVideoContainer.bottomAnchor),
+            videoPosterImageView.leadingAnchor.constraint(equalTo: portraitVideoContainer.leadingAnchor),
+            videoPosterImageView.trailingAnchor.constraint(equalTo: portraitVideoContainer.trailingAnchor),
 
             audioOnlyIconView.centerXAnchor.constraint(equalTo: portraitVideoContainer.centerXAnchor),
             audioOnlyIconView.centerYAnchor.constraint(equalTo: portraitVideoContainer.centerYAnchor),
@@ -3897,7 +3916,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         guard bounds.height > 80 else { return 40 }
         let available = bounds.height - 40.0
         let scale = window?.screen.scale ?? UIScreen.main.scale
-        return max(40.0, (available / 5.0 * scale).rounded() / scale)
+        return max(36.0, floor((available / 5.0) * scale) / scale)
     }
 
     private func updateMenuRowHeightIfNeeded() {
@@ -3906,6 +3925,59 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             tableView.rowHeight = target
             if !tableView.isHidden && !rows.isEmpty {
                 tableView.reloadData()
+                alignMenuScrollToSelection(animated: false)
+            }
+        }
+    }
+
+    private func reconfigureVisibleMenuCells() {
+        for cell in tableView.visibleCells {
+            guard let ip = tableView.indexPath(for: cell),
+                  rows.indices.contains(ip.row),
+                  let menuCell = cell as? IPodMenuCell else { continue }
+            menuCell.configure(
+                row: rows[ip.row],
+                isSelected: ip.row == selectedIndex,
+                isModernSettings: isModernSettingsMenu,
+                theme: theme
+            )
+        }
+    }
+
+    private func alignMenuScrollToSelection(animated: Bool) {
+        guard !rows.isEmpty, tableView.bounds.height > 10 else { return }
+        let rowH = tableView.rowHeight
+        let visH = tableView.bounds.height
+        let contentH = CGFloat(rows.count) * rowH
+        let maxY = max(0, contentH - visH)
+        let rowTop = CGFloat(selectedIndex) * rowH
+        let rowBottom = rowTop + rowH
+        let curY = tableView.contentOffset.y
+
+        var targetY: CGFloat? = nil
+        if rowTop < curY - 0.5 {
+            targetY = max(0, rowTop)
+        } else if rowBottom > curY + visH + 0.5 {
+            targetY = min(maxY, rowBottom - visH)
+        } else if curY > maxY + 0.5 {
+            targetY = maxY
+        }
+
+        if let nextY = targetY {
+            if animated {
+                UIView.animate(
+                    withDuration: 0.13,
+                    delay: 0,
+                    options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState],
+                    animations: {
+                        self.tableView.contentOffset = CGPoint(x: 0, y: nextY)
+                    },
+                    completion: { _ in
+                        self.reconfigureVisibleMenuCells()
+                    }
+                )
+            } else {
+                tableView.contentOffset = CGPoint(x: 0, y: nextY)
             }
         }
     }
@@ -3933,9 +4005,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         tableView.isHidden = false
         tableView.reloadData()
         tableView.layoutIfNeeded()
-        if !rows.isEmpty {
-            tableView.scrollToRow(at: IndexPath(row: self.selectedIndex, section: 0), at: .none, animated: false)
-        }
+        alignMenuScrollToSelection(animated: false)
+        reconfigureVisibleMenuCells()
         performMenuSlideTransition(incomingView: tableView, snapshot: outgoingSnapshot, direction: transitionDirection)
     }
 
@@ -4235,15 +4306,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             addSubview(exitSnap)
             coverCollectionView.alpha = 0.0
             coverCaptionStack.alpha = 0.0
-            coverFlowContainer.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
             UIView.animate(
-                withDuration: 0.26,
+                withDuration: 0.22,
                 delay: 0,
                 options: [.curveEaseOut, .beginFromCurrentState],
                 animations: {
                     exitSnap.alpha = 0.0
-                    exitSnap.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
-                    self.coverFlowContainer.transform = .identity
                     self.coverCollectionView.alpha = 1.0
                     self.coverCaptionStack.alpha = 1.0
                 },
@@ -4622,8 +4690,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         let next = min(max(0, selectedIndex + delta), rows.count - 1)
         if next != selectedIndex {
             selectedIndex = next
-            tableView.reloadData()
-            tableView.scrollToRow(at: IndexPath(row: selectedIndex, section: 0), at: .none, animated: false)
+            reconfigureVisibleMenuCells()
+            alignMenuScrollToSelection(animated: true)
+            reconfigureVisibleMenuCells()
         }
     }
 
@@ -4798,11 +4867,20 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
     func setVideoBuffering(_ buffering: Bool) {
         if buffering && isVideoTrackActive && !isVideoAudioOnlyActive {
+            portraitVideoContainer.bringSubviewToFront(videoLoadingSpinner)
             videoLoadingSpinner.isHidden = false
             videoLoadingSpinner.startAnimating()
+            if videoPosterImageView.image != nil {
+                videoPosterImageView.alpha = 0.42
+            }
         } else {
             videoLoadingSpinner.stopAnimating()
             videoLoadingSpinner.isHidden = true
+            if videoPosterImageView.alpha > 0.01 {
+                UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                    self.videoPosterImageView.alpha = 0.0
+                }
+            }
         }
     }
 
@@ -4904,6 +4982,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         artworkView.image = image
         artworkReflectionView.image = image
         cdDiscView.updateArtwork(image)
+        if isVideoTrackActive {
+            videoPosterImageView.image = image
+            if videoLoadingSpinner.isAnimating && !isVideoAudioOnlyActive {
+                videoPosterImageView.alpha = 0.42
+            }
+        }
         onActiveCoverImageChanged?(image)
     }
 
@@ -4983,9 +5067,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             : nil
         let previousArtworkImage = artworkView.image
         let isSwitchingTrackInPlace = wasNowPlaying && !wasCoverFlow && !shouldSlideFromMenu && transitionDirection != 0 && lastDisplayedTrackId != nil && lastDisplayedTrackId != track.id
-        let outgoingVideoFrameSnapshot = (isSwitchingTrackInPlace && isNextTrackVideo)
-            ? portraitVideoContainer.snapshotView(afterScreenUpdates: false)
-            : nil
 
         let wasPreRetracted = cdRetractedBeforeTrackChange
         cdRetractedBeforeTrackChange = false
@@ -5043,6 +5124,13 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             }
             updateCDDiscSpinState()
         }
+        if isVideoTrackActive {
+            videoPosterImageView.image = track.artworkImage
+            videoPosterImageView.alpha = (!isVideoAudioOnlyActive && track.artworkImage != nil) ? 0.42 : 0.0
+        } else {
+            videoPosterImageView.image = nil
+            videoPosterImageView.alpha = 0.0
+        }
         onActiveCoverImageChanged?(track.artworkImage)
 
         if animateFromCoverFlow && wasCoverFlow && isVideoTrackActive {
@@ -5051,30 +5139,28 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 snap.frame = nowPlayingContainer.frame
                 addSubview(snap)
                 UIView.animate(
-                    withDuration: 0.24,
+                    withDuration: 0.20,
                     delay: 0,
                     options: [.curveEaseOut, .beginFromCurrentState],
                     animations: {
                         snap.alpha = 0.0
-                        snap.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
                     },
                     completion: { _ in
                         snap.removeFromSuperview()
                     }
                 )
             }
-            portraitVideoContainer.transform = CGAffineTransform(scaleX: 0.93, y: 0.93)
+            portraitVideoContainer.transform = .identity
             portraitVideoContainer.alpha = 0.0
             videoTitleLabel.alpha = 0.0
             progressTouchArea.alpha = 0.0
             elapsedLabel.alpha = 0.0
             remainingLabel.alpha = 0.0
             UIView.animate(
-                withDuration: 0.28,
+                withDuration: 0.22,
                 delay: 0,
                 options: [.curveEaseOut, .beginFromCurrentState],
                 animations: {
-                    self.portraitVideoContainer.transform = .identity
                     self.portraitVideoContainer.alpha = 1.0
                     self.videoTitleLabel.alpha = 1.0
                     self.progressTouchArea.alpha = 1.0
@@ -5154,30 +5240,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             suppressNextOutgoingArtworkSnapshot = false
             nowPlayingContainer.layoutIfNeeded()
 
-            if let outSnap = outgoingVideoFrameSnapshot {
-                outSnap.frame = portraitVideoContainer.frame
-                nowPlayingContainer.insertSubview(outSnap, aboveSubview: portraitVideoContainer)
-                UIView.animate(
-                    withDuration: 0.20,
-                    delay: 0,
-                    options: [.curveEaseIn, .beginFromCurrentState],
-                    animations: {
-                        outSnap.transform = CGAffineTransform(translationX: -dir * 26.0, y: 0).scaledBy(x: 0.94, y: 0.94)
-                        outSnap.alpha = 0.0
-                    },
-                    completion: { _ in
-                        outSnap.removeFromSuperview()
-                    }
-                )
-            }
-
-            portraitVideoContainer.transform = CGAffineTransform(translationX: dir * 26.0, y: 0).scaledBy(x: 0.94, y: 0.94)
-            portraitVideoContainer.alpha = 0.0
-            videoTitleLabel.transform = CGAffineTransform(translationX: dir * 16.0, y: 0)
-            videoTitleLabel.alpha = 0.0
+            portraitVideoContainer.layer.removeAllAnimations()
+            videoTitleLabel.layer.removeAllAnimations()
+            portraitVideoContainer.transform = CGAffineTransform(translationX: dir * 18.0, y: 0)
+            portraitVideoContainer.alpha = 0.25
+            videoTitleLabel.transform = CGAffineTransform(translationX: dir * 12.0, y: 0)
+            videoTitleLabel.alpha = 0.25
             UIView.animate(
-                withDuration: 0.26,
-                delay: 0.02,
+                withDuration: 0.20,
+                delay: 0,
                 options: [.curveEaseOut, .beginFromCurrentState],
                 animations: {
                     self.portraitVideoContainer.transform = .identity
