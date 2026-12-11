@@ -1,4 +1,5 @@
 import UIKit
+import AVFoundation
 import Network
 import Darwin
 
@@ -247,10 +248,15 @@ class IPodCoverFlowCell: UICollectionViewCell {
     private let reflectionMask = CAGradientLayer()
     private let selectionDimView = UIView()
     private let selectionCheckBadge = UIImageView()
+    private let videoBadgeContainer = UIView()
+    private let videoBadgeStack = UIStackView()
+    private let videoBadgeIconView = UIImageView()
+    private let videoBadgeLabel = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+        isUserInteractionEnabled = false
         clipsToBounds = false
 
         coverImageView.contentMode = .scaleAspectFill
@@ -275,6 +281,32 @@ class IPodCoverFlowCell: UICollectionViewCell {
         selectionCheckBadge.layer.shadowOffset = CGSize(width: 0, height: 1.5)
         selectionCheckBadge.translatesAutoresizingMaskIntoConstraints = false
         coverImageView.addSubview(selectionCheckBadge)
+
+        videoBadgeContainer.isHidden = true
+        videoBadgeContainer.layer.cornerRadius = 4.0
+        videoBadgeContainer.clipsToBounds = true
+        videoBadgeContainer.translatesAutoresizingMaskIntoConstraints = false
+        coverImageView.addSubview(videoBadgeContainer)
+
+        videoBadgeStack.axis = .horizontal
+        videoBadgeStack.alignment = .center
+        videoBadgeStack.spacing = 2.5
+        videoBadgeStack.translatesAutoresizingMaskIntoConstraints = false
+        videoBadgeContainer.addSubview(videoBadgeStack)
+
+        videoBadgeIconView.image = makeLiveBroadcastIcon(size: CGSize(width: 11, height: 9))
+        videoBadgeIconView.contentMode = .scaleAspectFit
+        videoBadgeIconView.tintColor = .white
+        videoBadgeIconView.isHidden = true
+        videoBadgeIconView.translatesAutoresizingMaskIntoConstraints = false
+        videoBadgeIconView.widthAnchor.constraint(equalToConstant: 11).isActive = true
+        videoBadgeIconView.heightAnchor.constraint(equalToConstant: 9).isActive = true
+        videoBadgeStack.addArrangedSubview(videoBadgeIconView)
+
+        videoBadgeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .bold)
+        videoBadgeLabel.textColor = .white
+        videoBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        videoBadgeStack.addArrangedSubview(videoBadgeLabel)
 
         reflectionClipView.clipsToBounds = true
         reflectionClipView.isUserInteractionEnabled = false
@@ -315,6 +347,14 @@ class IPodCoverFlowCell: UICollectionViewCell {
             selectionCheckBadge.widthAnchor.constraint(equalToConstant: 30),
             selectionCheckBadge.heightAnchor.constraint(equalToConstant: 30),
 
+            videoBadgeContainer.trailingAnchor.constraint(equalTo: coverImageView.trailingAnchor, constant: -5),
+            videoBadgeContainer.bottomAnchor.constraint(equalTo: coverImageView.bottomAnchor, constant: -5),
+
+            videoBadgeStack.topAnchor.constraint(equalTo: videoBadgeContainer.topAnchor, constant: 2),
+            videoBadgeStack.bottomAnchor.constraint(equalTo: videoBadgeContainer.bottomAnchor, constant: -2),
+            videoBadgeStack.leadingAnchor.constraint(equalTo: videoBadgeContainer.leadingAnchor, constant: 4.5),
+            videoBadgeStack.trailingAnchor.constraint(equalTo: videoBadgeContainer.trailingAnchor, constant: -4.5),
+
             reflectionClipView.topAnchor.constraint(equalTo: coverImageView.bottomAnchor, constant: 1),
             reflectionClipView.centerXAnchor.constraint(equalTo: coverImageView.centerXAnchor),
             reflectionClipView.widthAnchor.constraint(equalToConstant: 100),
@@ -343,6 +383,9 @@ class IPodCoverFlowCell: UICollectionViewCell {
         selectionCheckBadge.isHidden = true
         selectionCheckBadge.alpha = 0.0
         selectionCheckBadge.transform = .identity
+        videoBadgeContainer.isHidden = true
+        videoBadgeIconView.isHidden = true
+        videoBadgeLabel.text = nil
     }
 
     override func layoutSubviews() {
@@ -379,7 +422,10 @@ class IPodCoverFlowCell: UICollectionViewCell {
         image: UIImage?,
         showReflection: Bool = true,
         isPickerSelected: Bool = false,
-        accentColor: UIColor = .systemBlue
+        accentColor: UIColor = .systemBlue,
+        videoBadgeText: String? = nil,
+        isLiveBadge: Bool = false,
+        liveBadgeColor: UIColor = .systemBlue
     ) {
         contentView.transform = .identity
         contentView.alpha = 1.0
@@ -395,6 +441,26 @@ class IPodCoverFlowCell: UICollectionViewCell {
         reflectionImageView.transform = CGAffineTransform(scaleX: 1.0, y: -1.0)
         reflectionImageView.image = showReflection ? image : nil
         setSelectionOverlay(isSelected: isPickerSelected, accentColor: accentColor, animated: false)
+
+        if let badgeText = videoBadgeText, !badgeText.isEmpty {
+            videoBadgeContainer.isHidden = false
+            videoBadgeLabel.text = badgeText
+            if isLiveBadge {
+                videoBadgeIconView.isHidden = false
+                videoBadgeContainer.backgroundColor = liveBadgeColor
+                videoBadgeContainer.layer.cornerRadius = 4.5
+                videoBadgeLabel.font = UIFont.systemFont(ofSize: 8.5, weight: .heavy)
+            } else {
+                videoBadgeIconView.isHidden = true
+                videoBadgeContainer.backgroundColor = UIColor.black.withAlphaComponent(0.76)
+                videoBadgeContainer.layer.cornerRadius = 3.5
+                videoBadgeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .bold)
+            }
+        } else {
+            videoBadgeContainer.isHidden = true
+            videoBadgeIconView.isHidden = true
+            videoBadgeLabel.text = nil
+        }
     }
 
     func setSelectionOverlay(isSelected: Bool, accentColor: UIColor, animated: Bool) {
@@ -469,6 +535,39 @@ class IPodCoverFlowCell: UICollectionViewCell {
         return UIGraphicsGetImageFromCurrentImageContext()
     }
 
+    private func makeLiveBroadcastIcon(size: CGSize) -> UIImage? {
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        defer { UIGraphicsEndImageContext() }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
+
+        let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+        ctx.setFillColor(UIColor.white.cgColor)
+        ctx.fillEllipse(in: CGRect(x: center.x - 1.25, y: center.y - 1.25, width: 2.5, height: 2.5))
+
+        ctx.setStrokeColor(UIColor.white.cgColor)
+        ctx.setLineWidth(1.15)
+        ctx.setLineCap(.round)
+
+        let innerR: CGFloat = 2.9
+        let outerR: CGFloat = 4.6
+        let innerSpan: CGFloat = 0.65
+        let outerSpan: CGFloat = 0.78
+
+        // Right arcs
+        ctx.addArc(center: center, radius: innerR, startAngle: -innerSpan, endAngle: innerSpan, clockwise: false)
+        ctx.strokePath()
+        ctx.addArc(center: center, radius: outerR, startAngle: -outerSpan, endAngle: outerSpan, clockwise: false)
+        ctx.strokePath()
+
+        // Left arcs
+        ctx.addArc(center: center, radius: innerR, startAngle: .pi - innerSpan, endAngle: .pi + innerSpan, clockwise: false)
+        ctx.strokePath()
+        ctx.addArc(center: center, radius: outerR, startAngle: .pi - outerSpan, endAngle: .pi + outerSpan, clockwise: false)
+        ctx.strokePath()
+
+        return UIGraphicsGetImageFromCurrentImageContext()?.withRenderingMode(.alwaysTemplate)
+    }
+
     required init?(coder: NSCoder) { fatalError() }
 }
 
@@ -479,6 +578,7 @@ final class IPodCircularLoadingView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+        isUserInteractionEnabled = false
         isUserInteractionEnabled = false
 
         trackLayer.fillColor = UIColor.clear.cgColor
@@ -541,6 +641,7 @@ final class IPodDownloadStatusButton: UIControl {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+        isUserInteractionEnabled = false
 
         iconImageView.contentMode = .scaleAspectFit
         iconImageView.isUserInteractionEnabled = false
@@ -580,9 +681,9 @@ final class IPodDownloadStatusButton: UIControl {
     }
 
     private func renderState() {
+        isUserInteractionEnabled = false
         switch currentState {
         case .notDownloaded:
-            isUserInteractionEnabled = true
             progressRing.isHidden = true
             progressRing.setProgress(0.0)
             iconImageView.isHidden = false
@@ -590,7 +691,6 @@ final class IPodDownloadStatusButton: UIControl {
             iconImageView.tintColor = currentTheme.secondaryText
 
         case .downloading(let progress):
-            isUserInteractionEnabled = true
             iconImageView.isHidden = true
             progressRing.isHidden = false
             let ringColor = currentTheme == .obsidian ? UIColor.white : currentTheme.highlightTop
@@ -598,7 +698,6 @@ final class IPodDownloadStatusButton: UIControl {
             progressRing.setProgress(CGFloat(progress))
 
         case .downloaded:
-            isUserInteractionEnabled = false
             progressRing.isHidden = true
             progressRing.setProgress(0.0)
             iconImageView.isHidden = false
@@ -676,7 +775,6 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
     private let titleLabel = UILabel()
     private let messageLabel = UILabel()
     private let textField = UITextField()
-    private let clearTextButton = UIButton(type: .system)
     private let listTableView = UITableView()
     private let actionsStack = UIStackView()
     private let hintLabel = UILabel()
@@ -706,10 +804,6 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
     required init?(coder: NSCoder) { fatalError() }
 
     private func setupUI() {
-        let backdropTap = UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap(_:)))
-        backdropTap.cancelsTouchesInView = false
-        addGestureRecognizer(backdropTap)
-
         cardView.layer.cornerRadius = 11
         cardView.layer.borderWidth = 1.0
         cardView.layer.shadowColor = UIColor.black.cgColor
@@ -742,16 +836,8 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         textField.enablesReturnKeyAutomatically = false
         textField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 9, height: 32))
         textField.leftViewMode = .always
-
-        let rightWrap = UIView(frame: CGRect(x: 0, y: 0, width: 30, height: 32))
-        clearTextButton.frame = CGRect(x: 4, y: 7, width: 18, height: 18)
-        clearTextButton.setImage(makeClearCircleIcon(size: CGSize(width: 16, height: 16)), for: .normal)
-        clearTextButton.isHidden = true
-        clearTextButton.addTarget(self, action: #selector(handleClearTextTap), for: .touchUpInside)
-        rightWrap.addSubview(clearTextButton)
-        textField.rightView = rightWrap
+        textField.rightView = UIView(frame: CGRect(x: 0, y: 0, width: 9, height: 32))
         textField.rightViewMode = .always
-        textField.addTarget(self, action: #selector(handleTextFieldChanged), for: .editingChanged)
 
         textField.delegate = self
         textField.translatesAutoresizingMaskIntoConstraints = false
@@ -808,7 +894,6 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             textField.backgroundColor = UIColor(white: 1.0, alpha: 0.14)
             textField.layer.borderColor = UIColor(white: 1.0, alpha: 0.22).cgColor
             textField.keyboardAppearance = .dark
-            clearTextButton.tintColor = UIColor(white: 0.74, alpha: 1.0)
             listTableView.backgroundColor = UIColor(white: 1.0, alpha: 0.05)
             listTableView.layer.borderColor = UIColor(white: 1.0, alpha: 0.12).cgColor
         case .sandstone:
@@ -817,7 +902,6 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             textField.backgroundColor = UIColor(red: 0.93, green: 0.88, blue: 0.78, alpha: 0.85)
             textField.layer.borderColor = theme.highlightTop.withAlphaComponent(0.28).cgColor
             textField.keyboardAppearance = .light
-            clearTextButton.tintColor = theme.secondaryText.withAlphaComponent(0.85)
             listTableView.backgroundColor = UIColor(red: 0.94, green: 0.89, blue: 0.80, alpha: 0.75)
             listTableView.layer.borderColor = theme.highlightTop.withAlphaComponent(0.24).cgColor
         case .glacier:
@@ -826,7 +910,6 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             textField.backgroundColor = UIColor(white: 0.94, alpha: 1.0)
             textField.layer.borderColor = UIColor(white: 0.0, alpha: 0.10).cgColor
             textField.keyboardAppearance = .light
-            clearTextButton.tintColor = theme.secondaryText.withAlphaComponent(0.85)
             listTableView.backgroundColor = UIColor(white: 0.95, alpha: 1.0)
             listTableView.layer.borderColor = UIColor(white: 0.0, alpha: 0.10).cgColor
         }
@@ -866,7 +949,6 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         onWheelConfirmHandler = nil
         textField.isHidden = false
         textField.text = initialText
-        clearTextButton.isHidden = initialText.isEmpty
         textField.placeholder = placeholder.isEmpty ? nil : placeholder
         textField.returnKeyType = returnKeyType
         textField.enablesReturnKeyAutomatically = false
@@ -1141,37 +1223,6 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         executeAction(at: sender.tag)
     }
 
-    @objc private func handleTextFieldChanged() {
-        clearTextButton.isHidden = (textField.text ?? "").isEmpty
-    }
-
-    @objc private func handleClearTextTap() {
-        textField.text = ""
-        clearTextButton.isHidden = true
-    }
-
-    private func makeClearCircleIcon(size: CGSize) -> UIImage? {
-        UIGraphicsBeginImageContextWithOptions(size, false, 0)
-        defer { UIGraphicsEndImageContext() }
-        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
-
-        let rect = CGRect(origin: .zero, size: size)
-        ctx.setFillColor(UIColor.white.cgColor)
-        ctx.fillEllipse(in: rect.insetBy(dx: 0.5, dy: 0.5))
-
-        ctx.setBlendMode(.clear)
-        ctx.setLineWidth(1.8)
-        ctx.setLineCap(.round)
-        let pad: CGFloat = size.width * 0.32
-        ctx.move(to: CGPoint(x: pad, y: pad))
-        ctx.addLine(to: CGPoint(x: size.width - pad, y: size.height - pad))
-        ctx.move(to: CGPoint(x: size.width - pad, y: pad))
-        ctx.addLine(to: CGPoint(x: pad, y: size.height - pad))
-        ctx.strokePath()
-
-        return UIGraphicsGetImageFromCurrentImageContext()?.withRenderingMode(.alwaysTemplate)
-    }
-
     private func executeAction(at index: Int) {
         guard actions.indices.contains(index) else { return }
         let action = actions[index]
@@ -1182,13 +1233,6 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         let inputText = hasTextField ? textField.text : nil
         dismiss(animated: true) {
             action.handler?(inputText)
-        }
-    }
-
-    @objc private func handleBackdropTap(_ gesture: UITapGestureRecognizer) {
-        let pt = gesture.location(in: self)
-        if !cardView.frame.contains(pt) {
-            dismiss(animated: true, notifyCancel: true)
         }
     }
 
@@ -1247,6 +1291,7 @@ final class IPodCDDiscView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+        isUserInteractionEnabled = false
         isUserInteractionEnabled = false
 
         spinnerContainer.backgroundColor = .clear
@@ -1443,6 +1488,7 @@ private final class IPodColorSwatchCell: UICollectionViewCell {
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
+        isUserInteractionEnabled = false
 
         ringView.layer.cornerRadius = 13.5
         ringView.layer.borderWidth = 2.0
@@ -1527,10 +1573,6 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
     required init?(coder: NSCoder) { fatalError() }
 
     private func setupUI() {
-        let backdropTap = UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap(_:)))
-        backdropTap.cancelsTouchesInView = false
-        addGestureRecognizer(backdropTap)
-
         cardView.layer.cornerRadius = 12
         cardView.layer.borderWidth = 1.0
         cardView.layer.shadowColor = UIColor.black.cgColor
@@ -1844,13 +1886,6 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         }
     }
 
-    @objc private func handleBackdropTap(_ gesture: UITapGestureRecognizer) {
-        let pt = gesture.location(in: self)
-        if !cardView.frame.contains(pt) {
-            dismiss(animated: true)
-        }
-    }
-
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         return presets.count
     }
@@ -2159,7 +2194,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     var onActiveCoverImageChanged: ((UIImage?) -> Void)?
-    var onDownloadButtonTapped: (() -> Void)?
 
     // Modern Seamless Status Bar
     private let headerBar = UIView()
@@ -2320,6 +2354,21 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let trackIndexLabel = UILabel()
     private let downloadStatusButton = IPodDownloadStatusButton()
     private var isCurrentTrackStreaming = false
+    private let portraitVideoContainer = UIView()
+    let portraitVideoLayer = AVPlayerLayer()
+    private let audioOnlyIconView = UIImageView()
+    private let videoLoadingSpinner = IPodCircularLoadingView()
+    private let videoTitleLabel = UILabel()
+    private let videoChannelLabel = UILabel()
+    private let videoBadgeLabel = UILabel()
+    private var portraitVideoWidthConstraint: NSLayoutConstraint!
+    private var portraitVideoHeightConstraint: NSLayoutConstraint!
+    private var portraitVideoCenterYConstraint: NSLayoutConstraint!
+    private var portraitVideoAspectRatio: CGFloat = 16.0 / 9.0
+    private var isPortraitVideoMetadataHidden = false
+    private var isVideoTrackActive = false
+    private var isVideoAudioOnlyActive = false
+    private var portraitVideoQualityText = "480p"
     private let lyricsContainerView = UIView()
     private let lyricsSlotsContainer = UIView()
     private let lyricStatusLabel = UILabel()
@@ -2548,9 +2597,56 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         nowPlayingContainer.addSubview(trackIndexLabel)
 
         downloadStatusButton.isHidden = true
+        downloadStatusButton.isUserInteractionEnabled = false
         downloadStatusButton.translatesAutoresizingMaskIntoConstraints = false
-        downloadStatusButton.addTarget(self, action: #selector(handleDownloadButtonTap), for: .touchUpInside)
         nowPlayingContainer.addSubview(downloadStatusButton)
+
+        portraitVideoContainer.backgroundColor = .black
+        portraitVideoContainer.layer.cornerRadius = 6
+        portraitVideoContainer.clipsToBounds = true
+        portraitVideoContainer.isHidden = true
+        portraitVideoContainer.isUserInteractionEnabled = false
+        portraitVideoContainer.translatesAutoresizingMaskIntoConstraints = false
+        nowPlayingContainer.addSubview(portraitVideoContainer)
+
+        portraitVideoLayer.videoGravity = .resizeAspect
+        portraitVideoLayer.backgroundColor = UIColor.black.cgColor
+        portraitVideoContainer.layer.addSublayer(portraitVideoLayer)
+
+        audioOnlyIconView.image = makeAudioOnlyHeadphonesIcon(size: CGSize(width: 52, height: 52))
+        audioOnlyIconView.contentMode = .scaleAspectFit
+        audioOnlyIconView.isHidden = true
+        audioOnlyIconView.isUserInteractionEnabled = false
+        audioOnlyIconView.translatesAutoresizingMaskIntoConstraints = false
+        portraitVideoContainer.addSubview(audioOnlyIconView)
+
+        videoLoadingSpinner.isHidden = true
+        videoLoadingSpinner.translatesAutoresizingMaskIntoConstraints = false
+        portraitVideoContainer.addSubview(videoLoadingSpinner)
+
+        videoTitleLabel.font = UIFont.systemFont(ofSize: 13.0, weight: .bold)
+        videoTitleLabel.numberOfLines = 1
+        videoTitleLabel.lineBreakMode = .byTruncatingTail
+        videoTitleLabel.isHidden = true
+        videoTitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        nowPlayingContainer.addSubview(videoTitleLabel)
+
+        videoChannelLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+        videoChannelLabel.numberOfLines = 1
+        videoChannelLabel.lineBreakMode = .byTruncatingTail
+        videoChannelLabel.isHidden = true
+        videoChannelLabel.translatesAutoresizingMaskIntoConstraints = false
+        nowPlayingContainer.addSubview(videoChannelLabel)
+
+        videoBadgeLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .bold)
+        videoBadgeLabel.layer.cornerRadius = 4
+        videoBadgeLabel.clipsToBounds = true
+        videoBadgeLabel.textAlignment = .center
+        videoBadgeLabel.isHidden = true
+        videoBadgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        videoBadgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        videoBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        nowPlayingContainer.addSubview(videoBadgeLabel)
 
         lyricsContainerView.clipsToBounds = true
         lyricsContainerView.isHidden = true
@@ -2577,12 +2673,16 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         elapsedLabel.text = "0:00"
         elapsedLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        elapsedLabel.adjustsFontSizeToFitWidth = true
+        elapsedLabel.minimumScaleFactor = 0.72
         elapsedLabel.translatesAutoresizingMaskIntoConstraints = false
         nowPlayingContainer.addSubview(elapsedLabel)
 
         remainingLabel.text = "-0:00"
         remainingLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
         remainingLabel.textAlignment = .right
+        remainingLabel.adjustsFontSizeToFitWidth = true
+        remainingLabel.minimumScaleFactor = 0.72
         remainingLabel.translatesAutoresizingMaskIntoConstraints = false
         nowPlayingContainer.addSubview(remainingLabel)
 
@@ -2780,6 +2880,45 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             downloadStatusButton.centerYAnchor.constraint(equalTo: trackIndexLabel.centerYAnchor),
             downloadStatusButton.widthAnchor.constraint(equalToConstant: 26),
             downloadStatusButton.heightAnchor.constraint(equalToConstant: 26),
+
+            portraitVideoContainer.centerXAnchor.constraint(equalTo: nowPlayingContainer.centerXAnchor),
+            {
+                let c = portraitVideoContainer.centerYAnchor.constraint(equalTo: nowPlayingContainer.centerYAnchor, constant: 0)
+                portraitVideoCenterYConstraint = c
+                return c
+            }(),
+            {
+                let c = portraitVideoContainer.widthAnchor.constraint(equalToConstant: 320)
+                portraitVideoWidthConstraint = c
+                return c
+            }(),
+            {
+                let c = portraitVideoContainer.heightAnchor.constraint(equalToConstant: 180)
+                portraitVideoHeightConstraint = c
+                return c
+            }(),
+
+            videoLoadingSpinner.centerXAnchor.constraint(equalTo: portraitVideoContainer.centerXAnchor),
+            videoLoadingSpinner.centerYAnchor.constraint(equalTo: portraitVideoContainer.centerYAnchor),
+            videoLoadingSpinner.widthAnchor.constraint(equalToConstant: 24),
+            videoLoadingSpinner.heightAnchor.constraint(equalToConstant: 24),
+
+            audioOnlyIconView.centerXAnchor.constraint(equalTo: portraitVideoContainer.centerXAnchor),
+            audioOnlyIconView.centerYAnchor.constraint(equalTo: portraitVideoContainer.centerYAnchor),
+            audioOnlyIconView.widthAnchor.constraint(equalToConstant: 52),
+            audioOnlyIconView.heightAnchor.constraint(equalToConstant: 52),
+
+            videoTitleLabel.topAnchor.constraint(equalTo: portraitVideoContainer.bottomAnchor, constant: 5),
+            videoTitleLabel.leadingAnchor.constraint(equalTo: nowPlayingContainer.leadingAnchor, constant: 18),
+            videoTitleLabel.trailingAnchor.constraint(equalTo: nowPlayingContainer.trailingAnchor, constant: -18),
+
+            videoChannelLabel.topAnchor.constraint(equalTo: videoTitleLabel.bottomAnchor, constant: 2),
+            videoChannelLabel.leadingAnchor.constraint(equalTo: nowPlayingContainer.leadingAnchor, constant: 18),
+            videoChannelLabel.trailingAnchor.constraint(lessThanOrEqualTo: videoBadgeLabel.leadingAnchor, constant: -8),
+
+            videoBadgeLabel.centerYAnchor.constraint(equalTo: videoChannelLabel.centerYAnchor),
+            videoBadgeLabel.trailingAnchor.constraint(equalTo: nowPlayingContainer.trailingAnchor, constant: -18),
+            videoBadgeLabel.heightAnchor.constraint(equalToConstant: 15),
 
             lyricsContainerView.topAnchor.constraint(equalTo: artworkView.topAnchor),
             lyricsContainerView.bottomAnchor.constraint(equalTo: artworkView.bottomAnchor),
@@ -3251,6 +3390,16 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     override func layoutSubviews() {
         super.layoutSubviews()
         headerSubtleTint.frame = headerBar.bounds
+        updatePortraitVideoFrameLayout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        portraitVideoLayer.frame = CGRect(
+            x: 0,
+            y: 0,
+            width: portraitVideoWidthConstraint.constant,
+            height: portraitVideoHeightConstraint.constant
+        )
+        CATransaction.commit()
         artworkReflectionMask.frame = CGRect(x: 0, y: 0, width: 124, height: nowPlayingReflectionHeight)
         updateMenuRowHeightIfNeeded()
         if let layout = coverCollectionView.collectionViewLayout as? UICollectionViewFlowLayout {
@@ -3297,6 +3446,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         trackIndexLabel.textColor = theme.secondaryText
         trackTitleLabel.textColor = theme.primaryText
         trackArtistLabel.textColor = theme.secondaryText
+        videoTitleLabel.textColor = theme.primaryText
+        videoChannelLabel.textColor = theme.secondaryText
+        videoBadgeLabel.textColor = theme == .obsidian ? .white : theme.primaryText
+        videoBadgeLabel.backgroundColor = theme == .obsidian ? UIColor(white: 1.0, alpha: 0.16) : UIColor(white: 0.0, alpha: 0.10)
+        videoLoadingSpinner.setColor(.white)
+        applyVideoAudioOnlyTheme()
         elapsedLabel.textColor = theme.secondaryText
         remainingLabel.textColor = theme.secondaryText
         progressTrack.backgroundColor = theme == .obsidian ? UIColor(white: 0.28, alpha: 1.0) : UIColor(white: 0.78, alpha: 1.0)
@@ -4254,11 +4409,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 if let cell = coverCollectionView.cellForItem(at: ip) as? IPodCoverFlowCell {
                     let picked = (isCoverPickerMode && coverPickerSelectedIds.contains(trackId))
                         || (showPinnedCheckmark && coverPinnedIds.contains(trackId))
+                    let badge = coverVideoBadge(for: updated)
                     cell.configure(
                         image: image,
                         showReflection: true,
                         isPickerSelected: picked,
-                        accentColor: theme.highlightTop
+                        accentColor: theme.highlightTop,
+                        videoBadgeText: badge.text,
+                        isLiveBadge: badge.isLive,
+                        liveBadgeColor: theme.highlightBottom
                     )
                 }
                 if itemIdx == selectedIndex {
@@ -4440,7 +4599,194 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     func updateNowPlayingTrackIndex(_ index: Int, total: Int) {
-        trackIndexLabel.text = "\(index + 1) of \(total)"
+        if isVideoTrackActive {
+            trackIndexLabel.text = isVideoAudioOnlyActive ? "Audio Only • \(index + 1) of \(total)" : "\(index + 1) of \(total)"
+        } else {
+            trackIndexLabel.text = "\(index + 1) of \(total)"
+        }
+    }
+
+    func updateVideoPresentationState(isVideo: Bool, audioOnly: Bool, qualityLabel: String? = nil) {
+        isVideoTrackActive = isVideo
+        isVideoAudioOnlyActive = audioOnly
+        if let q = qualityLabel, !q.isEmpty {
+            portraitVideoQualityText = q
+        }
+        applyNowPlayingVideoVisibility()
+        if !nowPlayingContainer.isHidden {
+            setBaseHeaderTitle(headerTitle(for: barMode), animated: false)
+        }
+    }
+
+    func updatePortraitVideoAspectRatio(_ ratio: CGFloat) {
+        let clamped = min(max(ratio, 0.42), 2.8)
+        guard abs(clamped - portraitVideoAspectRatio) > 0.005 else { return }
+        portraitVideoAspectRatio = clamped
+        updatePortraitVideoFrameLayout()
+        if isVideoTrackActive && !nowPlayingContainer.isHidden {
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .beginFromCurrentState]) {
+                self.nowPlayingContainer.layoutIfNeeded()
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                self.portraitVideoLayer.frame = self.portraitVideoContainer.bounds
+                CATransaction.commit()
+            }
+        }
+    }
+
+    private func updatePortraitVideoFrameLayout() {
+        let cw = nowPlayingContainer.bounds.width
+        let ch = nowPlayingContainer.bounds.height
+        guard cw > 40, ch > 60 else { return }
+
+        let sideInset: CGFloat = 18.0
+        let topInset: CGFloat = 6.0
+        let progressReserve: CGFloat = 35.0
+        let maxW = max(80.0, cw - sideInset * 2.0)
+        let maxH = max(60.0, ch - topInset - progressReserve)
+        let labelBlockNeeded: CGFloat = 38.0
+
+        let effectiveAspect: CGFloat = isVideoAudioOnlyActive ? (16.0 / 9.0) : portraitVideoAspectRatio
+        let fullWidthH = maxW / effectiveAspect
+
+        let targetW: CGFloat
+        let targetH: CGFloat
+        let showMetadataLabels: Bool
+
+        if fullWidthH <= (maxH - labelBlockNeeded) {
+            targetW = maxW
+            targetH = fullWidthH
+            showMetadataLabels = true
+        } else {
+            showMetadataLabels = false
+            if (maxW / effectiveAspect) <= maxH {
+                targetW = maxW
+                targetH = maxW / effectiveAspect
+            } else {
+                targetH = maxH
+                targetW = maxH * effectiveAspect
+            }
+        }
+
+        let usableBottomY = ch - progressReserve
+        let targetTopY = showMetadataLabels
+            ? topInset
+            : (topInset + max(0, (usableBottomY - topInset - targetH) * 0.5))
+        let targetCenterYOffset = (targetTopY + targetH * 0.5) - (ch * 0.5)
+
+        portraitVideoWidthConstraint.constant = targetW
+        portraitVideoHeightConstraint.constant = targetH
+        portraitVideoCenterYConstraint.constant = targetCenterYOffset
+        isPortraitVideoMetadataHidden = !showMetadataLabels
+
+        let shouldShowLabels = isVideoTrackActive && showMetadataLabels
+        videoTitleLabel.isHidden = !shouldShowLabels
+        videoChannelLabel.isHidden = !shouldShowLabels
+        videoBadgeLabel.isHidden = !shouldShowLabels
+    }
+
+    func setVideoBuffering(_ buffering: Bool) {
+        if buffering && isVideoTrackActive && !isVideoAudioOnlyActive {
+            videoLoadingSpinner.isHidden = false
+            videoLoadingSpinner.startAnimating()
+        } else {
+            videoLoadingSpinner.stopAnimating()
+            videoLoadingSpinner.isHidden = true
+        }
+    }
+
+    private func applyVideoAudioOnlyTheme() {
+        guard isVideoTrackActive && isVideoAudioOnlyActive else {
+            portraitVideoContainer.backgroundColor = .black
+            audioOnlyIconView.isHidden = true
+            portraitVideoLayer.isHidden = false
+            return
+        }
+        portraitVideoLayer.isHidden = true
+        audioOnlyIconView.isHidden = false
+        switch theme {
+        case .obsidian:
+            portraitVideoContainer.backgroundColor = UIColor(red: 0.16, green: 0.17, blue: 0.20, alpha: 1.0)
+            audioOnlyIconView.tintColor = UIColor(white: 0.78, alpha: 1.0)
+        case .sandstone:
+            portraitVideoContainer.backgroundColor = UIColor(red: 0.82, green: 0.77, blue: 0.68, alpha: 1.0)
+            audioOnlyIconView.tintColor = UIColor(red: 0.34, green: 0.25, blue: 0.16, alpha: 1.0)
+        case .glacier:
+            portraitVideoContainer.backgroundColor = UIColor(red: 0.84, green: 0.86, blue: 0.90, alpha: 1.0)
+            audioOnlyIconView.tintColor = UIColor(white: 0.32, alpha: 1.0)
+        }
+    }
+
+    private func makeAudioOnlyHeadphonesIcon(size: CGSize) -> UIImage? {
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        defer { UIGraphicsEndImageContext() }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
+        ctx.setStrokeColor(UIColor.white.cgColor)
+        ctx.setFillColor(UIColor.white.cgColor)
+        ctx.setLineCap(.round)
+        ctx.setLineWidth(3.2)
+
+        let c = CGPoint(x: size.width * 0.5, y: size.height * 0.52)
+        let r = size.width * 0.32
+        ctx.addArc(center: c, radius: r, startAngle: .pi, endAngle: 0, clockwise: false)
+        ctx.strokePath()
+
+        // Left & right ear cups
+        let cupW = size.width * 0.14
+        let cupH = size.height * 0.28
+        let cupY = size.height * 0.49
+        let leftCup = UIBezierPath(roundedRect: CGRect(x: size.width * 0.14, y: cupY, width: cupW, height: cupH), cornerRadius: cupW * 0.45)
+        let rightCup = UIBezierPath(roundedRect: CGRect(x: size.width * 0.72, y: cupY, width: cupW, height: cupH), cornerRadius: cupW * 0.45)
+        leftCup.fill()
+        rightCup.fill()
+
+        // Subtle inner equalizer wave bars
+        ctx.setLineWidth(2.6)
+        let barXs: [(CGFloat, CGFloat)] = [
+            (0.39, 0.14),
+            (0.50, 0.26),
+            (0.61, 0.14)
+        ]
+        for (xf, hFrac) in barXs {
+            let x = size.width * xf
+            let halfH = size.height * hFrac * 0.5
+            let midY = size.height * 0.62
+            ctx.move(to: CGPoint(x: x, y: midY - halfH))
+            ctx.addLine(to: CGPoint(x: x, y: midY + halfH))
+        }
+        ctx.strokePath()
+
+        return UIGraphicsGetImageFromCurrentImageContext()?.withRenderingMode(.alwaysTemplate)
+    }
+
+    private func applyNowPlayingVideoVisibility() {
+        let showVideoFrame = isVideoTrackActive
+        portraitVideoContainer.isHidden = !showVideoFrame
+        updatePortraitVideoFrameLayout()
+        videoTitleLabel.isHidden = !showVideoFrame || isPortraitVideoMetadataHidden
+        videoChannelLabel.isHidden = !showVideoFrame || isPortraitVideoMetadataHidden
+        videoBadgeLabel.isHidden = !showVideoFrame || isPortraitVideoMetadataHidden
+        videoBadgeLabel.text = isVideoAudioOnlyActive ? " AUDIO ONLY " : " \(portraitVideoQualityText) "
+        applyVideoAudioOnlyTheme()
+
+        let showMusicLayout = !showVideoFrame
+        artworkView.isHidden = !showMusicLayout
+        artworkReflectionClipView.isHidden = !showMusicLayout
+        trackTitleLabel.isHidden = !showMusicLayout
+        if showVideoFrame {
+            cdDiscView.isHidden = true
+            lyricsContainerView.isHidden = true
+            trackArtistLabel.isHidden = true
+            trackIndexLabel.isHidden = true
+            downloadStatusButton.isHidden = true
+        } else {
+            let isLyrics = (barMode == .lyrics)
+            trackArtistLabel.isHidden = isLyrics
+            trackIndexLabel.isHidden = isLyrics
+            downloadStatusButton.isHidden = isLyrics || !isCurrentTrackStreaming
+            lyricsContainerView.isHidden = !isLyrics
+            cdDiscView.isHidden = !isLyrics
+        }
     }
 
     func updateNowPlayingArtwork(_ image: UIImage) {
@@ -4546,10 +4892,20 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         trackTitleLabel.text = track.title
         trackArtistLabel.text = track.artist
+        videoTitleLabel.text = track.title
+        videoChannelLabel.text = track.artist
+        isVideoTrackActive = track.id.hasPrefix("ytvideo_")
         isLiveTrackMode = track.id.hasPrefix("radio_")
-        trackIndexLabel.text = isLiveTrackMode ? "Live Radio" : "\(index + 1) of \(total)"
+        if isLiveTrackMode {
+            trackIndexLabel.text = "Live Radio"
+        } else if isVideoTrackActive {
+            trackIndexLabel.text = isVideoAudioOnlyActive ? "Audio Only • \(index + 1) of \(total)" : "\(index + 1) of \(total)"
+        } else {
+            trackIndexLabel.text = "\(index + 1) of \(total)"
+        }
+        applyNowPlayingVideoVisibility()
 
-        let isLyricsMode = (barMode == .lyrics)
+        let isLyricsMode = (barMode == .lyrics) && !isVideoTrackActive
         let targetReflectionAlpha: CGFloat = isLyricsMode ? 0.18 : 0.28
         let nextImage = track.artworkImage ?? makeDefaultNoteArtwork()
 
@@ -4571,7 +4927,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
         onActiveCoverImageChanged?(track.artworkImage)
 
-        if animateFromCoverFlow && wasCoverFlow {
+        if animateFromCoverFlow && wasCoverFlow && !isVideoTrackActive {
             layoutIfNeeded()
             let exactTargetFrame = artworkView.convert(artworkView.bounds, to: self)
 
@@ -4884,6 +5240,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     private func headerTitle(for mode: IPodNowPlayingBarMode) -> String {
+        if isVideoTrackActive {
+            return isVideoAudioOnlyActive ? "Audio Only" : "Videos"
+        }
         switch mode {
         case .duration: return "Now Playing"
         case .lyrics:   return "Lyrics"
@@ -5815,10 +6174,6 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         downloadStatusButton.alpha = shouldHide ? 0.0 : 1.0
     }
 
-    @objc private func handleDownloadButtonTap() {
-        onDownloadButtonTapped?()
-    }
-
     func setNowPlayingArtworkPressed(_ pressed: Bool, animated: Bool) {
         let targetArtworkTransform = pressed ? CGAffineTransform(scaleX: 0.88, y: 0.88) : .identity
         guard animated else {
@@ -6076,9 +6431,13 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     private func formatTime(_ sec: TimeInterval) -> String {
-        let total = Int(sec)
-        let m = total / 60
+        let total = max(0, Int(sec))
+        let h = total / 3600
+        let m = (total % 3600) / 60
         let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
         return String(format: "%d:%02d", m, s)
     }
 
@@ -6260,6 +6619,14 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         return UIGraphicsGetImageFromCurrentImageContext()
     }
 
+    private func coverVideoBadge(for track: IPodTrack) -> (text: String?, isLive: Bool) {
+        guard track.id.hasPrefix("ytvideo_") else { return (nil, false) }
+        if track.duration > 0 {
+            return (formatTime(track.duration), false)
+        }
+        return ("LIVE", true)
+    }
+
     // MARK: - UICollectionViewDataSource & Delegate (Cover Flow)
     func collectionView(_ collectionView: UICollectionView, numberOfItemsInSection section: Int) -> Int {
         return coverItems.count
@@ -6271,11 +6638,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         case .track(let track):
             let picked = (isCoverPickerMode && coverPickerSelectedIds.contains(track.id))
                 || (showPinnedCheckmark && coverPinnedIds.contains(track.id))
+            let badge = coverVideoBadge(for: track)
             cell.configure(
                 image: track.artworkImage ?? makeDefaultNoteArtwork(),
                 showReflection: true,
                 isPickerSelected: picked,
-                accentColor: theme.highlightTop
+                accentColor: theme.highlightTop,
+                videoBadgeText: badge.text,
+                isLiveBadge: badge.isLive,
+                liveBadgeColor: theme.highlightBottom
             )
         case .playlist(let group):
             let img = group.coverImage ?? group.tracks.first?.artworkImage ?? makeDefaultNoteArtwork()
