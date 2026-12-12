@@ -31,7 +31,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         case streaming
         case videos
         case radio
-        case settings
     }
 
     private var lastSelectedRootAction: IPodRootMenuAction?
@@ -58,7 +57,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var sleepCountdownTimer: Timer?
     private var sleepFadeTimer: Timer?
     private var sleepVolumeScale: Float = 1.0
-    private var isPlaylistsMenuEnabled: Bool = true
+    private let isPlaylistsMenuEnabled: Bool = true
     private var isAmbientGlowEnabled: Bool = true
     private var currentGlowColor = UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0)
     private var playingTrackArtwork: UIImage?
@@ -76,6 +75,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var failedEndObserver: Any?
     private var itemStatusObserver: NSKeyValueObservation?
     private var itemPresentationSizeObserver: NSKeyValueObservation?
+    private var playerTimeControlObserver: NSKeyValueObservation?
     private var currentQueue: [IPodTrack] = []
     private var currentTrackIndex: Int = 0
     private var activeQueuePlaylistId: String?
@@ -115,7 +115,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        isPlaylistsMenuEnabled = UserDefaults.standard.object(forKey: "ipod_playlists_enabled") as? Bool ?? true
         isAmbientGlowEnabled = UserDefaults.standard.object(forKey: "ipod_ambient_glow_enabled") as? Bool ?? true
         screenView.theme = IPodColorTheme.from(storageKey: UserDefaults.standard.string(forKey: "ipod_color_theme"))
         setupBodyAndLayout()
@@ -606,7 +605,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let nextIconName: String? = isLightAppIconActive ? nil : "AppIconLight"
         UIApplication.shared.setAlternateIconName(nextIconName) { [weak self] _ in
             DispatchQueue.main.async {
-                self?.renderTopMenu(restoreIndex: 3)
+                self?.renderTopMenu(restoreIndex: 2)
             }
         }
     }
@@ -890,7 +889,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         entries.append((.streaming, IPodMenuRow(title: "Streaming", hasSubmenu: true)))
         entries.append((.videos, IPodMenuRow(title: "Videos", hasSubmenu: true)))
         entries.append((.radio, IPodMenuRow(title: "Radio", hasSubmenu: true)))
-        entries.append((.settings, IPodMenuRow(title: "Settings", hasSubmenu: true)))
         return entries
     }
 
@@ -944,12 +942,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     hasSubmenu: false,
                     valueBadge: isAmbientGlowEnabled ? "ON" : "OFF",
                     isPositiveToggle: isAmbientGlowEnabled
-                ),
-                IPodMenuRow(
-                    title: "Show Playlists",
-                    hasSubmenu: false,
-                    valueBadge: isPlaylistsMenuEnabled ? "ON" : "OFF",
-                    isPositiveToggle: isPlaylistsMenuEnabled
                 ),
                 IPodMenuRow(
                     title: "App Icon",
@@ -1025,6 +1017,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 emptyTitle: "No Videos",
                 emptySubtitle: "Tap Refresh or Search",
                 isVideoMode: true,
+                videoPublishedBadges: IPodVideoLibrary.shared.displayPublishedBadges,
                 transitionDirection: transitionDirection
             )
             return
@@ -1404,7 +1397,12 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             var prevIndex = menuStack.last?.selectedIndex ?? 0
             if let top = menuStack.last, case .root = top.node {
                 let entries = rootMenuEntries()
-                if let action = lastSelectedRootAction,
+                let isPoppingSettings: Bool = {
+                    if case .settings = popped.node { return true }
+                    return false
+                }()
+                if !isPoppingSettings,
+                   let action = lastSelectedRootAction,
                    let mappedIdx = entries.firstIndex(where: { $0.action == action }) {
                     prevIndex = mappedIdx
                 } else {
@@ -1413,6 +1411,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 menuStack[menuStack.count - 1].selectedIndex = prevIndex
             }
             renderTopMenu(restoreIndex: prevIndex, transitionDirection: -1)
+        } else if let top = menuStack.last, case .root = top.node {
+            pushMenu(.settings)
         }
     }
 
@@ -1438,8 +1438,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             if track.id.hasPrefix("radio_") {
                 if IPodRadioLibrary.shared.isSaved(trackId: track.id) {
                     handleNowPlayingRadioDeleteRequest(for: track)
-                    return
                 }
+                return
             } else {
                 let haptic = UIImpactFeedbackGenerator(style: .medium)
                 haptic.impactOccurred()
@@ -1518,11 +1518,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 return
 
             case .root, .music, .settings:
-                break
+                return
             }
         }
-
-        enterWheelTimerMode()
     }
 
     func clickWheelDidLongPressSelect() {
@@ -1544,11 +1542,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 }
                 return
 
-            case .allSongs, .streamingSongs, .videos, .radio, .playlistTracks, .playlistSongPicker:
+            case .allSongs, .streamingSongs, .videos, .radio, .playlistTracks, .playlistSongPicker, .root, .music, .settings:
                 return
-
-            case .root, .music, .settings:
-                enterWheelTimerMode()
             }
         }
     }
@@ -1619,8 +1614,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 pushMenu(.videos(pageIndex: 0))
             case .radio:
                 pushMenu(.radio(pageIndex: 0))
-            case .settings:
-                pushMenu(.settings)
             }
 
         case .music:
@@ -1771,10 +1764,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 }
                 renderTopMenu(restoreIndex: 1)
             } else if idx == 2 {
-                isPlaylistsMenuEnabled.toggle()
-                UserDefaults.standard.set(isPlaylistsMenuEnabled, forKey: "ipod_playlists_enabled")
-                renderTopMenu(restoreIndex: 2)
-            } else if idx == 3 {
                 toggleHomeScreenAppIcon()
             }
         }
@@ -2131,56 +2120,53 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         screenView.setNowPlayingArtworkPressed(true, animated: true)
 
         let dlState = IPodStreamingLibrary.shared.downloadState(for: track)
-        let dlLabel: String
-        let deleteLabel: String
+        let primaryAction: IPodLCDModalAction
+        let deleteAction: IPodLCDModalAction
+
         switch dlState {
         case .notDownloaded:
-            dlLabel = "Download Lagu"
-            deleteLabel = "Delete Lagu"
+            primaryAction = IPodLCDModalAction(title: "Download", style: .primary, iconKind: .download) { [weak self] _ in
+                guard let self = self else { return }
+                self.screenView.setNowPlayingArtworkPressed(false, animated: true)
+                self.handleNowPlayingDownloadAction()
+                self.screenView.showStatusBanner("Downloading...")
+            }
+            deleteAction = IPodLCDModalAction(title: "Delete", style: .destructive, iconKind: .trash) { [weak self] _ in
+                guard let self = self else { return }
+                self.handleNowPlayingArtworkDeleteRequest(for: track)
+            }
+
         case .downloading:
-            dlLabel = "Batalkan Download"
-            deleteLabel = "Delete Lagu"
+            primaryAction = IPodLCDModalAction(title: "Batalkan", style: .primary, iconKind: .cancelDownload) { [weak self] _ in
+                guard let self = self else { return }
+                self.screenView.setNowPlayingArtworkPressed(false, animated: true)
+                self.handleNowPlayingDownloadAction()
+            }
+            deleteAction = IPodLCDModalAction(title: "Delete", style: .destructive, iconKind: .trash) { [weak self] _ in
+                guard let self = self else { return }
+                self.handleNowPlayingArtworkDeleteRequest(for: track)
+            }
+
         case .downloaded:
-            dlLabel = "Hapus Download"
-            deleteLabel = "Delete dari Streaming"
+            primaryAction = IPodLCDModalAction(title: "Hapus File", style: .primary, iconKind: .trash) { [weak self] _ in
+                guard let self = self else { return }
+                self.handleNowPlayingArtworkDeleteRequest(for: track)
+            }
+            deleteAction = IPodLCDModalAction(title: "Hapus Lagu", style: .destructive, iconKind: .trash) { [weak self] _ in
+                guard let self = self else { return }
+                self.screenView.shatterNowPlayingArtwork(keepHiddenForTrackChange: true) {
+                    _ = IPodStreamingLibrary.shared.removeStreamingTrack(track)
+                    self.removeTracksFromQueue { $0.id == track.id }
+                    self.screenView.showStatusBanner("Removed from Streaming")
+                }
+            }
         }
 
-        screenView.presentLCDListPickerModal(
-            title: track.title,
-            message: nil,
-            items: [dlLabel, deleteLabel],
-            secondaryTitle: nil,
-            cancelTitle: "Cancel",
-            showButtons: false,
-            hintText: nil,
+        screenView.presentLCDActionTilesModal(
+            actions: [primaryAction, deleteAction],
+            defaultFocusIndex: 0,
             onCancel: { [weak self] in
                 self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
-            },
-            onSelectItem: { [weak self] idx in
-                guard let self = self else { return }
-                if idx == 0 {
-                    switch dlState {
-                    case .notDownloaded:
-                        self.screenView.setNowPlayingArtworkPressed(false, animated: true)
-                        self.handleNowPlayingDownloadAction()
-                        self.screenView.showStatusBanner("Downloading...")
-                    case .downloading:
-                        self.screenView.setNowPlayingArtworkPressed(false, animated: true)
-                        self.handleNowPlayingDownloadAction()
-                    case .downloaded:
-                        self.handleNowPlayingArtworkDeleteRequest(for: track)
-                    }
-                } else if idx == 1 {
-                    if dlState == .downloaded {
-                        self.screenView.shatterNowPlayingArtwork(keepHiddenForTrackChange: true) {
-                            _ = IPodStreamingLibrary.shared.removeStreamingTrack(track)
-                            self.removeTracksFromQueue { $0.id == track.id }
-                            self.screenView.showStatusBanner("Removed from Streaming")
-                        }
-                    } else {
-                        self.handleNowPlayingArtworkDeleteRequest(for: track)
-                    }
-                }
             }
         )
     }
@@ -2481,6 +2467,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         itemStatusObserver = nil
         itemPresentationSizeObserver?.invalidate()
         itemPresentationSizeObserver = nil
+        playerTimeControlObserver?.invalidate()
+        playerTimeControlObserver = nil
         if let obs = endObserver {
             NotificationCenter.default.removeObserver(obs)
             endObserver = nil
@@ -2859,9 +2847,26 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             queue: .main
         ) { [weak self] _ in
             guard let self = self, self.isPlaying else { return }
+            let rawSec = self.player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
+            let safeRaw = rawSec.isFinite ? rawSec : max(0, self.lastObservedElapsed)
+            let displayElapsed = self.currentDisplayElapsed(for: track, rawPlayerElapsed: safeRaw)
+            self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
             // Give AVPlayer a chance to buffer & resume smoothly instead of tearing it down immediately
             if self.player?.rate == 0 && item.isPlaybackLikelyToKeepUp {
                 self.player?.play()
+            }
+        }
+
+        playerTimeControlObserver = avPlayer.observe(\.timeControlStatus, options: [.new]) { [weak self] observedPlayer, _ in
+            DispatchQueue.main.async {
+                guard let self = self,
+                      self.player === observedPlayer,
+                      self.currentQueue.indices.contains(self.currentTrackIndex),
+                      self.currentQueue[self.currentTrackIndex].id == track.id else { return }
+                let rawSec = CMTimeGetSeconds(observedPlayer.currentTime())
+                let safeRaw = rawSec.isFinite ? rawSec : max(0, self.lastObservedElapsed)
+                let displayElapsed = self.currentDisplayElapsed(for: track, rawPlayerElapsed: safeRaw)
+                self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
             }
         }
 
@@ -2967,6 +2972,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func enterWheelTimerMode() {
+        guard isNowPlayingActive else { return }
         barModeBeforeWheelTimer = nowPlayingBarMode
         isWheelTimerMode = true
         screenView.setSleepTimerHeaderActive(true, animated: true)
@@ -3389,13 +3395,21 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func updateNowPlayingInfo(track: IPodTrack, elapsed: TimeInterval) {
+        let itemDur = CMTimeGetSeconds(player?.currentItem?.duration ?? .invalid)
+        let totalDuration = (itemDur.isFinite && itemDur > 0) ? itemDur : track.duration
+        let isActivelyPlaying: Bool
+        if let activePlayer = player {
+            isActivelyPlaying = isPlaying && activePlayer.rate > 0.01 && activePlayer.timeControlStatus == .playing
+        } else {
+            isActivelyPlaying = false
+        }
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.album,
-            MPMediaItemPropertyPlaybackDuration: track.duration,
+            MPMediaItemPropertyPlaybackDuration: totalDuration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isActivelyPlaying ? 1.0 : 0.0
         ]
         if let art = track.artworkImage {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: art.size) { _ in art }

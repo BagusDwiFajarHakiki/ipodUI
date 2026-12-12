@@ -119,6 +119,8 @@ private final class StreamAudioDownloadSession: NSObject, URLSessionDownloadDele
 }
 
 private enum InnerTubeClient {
+    case visionOS
+    case androidVR
     case ios
     case android
     case iosMusic
@@ -128,39 +130,49 @@ private enum InnerTubeClient {
 
     var clientName: String {
         switch self {
-        case .ios:      return "IOS"
-        case .android:  return "ANDROID"
-        case .iosMusic: return "IOS_MUSIC"
-        case .webRemix: return "WEB_REMIX"
-        case .web:      return "WEB"
-        case .mweb:     return "MWEB"
+        case .visionOS:  return "VISIONOS"
+        case .androidVR: return "ANDROID_VR"
+        case .ios:       return "IOS"
+        case .android:   return "ANDROID"
+        case .iosMusic:  return "IOS_MUSIC"
+        case .webRemix:  return "WEB_REMIX"
+        case .web:       return "WEB"
+        case .mweb:      return "MWEB"
         }
     }
 
     var clientId: String {
         switch self {
-        case .ios:      return "5"
-        case .android:  return "3"
-        case .iosMusic: return "26"
-        case .webRemix: return "67"
-        case .web:      return "1"
-        case .mweb:     return "2"
+        case .visionOS:  return "101"
+        case .androidVR: return "28"
+        case .ios:       return "5"
+        case .android:   return "3"
+        case .iosMusic:  return "26"
+        case .webRemix:  return "67"
+        case .web:       return "1"
+        case .mweb:      return "2"
         }
     }
 
     var clientVersion: String {
         switch self {
-        case .ios:      return "20.10.4"
-        case .android:  return "20.14.43"
-        case .iosMusic: return "7.29.3"
-        case .webRemix: return "1.20260707.12.00"
-        case .web:      return "2.20250312.04.00"
-        case .mweb:     return "2.20260501.01.00"
+        case .visionOS:  return "1.02"
+        case .androidVR: return "1.65.10"
+        case .ios:       return "20.10.4"
+        case .android:   return "20.14.43"
+        case .iosMusic:  return "7.29.3"
+        case .webRemix:  return "1.20260707.12.00"
+        case .web:       return "2.20250312.04.00"
+        case .mweb:      return "2.20260501.01.00"
         }
     }
 
     var userAgent: String {
         switch self {
+        case .visionOS:
+            return "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+        case .androidVR:
+            return "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
         case .ios:
             return "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
         case .android:
@@ -171,6 +183,15 @@ private enum InnerTubeClient {
             return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
         case .mweb:
             return "Mozilla/5.0 (iPhone; CPU iPhone OS 12_5_8 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/12.1.2 Mobile/15E148 Safari/604.1"
+        }
+    }
+
+    var needsVisitorData: Bool {
+        switch self {
+        case .visionOS, .androidVR, .android:
+            return true
+        default:
+            return false
         }
     }
 
@@ -185,6 +206,16 @@ private enum InnerTubeClient {
             ctx["visitorData"] = vd
         }
         switch self {
+        case .visionOS:
+            ctx["osName"] = "visionOS"
+            ctx["osVersion"] = "2.4"
+            ctx["platform"] = "DESKTOP"
+        case .androidVR:
+            ctx["deviceMake"] = "Oculus"
+            ctx["deviceModel"] = "Quest 3"
+            ctx["osName"] = "Android"
+            ctx["osVersion"] = "12L"
+            ctx["androidSdkVersion"] = 32
         case .ios:
             ctx["deviceMake"] = "Apple"
             ctx["deviceModel"] = "iPhone16,2"
@@ -235,8 +266,8 @@ final class IPodStreamingLibrary {
         return URLSession(configuration: cfg)
     }()
     private var visitorData: String?
-    private var androidVisitorData: String?
-    private let androidVisitorDataLock = NSLock()
+    private var clientVisitorData: [String: String] = [:]
+    private let clientVisitorDataLock = NSLock()
     private var fetchGeneration: Int = 0
 
     private let songQueries = [
@@ -1084,16 +1115,15 @@ final class IPodStreamingLibrary {
 
     private struct PlayerAttempt {
         let client: InnerTubeClient
-        let refreshAndroidVisitorData: Bool
+        let refreshVisitorData: Bool
         let omitVisitorData: Bool
     }
 
-    private func fetchFreshAndroidVisitorData(completion: @escaping (String?) -> Void) {
+    private func fetchFreshVisitorData(for client: InnerTubeClient, completion: @escaping (String?) -> Void) {
         guard let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false") else {
             completion(nil)
             return
         }
-        let client = InnerTubeClient.android
         let payload: [String: Any] = [
             "context": [
                 "client": client.clientContext(visitorData: nil)
@@ -1122,56 +1152,27 @@ final class IPodStreamingLibrary {
         }.resume()
     }
 
-    private func ensureAndroidVisitorData(forceRefresh: Bool = false, completion: @escaping (String?) -> Void) {
-        androidVisitorDataLock.lock()
-        let cached = androidVisitorData
-        androidVisitorDataLock.unlock()
-
-        if !forceRefresh, let existing = cached, !existing.isEmpty {
-            completion(existing)
-            return
-        }
-        fetchFreshAndroidVisitorData { [weak self] vd in
-            guard let self = self else {
-                completion(vd)
-                return
-            }
-            if let vd = vd, !vd.isEmpty {
-                self.androidVisitorDataLock.lock()
-                if self.androidVisitorData == nil || forceRefresh {
-                    self.androidVisitorData = vd
-                }
-                self.androidVisitorDataLock.unlock()
-                completion(vd)
-                return
-            }
-            self.androidVisitorDataLock.lock()
-            let fallback = forceRefresh ? nil : self.androidVisitorData
-            self.androidVisitorDataLock.unlock()
-            completion(fallback)
-        }
-    }
-
     private func buildPlayerAttempts(preferAlternateClient: Bool) -> [PlayerAttempt] {
         if preferAlternateClient {
             return [
-                PlayerAttempt(client: .ios, refreshAndroidVisitorData: false, omitVisitorData: false),
-                PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
-                PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
-                PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
-                PlayerAttempt(client: .android, refreshAndroidVisitorData: false, omitVisitorData: true),
-                PlayerAttempt(client: .iosMusic, refreshAndroidVisitorData: false, omitVisitorData: false)
+                PlayerAttempt(client: .androidVR, refreshVisitorData: true, omitVisitorData: false),
+                PlayerAttempt(client: .androidVR, refreshVisitorData: true, omitVisitorData: false),
+                PlayerAttempt(client: .visionOS, refreshVisitorData: true, omitVisitorData: false),
+                PlayerAttempt(client: .ios, refreshVisitorData: false, omitVisitorData: true),
+                PlayerAttempt(client: .android, refreshVisitorData: true, omitVisitorData: false),
+                PlayerAttempt(client: .android, refreshVisitorData: false, omitVisitorData: true),
+                PlayerAttempt(client: .iosMusic, refreshVisitorData: false, omitVisitorData: true)
             ]
         }
         return [
-            PlayerAttempt(client: .android, refreshAndroidVisitorData: false, omitVisitorData: false),
-            PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
-            PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
-            PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
-            PlayerAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
-            PlayerAttempt(client: .android, refreshAndroidVisitorData: false, omitVisitorData: true),
-            PlayerAttempt(client: .ios, refreshAndroidVisitorData: false, omitVisitorData: false),
-            PlayerAttempt(client: .iosMusic, refreshAndroidVisitorData: false, omitVisitorData: false)
+            PlayerAttempt(client: .visionOS, refreshVisitorData: false, omitVisitorData: false),
+            PlayerAttempt(client: .visionOS, refreshVisitorData: true, omitVisitorData: false),
+            PlayerAttempt(client: .androidVR, refreshVisitorData: true, omitVisitorData: false),
+            PlayerAttempt(client: .androidVR, refreshVisitorData: true, omitVisitorData: false),
+            PlayerAttempt(client: .ios, refreshVisitorData: false, omitVisitorData: true),
+            PlayerAttempt(client: .android, refreshVisitorData: true, omitVisitorData: false),
+            PlayerAttempt(client: .android, refreshVisitorData: false, omitVisitorData: true),
+            PlayerAttempt(client: .iosMusic, refreshVisitorData: false, omitVisitorData: true)
         ]
     }
 
@@ -1186,36 +1187,39 @@ final class IPodStreamingLibrary {
             return
         }
 
-        let attempts = buildPlayerAttempts(preferAlternateClient: preferAlternateClient)
-        ensureAndroidVisitorData(forceRefresh: forceRefresh) { [weak self] _ in
-            guard let self = self else { return }
-            self.resolvePlayerStream(
-                videoId: videoId,
-                attempts: attempts,
-                index: 0,
-                preferHighQuality: false,
-                fallbackAdaptiveStream: nil,
-                lastErrorReason: "No Direct Audio URL"
-            ) { [weak self] result in
-                switch result {
-                case .playable(let stream):
-                    if stream.hasFullLengthStream {
-                        self?.resolvedStreamCache[track.id] = stream
-                    }
-                    DispatchQueue.main.async { completion(.playable(stream)) }
+        if forceRefresh {
+            clientVisitorDataLock.lock()
+            clientVisitorData.removeAll()
+            clientVisitorDataLock.unlock()
+        }
 
-                case .failed(let playerReason):
-                    self?.resolveFromMobileWatchPage(videoId: videoId) { watchResult in
-                        switch watchResult {
-                        case .playable(let wStream):
-                            if wStream.hasFullLengthStream {
-                                self?.resolvedStreamCache[track.id] = wStream
-                            }
-                            DispatchQueue.main.async { completion(.playable(wStream)) }
-                        case .failed(let watchReason):
-                            DispatchQueue.main.async {
-                                completion(.failed(reason: "\(playerReason) | \(watchReason)"))
-                            }
+        let attempts = buildPlayerAttempts(preferAlternateClient: preferAlternateClient)
+        resolvePlayerStream(
+            videoId: videoId,
+            attempts: attempts,
+            index: 0,
+            preferHighQuality: false,
+            fallbackAdaptiveStream: nil,
+            lastErrorReason: "No Direct Audio URL"
+        ) { [weak self] result in
+            switch result {
+            case .playable(let stream):
+                if stream.hasFullLengthStream {
+                    self?.resolvedStreamCache[track.id] = stream
+                }
+                DispatchQueue.main.async { completion(.playable(stream)) }
+
+            case .failed(let playerReason):
+                self?.resolveFromMobileWatchPage(videoId: videoId) { watchResult in
+                    switch watchResult {
+                    case .playable(let wStream):
+                        if wStream.hasFullLengthStream {
+                            self?.resolvedStreamCache[track.id] = wStream
+                        }
+                        DispatchQueue.main.async { completion(.playable(wStream)) }
+                    case .failed(let watchReason):
+                        DispatchQueue.main.async {
+                            completion(.failed(reason: "\(playerReason) | \(watchReason)"))
                         }
                     }
                 }
@@ -1229,29 +1233,26 @@ final class IPodStreamingLibrary {
             return
         }
 
-        let attempts = buildPlayerAttempts(preferAlternateClient: preferAlternateClient)
-        ensureAndroidVisitorData(forceRefresh: false) { [weak self] _ in
-            guard let self = self else { return }
-            self.resolvePlayerStream(
-                videoId: videoId,
-                attempts: attempts,
-                index: 0,
-                preferHighQuality: true,
-                fallbackAdaptiveStream: nil,
-                lastErrorReason: "No High Quality Audio URL"
-            ) { [weak self] result in
-                switch result {
-                case .playable(let stream):
-                    DispatchQueue.main.async { completion(.playable(stream)) }
-                case .failed(let playerReason):
-                    self?.resolveFromMobileWatchPage(videoId: videoId) { watchResult in
-                        DispatchQueue.main.async {
-                            switch watchResult {
-                            case .playable:
-                                completion(watchResult)
-                            case .failed(let watchReason):
-                                completion(.failed(reason: "\(playerReason) | \(watchReason)"))
-                            }
+        let attempts = buildPlayerAttempts(preferAlternateClient: true)
+        resolvePlayerStream(
+            videoId: videoId,
+            attempts: attempts,
+            index: 0,
+            preferHighQuality: true,
+            fallbackAdaptiveStream: nil,
+            lastErrorReason: "No High Quality Audio URL"
+        ) { [weak self] result in
+            switch result {
+            case .playable(let stream):
+                DispatchQueue.main.async { completion(.playable(stream)) }
+            case .failed(let playerReason):
+                self?.resolveFromMobileWatchPage(videoId: videoId) { watchResult in
+                    DispatchQueue.main.async {
+                        switch watchResult {
+                        case .playable:
+                            completion(watchResult)
+                        case .failed(let watchReason):
+                            completion(.failed(reason: "\(playerReason) | \(watchReason)"))
                         }
                     }
                 }
@@ -1690,20 +1691,32 @@ final class IPodStreamingLibrary {
         let ignoredExact: Set<String> = [
             "lagu", "song", "video", "music video", "single", "ep", "album",
             "artis", "artist", "profil", "profile", "tangga lagu", "chart",
-            "podcast", "episode", "official audio"
+            "podcast", "episode", "official audio", "live", "shorts"
         ]
         let ignoredContains = [
-            "pemutaran", "ditonton", "views", "plays", "listeners",
-            "audiens", "pelanggan", "subscribers", "tracks"
+            "pemutaran", "ditonton", "menonton", "views", "watching",
+            "plays", "listeners", "audiens", "pelanggan", "subscribers",
+            "tracks", "yang lalu", " ago"
         ]
+        let channelPrefixes = ["buka channel ", "open channel ", "go to channel "]
 
-        for part in parts {
+        for rawPart in parts {
+            var part = rawPart
+            let lowerInit = part.lowercased()
+            for prefix in channelPrefixes where lowerInit.hasPrefix(prefix) {
+                part = String(part.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                break
+            }
+            if part.hasSuffix(" - Topic") {
+                part = String(part.dropLast(" - Topic".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
             let lower = part.lowercased()
-            if ignoredExact.contains(lower) { continue }
+            if part.isEmpty || ignoredExact.contains(lower) { continue }
             if ignoredContains.contains(where: { lower.contains($0) }) { continue }
-            // Skip pure durations (e.g. "3:45" or "3.45") or 4-digit release years (e.g. "2024")
+            // Skip pure durations (e.g. "3:45" or "3.45"), 4-digit release years (e.g. "2024"), or view metrics ("1,7 jt", "450 rb", "12K")
             if part.range(of: #"^\d{1,2}([:.]\d{2})+$"#, options: .regularExpression) != nil { continue }
             if part.range(of: #"^\d{4}$"#, options: .regularExpression) != nil { continue }
+            if part.range(of: #"^\d+([.,]\d+)?\s*(jt|juta|rb|ribu|m|k|b)\b"#, options: [.regularExpression, .caseInsensitive]) != nil { continue }
             return part
         }
         return parts.first ?? "Unknown Artist"
@@ -1888,23 +1901,42 @@ final class IPodStreamingLibrary {
                 switch extraction {
                 case .playable(let stream):
                     if stream.hasFullLengthStream {
-                        if client == .android, let usedVD = clientVisitorData, !usedVD.isEmpty {
-                            self.androidVisitorDataLock.lock()
-                            self.androidVisitorData = usedVD
-                            self.androidVisitorDataLock.unlock()
+                        if client.needsVisitorData, let usedVD = clientVisitorData, !usedVD.isEmpty {
+                            self.clientVisitorDataLock.lock()
+                            self.clientVisitorData[client.clientName] = usedVD
+                            self.clientVisitorDataLock.unlock()
+                        }
+                        if !preferHighQuality && stream.url.absoluteString.contains(".m3u8") {
+                            self.extractHLSAudioOnlyURL(from: stream.url, userAgent: client.userAgent) { audioOnlyHLSURL in
+                                if let audioOnlyHLSURL = audioOnlyHLSURL, audioOnlyHLSURL != stream.url {
+                                    var mergedFallbacks: [(url: URL, userAgent: String)] = [(url: stream.url, userAgent: client.userAgent)]
+                                    mergedFallbacks.append(contentsOf: stream.fallbackCandidates)
+                                    let upgraded = IPodResolvedStream(
+                                        url: audioOnlyHLSURL,
+                                        userAgent: client.userAgent,
+                                        duration: stream.duration,
+                                        fallbackCandidates: mergedFallbacks,
+                                        hasFullLengthStream: true
+                                    )
+                                    completion(.playable(upgraded))
+                                } else {
+                                    completion(.playable(stream))
+                                }
+                            }
+                            return
                         }
                         completion(.playable(stream))
                         return
                     }
 
-                    // This visitorData token landed in an A/B bucket without progressive itag=18 (only 59s-capped adaptiveFormats).
+                    // This visitorData token landed in an A/B bucket without full-length stream (only 59s-capped adaptiveFormats).
                     // Evict it immediately so future calls never stick to the bad bucket, then rotate/try next attempt.
-                    if client == .android, let usedVD = clientVisitorData, !usedVD.isEmpty {
-                        self.androidVisitorDataLock.lock()
-                        if self.androidVisitorData == usedVD {
-                            self.androidVisitorData = nil
+                    if client.needsVisitorData, let usedVD = clientVisitorData, !usedVD.isEmpty {
+                        self.clientVisitorDataLock.lock()
+                        if self.clientVisitorData[client.clientName] == usedVD {
+                            self.clientVisitorData.removeValue(forKey: client.clientName)
                         }
-                        self.androidVisitorDataLock.unlock()
+                        self.clientVisitorDataLock.unlock()
                     }
                     let nextAdaptive = fallbackAdaptiveStream ?? stream
                     self.resolvePlayerStream(
@@ -1933,31 +1965,87 @@ final class IPodStreamingLibrary {
             }.resume()
         }
 
-        switch client {
-        case .android:
+        if client.needsVisitorData {
             if attempt.omitVisitorData {
                 executeWithVisitorData(nil)
-            } else if attempt.refreshAndroidVisitorData {
-                fetchFreshAndroidVisitorData { freshVD in
+            } else if attempt.refreshVisitorData {
+                fetchFreshVisitorData(for: client) { freshVD in
                     executeWithVisitorData(freshVD)
                 }
             } else {
-                androidVisitorDataLock.lock()
-                let cachedVD = androidVisitorData
-                androidVisitorDataLock.unlock()
+                clientVisitorDataLock.lock()
+                let cachedVD = clientVisitorData[client.clientName]
+                clientVisitorDataLock.unlock()
                 if let cachedVD = cachedVD, !cachedVD.isEmpty {
                     executeWithVisitorData(cachedVD)
                 } else {
-                    fetchFreshAndroidVisitorData { freshVD in
+                    fetchFreshVisitorData(for: client) { freshVD in
                         executeWithVisitorData(freshVD)
                     }
                 }
             }
-        case .ios, .iosMusic:
+        } else if client == .ios || client == .iosMusic {
             executeWithVisitorData(nil)
-        default:
+        } else {
             executeWithVisitorData(visitorData)
         }
+    }
+
+    private func extractHLSAudioOnlyURL(
+        from masterURL: URL,
+        userAgent: String,
+        completion: @escaping (URL?) -> Void
+    ) {
+        var req = URLRequest(url: masterURL)
+        req.timeoutInterval = 6.0
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            guard error == nil,
+                  let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                  let data = data,
+                  let text = String(data: data, encoding: .utf8) else {
+                completion(nil)
+                return
+            }
+
+            var fallbackURI: String?
+            var bestAudioURI: String?
+            var bestGroupScore: Int = -1
+            let lines = text.components(separatedBy: .newlines)
+            for rawLine in lines {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard line.hasPrefix("#EXT-X-MEDIA:"), line.contains("TYPE=AUDIO") else { continue }
+                guard let uriRange = line.range(of: "URI=\"") else { continue }
+                let afterURI = line[uriRange.upperBound...]
+                guard let endQuote = afterURI.firstIndex(of: "\"") else { continue }
+                let uri = String(afterURI[..<endQuote])
+                guard !uri.isEmpty else { continue }
+                if fallbackURI == nil { fallbackURI = uri }
+
+                var score = 0
+                if line.contains("DEFAULT=YES") { score += 10 }
+                if let groupRange = line.range(of: "GROUP-ID=\"") {
+                    let afterGroup = line[groupRange.upperBound...]
+                    if let gEnd = afterGroup.firstIndex(of: "\"") {
+                        let gid = String(afterGroup[..<gEnd])
+                        let digits = gid.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+                        if let val = Int(digits) { score += val }
+                    }
+                }
+                if score > bestGroupScore {
+                    bestGroupScore = score
+                    bestAudioURI = uri
+                }
+            }
+
+            if let picked = bestAudioURI ?? fallbackURI,
+               let resolved = URL(string: picked, relativeTo: masterURL)?.absoluteURL {
+                completion(resolved)
+            } else {
+                completion(nil)
+            }
+        }.resume()
     }
 
     private func extractAudioStream(
@@ -2020,12 +2108,11 @@ final class IPodStreamingLibrary {
 
         let hasFullLengthStream: Bool
         if preferHighQuality {
-            // For offline download: prioritize highest-bitrate adaptive audio/mp4 (128-256kbps AAC),
-            // followed by highest-bitrate progressive MP4 (e.g. 720p ~192kbps AAC).
-            appendFormats(mp4AudioDescending)
+            // For offline file download: prioritize full-length progressive MP4 (ANDROID_VR itag=18)
+            // so downloaded files never truncate at ~59s HTTP 403 on adaptiveFormats.
             appendFormats(mp4StandardDescending)
-            let hasHLS = (streamingData["hlsManifestUrl"] as? String)?.isEmpty == false
-            hasFullLengthStream = hasHLS || !mp4StandardDescending.isEmpty
+            hasFullLengthStream = !mp4StandardDescending.isEmpty
+            appendFormats(mp4AudioDescending)
         } else {
             // For live streaming: prefer HLS manifest or smaller progressive MP4 for fast full-track buffering
             if let hlsStr = streamingData["hlsManifestUrl"] as? String {

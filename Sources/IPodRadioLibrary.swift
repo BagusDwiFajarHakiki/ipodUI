@@ -225,7 +225,7 @@ final class IPodRadioLibrary {
 
             let countryRaw = (item["country"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let countryCode = (item["countrycode"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedCountry = !countryRaw.isEmpty ? countryRaw : countryCode
+            let resolvedCountry = normalizedCountryName(country: countryRaw, countryCode: countryCode)
             let tags = (item["tags"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let favicon = (item["favicon"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let cleanedName = cleanStationName(name)
@@ -404,15 +404,45 @@ final class IPodRadioLibrary {
         return trackId
     }
 
+    private func normalizedCountryName(country: String, countryCode: String) -> String {
+        let trimmedCountry = country.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedCode = countryCode.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        let invalidCountries: Set<String> = [
+            "", "-", "--", "unknown", "unspecified", "none", "null", "n/a",
+            "live radio", "internet", "worldwide", "global", "music", "radio"
+        ]
+        let lower = trimmedCountry.lowercased()
+        let isTechnicalFormat = lower.hasSuffix("kbps")
+            || trimmedCountry.range(of: #"^\d+(\.\d+)?$"#, options: .regularExpression) != nil
+
+        if !invalidCountries.contains(lower) && !isTechnicalFormat {
+            if trimmedCountry.count == 2 {
+                let code = trimmedCountry.uppercased()
+                if let localized = Locale(identifier: "en_US").localizedString(forRegionCode: code), !localized.isEmpty {
+                    return localized
+                }
+            }
+            return trimmedCountry
+        }
+
+        if trimmedCode.count == 2,
+           let localized = Locale(identifier: "en_US").localizedString(forRegionCode: trimmedCode),
+           !localized.isEmpty {
+            return localized
+        }
+        return "International"
+    }
+
     private func makeTrack(from station: IPodRadioStation) -> IPodTrack {
         let trackId = makeTrackId(for: station.stationuuid)
         let cleanTitle = cleanStationName(station.name)
+        let cleanCountry = normalizedCountryName(country: station.country, countryCode: "")
         let cachedArt = artworkByURL[station.faviconURL]
             ?? makeRadioPlaceholderArtwork(stationName: cleanTitle, seed: station.stationuuid)
         return IPodTrack(
             id: trackId,
             title: cleanTitle,
-            artist: station.country,
+            artist: cleanCountry,
             album: station.tags,
             duration: 0,
             assetURL: URL(string: station.streamURL),
@@ -438,7 +468,7 @@ final class IPodRadioLibrary {
         }
         let cleaned = list.map { s in
             let cleanName = cleanStationName(s.name)
-            let cleanCountry = (s.country == "Live Radio") ? "" : s.country
+            let cleanCountry = normalizedCountryName(country: s.country, countryCode: "")
             return IPodRadioStation(
                 stationuuid: s.stationuuid,
                 name: cleanName,

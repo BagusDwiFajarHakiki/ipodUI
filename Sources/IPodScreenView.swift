@@ -261,6 +261,8 @@ class IPodCoverFlowCell: UICollectionViewCell {
     private let videoBadgeStack = UIStackView()
     private let videoBadgeIconView = UIImageView()
     private let videoBadgeLabel = UILabel()
+    private let videoDateContainer = UIView()
+    private let videoDateLabel = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -317,6 +319,19 @@ class IPodCoverFlowCell: UICollectionViewCell {
         videoBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
         videoBadgeStack.addArrangedSubview(videoBadgeLabel)
 
+        videoDateContainer.isHidden = true
+        videoDateContainer.backgroundColor = UIColor.black.withAlphaComponent(0.72)
+        videoDateContainer.layer.cornerRadius = 3.5
+        videoDateContainer.clipsToBounds = true
+        videoDateContainer.translatesAutoresizingMaskIntoConstraints = false
+        coverImageView.addSubview(videoDateContainer)
+
+        videoDateLabel.font = UIFont.systemFont(ofSize: 8.5, weight: .semibold)
+        videoDateLabel.textColor = .white
+        videoDateLabel.lineBreakMode = .byTruncatingTail
+        videoDateLabel.translatesAutoresizingMaskIntoConstraints = false
+        videoDateContainer.addSubview(videoDateLabel)
+
         reflectionClipView.clipsToBounds = true
         reflectionClipView.isUserInteractionEnabled = false
         reflectionClipView.translatesAutoresizingMaskIntoConstraints = false
@@ -370,6 +385,15 @@ class IPodCoverFlowCell: UICollectionViewCell {
             videoBadgeStack.leadingAnchor.constraint(equalTo: videoBadgeContainer.leadingAnchor, constant: 4.5),
             videoBadgeStack.trailingAnchor.constraint(equalTo: videoBadgeContainer.trailingAnchor, constant: -4.5),
 
+            videoDateContainer.topAnchor.constraint(equalTo: coverImageView.topAnchor, constant: 5),
+            videoDateContainer.leadingAnchor.constraint(equalTo: coverImageView.leadingAnchor, constant: 5),
+            videoDateContainer.trailingAnchor.constraint(lessThanOrEqualTo: coverImageView.trailingAnchor, constant: -5),
+
+            videoDateLabel.topAnchor.constraint(equalTo: videoDateContainer.topAnchor, constant: 2),
+            videoDateLabel.bottomAnchor.constraint(equalTo: videoDateContainer.bottomAnchor, constant: -2),
+            videoDateLabel.leadingAnchor.constraint(equalTo: videoDateContainer.leadingAnchor, constant: 4.5),
+            videoDateLabel.trailingAnchor.constraint(equalTo: videoDateContainer.trailingAnchor, constant: -4.5),
+
             reflectionClipView.topAnchor.constraint(equalTo: coverImageView.bottomAnchor, constant: 1),
             reflectionClipView.centerXAnchor.constraint(equalTo: coverImageView.centerXAnchor),
             reflectionWidthConstraint,
@@ -401,6 +425,8 @@ class IPodCoverFlowCell: UICollectionViewCell {
         videoBadgeContainer.isHidden = true
         videoBadgeIconView.isHidden = true
         videoBadgeLabel.text = nil
+        videoDateContainer.isHidden = true
+        videoDateLabel.text = nil
     }
 
     override func layoutSubviews() {
@@ -444,7 +470,8 @@ class IPodCoverFlowCell: UICollectionViewCell {
         videoBadgeText: String? = nil,
         isLiveBadge: Bool = false,
         liveBadgeColor: UIColor = .systemBlue,
-        isVideoAspect: Bool = false
+        isVideoAspect: Bool = false,
+        videoDateText: String? = nil
     ) {
         let targetW: CGFloat = isVideoAspect ? 178.0 : 100.0
         let targetH: CGFloat = 100.0
@@ -502,6 +529,14 @@ class IPodCoverFlowCell: UICollectionViewCell {
             videoBadgeContainer.isHidden = true
             videoBadgeIconView.isHidden = true
             videoBadgeLabel.text = nil
+        }
+
+        if let dateText = videoDateText, !dateText.isEmpty, !isLiveBadge {
+            videoDateContainer.isHidden = false
+            videoDateLabel.text = dateText
+        } else {
+            videoDateContainer.isHidden = true
+            videoDateLabel.text = nil
         }
     }
 
@@ -806,9 +841,27 @@ struct IPodLCDModalAction {
         case primary
         case destructive
     }
+    enum IconKind {
+        case download
+        case cancelDownload
+        case trash
+    }
     let title: String
     let style: Style
+    let iconKind: IconKind?
     let handler: ((String?) -> Void)?
+
+    init(
+        title: String,
+        style: Style,
+        iconKind: IconKind? = nil,
+        handler: ((String?) -> Void)? = nil
+    ) {
+        self.title = title
+        self.style = style
+        self.iconKind = iconKind
+        self.handler = handler
+    }
 }
 
 final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource, UITableViewDelegate {
@@ -824,6 +877,8 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
     private var currentTheme: IPodColorTheme = .obsidian
     private var actions: [IPodLCDModalAction] = []
     private var actionButtons: [UIButton] = []
+    private var tileIconViews: [UIImageView] = []
+    private var tileTitleLabels: [UILabel] = []
     private var listItems: [String] = []
     private var selectedListIndex: Int = 0
     private var focusedActionIndex: Int = 0
@@ -1123,33 +1178,179 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             btn.removeFromSuperview()
         }
         actionButtons.removeAll()
+        tileIconViews.removeAll()
+        tileTitleLabels.removeAll()
 
+        let hasIconTiles = !hasListPicker && actions.count == 2 && actions.contains(where: { $0.iconKind != nil })
         let useHorizontal = (actions.count == 2 && !hasListPicker)
         actionsStack.axis = useHorizontal ? .horizontal : .vertical
         actionsStack.distribution = useHorizontal ? .fillEqually : .fill
-        actionsStack.spacing = useHorizontal ? 8 : 6
+        actionsStack.spacing = hasIconTiles ? 10 : (useHorizontal ? 8 : 6)
 
-        let btnHeight: CGFloat = useHorizontal ? 31 : 29
+        let btnHeight: CGFloat = hasIconTiles ? 58 : (useHorizontal ? 31 : 29)
         for (idx, action) in actions.enumerated() {
             let btn = UIButton(type: .system)
             btn.tag = idx
-            btn.setTitle(action.title, for: .normal)
-            btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: action.style == .cancel ? .semibold : .bold)
-            btn.layer.cornerRadius = 8
+            btn.layer.cornerRadius = hasIconTiles ? 10 : 8
             btn.layer.borderWidth = 1.0
             btn.translatesAutoresizingMaskIntoConstraints = false
             btn.heightAnchor.constraint(equalToConstant: btnHeight).isActive = true
             btn.addTarget(self, action: #selector(handleActionButtonTap(_:)), for: .touchUpInside)
+
+            if hasIconTiles, let iconKind = action.iconKind {
+                let innerStack = UIStackView()
+                innerStack.axis = .vertical
+                innerStack.alignment = .center
+                innerStack.spacing = 5
+                innerStack.isUserInteractionEnabled = false
+                innerStack.translatesAutoresizingMaskIntoConstraints = false
+
+                let iconView = UIImageView(image: makeModalTileIcon(kind: iconKind, size: CGSize(width: 22, height: 22)))
+                iconView.contentMode = .scaleAspectFit
+                iconView.translatesAutoresizingMaskIntoConstraints = false
+                iconView.widthAnchor.constraint(equalToConstant: 22).isActive = true
+                iconView.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+                let lbl = UILabel()
+                lbl.text = action.title
+                lbl.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+                lbl.textAlignment = .center
+                lbl.numberOfLines = 1
+                lbl.lineBreakMode = .byTruncatingTail
+
+                innerStack.addArrangedSubview(iconView)
+                innerStack.addArrangedSubview(lbl)
+                btn.addSubview(innerStack)
+                NSLayoutConstraint.activate([
+                    innerStack.centerXAnchor.constraint(equalTo: btn.centerXAnchor),
+                    innerStack.centerYAnchor.constraint(equalTo: btn.centerYAnchor),
+                    innerStack.leadingAnchor.constraint(greaterThanOrEqualTo: btn.leadingAnchor, constant: 8),
+                    innerStack.trailingAnchor.constraint(lessThanOrEqualTo: btn.trailingAnchor, constant: -8)
+                ])
+                tileIconViews.append(iconView)
+                tileTitleLabels.append(lbl)
+            } else {
+                btn.setTitle(action.title, for: .normal)
+                btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: action.style == .cancel ? .semibold : .bold)
+            }
+
             actionsStack.addArrangedSubview(btn)
             actionButtons.append(btn)
         }
     }
 
+    private func makeModalTileIcon(kind: IPodLCDModalAction.IconKind, size: CGSize) -> UIImage? {
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        defer { UIGraphicsEndImageContext() }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
+        ctx.setStrokeColor(UIColor.white.cgColor)
+        ctx.setFillColor(UIColor.white.cgColor)
+        ctx.setLineWidth(1.85)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        let w = size.width
+        let h = size.height
+        switch kind {
+        case .download:
+            // Clean arrow down into tray
+            ctx.move(to: CGPoint(x: w * 0.50, y: h * 0.14))
+            ctx.addLine(to: CGPoint(x: w * 0.50, y: h * 0.62))
+            ctx.move(to: CGPoint(x: w * 0.30, y: h * 0.44))
+            ctx.addLine(to: CGPoint(x: w * 0.50, y: h * 0.64))
+            ctx.addLine(to: CGPoint(x: w * 0.70, y: h * 0.44))
+            ctx.strokePath()
+
+            ctx.move(to: CGPoint(x: w * 0.18, y: h * 0.66))
+            ctx.addLine(to: CGPoint(x: w * 0.18, y: h * 0.82))
+            ctx.addLine(to: CGPoint(x: w * 0.82, y: h * 0.82))
+            ctx.addLine(to: CGPoint(x: w * 0.82, y: h * 0.66))
+            ctx.strokePath()
+
+        case .cancelDownload:
+            // Circle with crisp X inside
+            let circleRect = CGRect(x: w * 0.14, y: h * 0.14, width: w * 0.72, height: h * 0.72)
+            ctx.strokeEllipse(in: circleRect)
+            ctx.move(to: CGPoint(x: w * 0.36, y: h * 0.36))
+            ctx.addLine(to: CGPoint(x: w * 0.64, y: h * 0.64))
+            ctx.move(to: CGPoint(x: w * 0.64, y: h * 0.36))
+            ctx.addLine(to: CGPoint(x: w * 0.36, y: h * 0.64))
+            ctx.strokePath()
+
+        case .trash:
+            // Clean minimalist bin
+            ctx.move(to: CGPoint(x: w * 0.20, y: h * 0.26))
+            ctx.addLine(to: CGPoint(x: w * 0.80, y: h * 0.26))
+            ctx.move(to: CGPoint(x: w * 0.38, y: h * 0.26))
+            ctx.addLine(to: CGPoint(x: w * 0.41, y: h * 0.15))
+            ctx.addLine(to: CGPoint(x: w * 0.59, y: h * 0.15))
+            ctx.addLine(to: CGPoint(x: w * 0.62, y: h * 0.26))
+            ctx.strokePath()
+
+            ctx.move(to: CGPoint(x: w * 0.28, y: h * 0.26))
+            ctx.addLine(to: CGPoint(x: w * 0.32, y: h * 0.84))
+            ctx.addLine(to: CGPoint(x: w * 0.68, y: h * 0.84))
+            ctx.addLine(to: CGPoint(x: w * 0.72, y: h * 0.26))
+            ctx.strokePath()
+
+            ctx.move(to: CGPoint(x: w * 0.43, y: h * 0.40))
+            ctx.addLine(to: CGPoint(x: w * 0.44, y: h * 0.70))
+            ctx.move(to: CGPoint(x: w * 0.57, y: h * 0.40))
+            ctx.addLine(to: CGPoint(x: w * 0.56, y: h * 0.70))
+            ctx.strokePath()
+        }
+
+        return UIGraphicsGetImageFromCurrentImageContext()?.withRenderingMode(.alwaysTemplate)
+    }
+
     private func styleActionButtons() {
         let destructiveRed = UIColor(red: 0.84, green: 0.24, blue: 0.26, alpha: 1.0)
+        let isTileLayout = !tileTitleLabels.isEmpty && tileTitleLabels.count == actionButtons.count
         for (idx, btn) in actionButtons.enumerated() where actions.indices.contains(idx) {
             let action = actions[idx]
             let isFocused = !hasListPicker && (idx == focusedActionIndex)
+
+            if isTileLayout {
+                let neutralBg: UIColor
+                switch currentTheme {
+                case .obsidian:  neutralBg = UIColor(white: 1.0, alpha: 0.13)
+                case .sandstone: neutralBg = currentTheme.highlightTop.withAlphaComponent(0.11)
+                case .glacier:   neutralBg = UIColor(white: 0.0, alpha: 0.06)
+                }
+
+                let activeBg: UIColor
+                let restingIconColor: UIColor
+                switch action.style {
+                case .destructive:
+                    activeBg = destructiveRed
+                    restingIconColor = destructiveRed
+                case .primary:
+                    activeBg = currentTheme.highlightTop
+                    restingIconColor = currentTheme.highlightTop
+                case .cancel:
+                    activeBg = currentTheme.highlightTop.withAlphaComponent(0.85)
+                    restingIconColor = currentTheme.primaryText
+                }
+
+                btn.backgroundColor = isFocused ? activeBg : neutralBg
+                let fgColor: UIColor = isFocused ? .white : restingIconColor
+                let txtColor: UIColor = isFocused ? .white : (action.style == .destructive ? destructiveRed : currentTheme.primaryText)
+                tileIconViews[idx].tintColor = fgColor
+                tileTitleLabels[idx].textColor = txtColor
+                tileTitleLabels[idx].font = UIFont.systemFont(ofSize: 12.0, weight: isFocused ? .bold : .semibold)
+
+                if isFocused {
+                    let ringColor: UIColor = (currentTheme == .obsidian)
+                        ? UIColor(white: 1.0, alpha: 0.55)
+                        : (action.style == .destructive ? destructiveRed.withAlphaComponent(0.70) : currentTheme.highlightBottom.withAlphaComponent(0.65))
+                    btn.layer.borderColor = ringColor.cgColor
+                    btn.layer.borderWidth = 1.4
+                } else {
+                    btn.layer.borderColor = UIColor(white: currentTheme == .obsidian ? 1.0 : 0.0, alpha: 0.08).cgColor
+                    btn.layer.borderWidth = 0.8
+                }
+                continue
+            }
 
             switch action.style {
             case .cancel:
@@ -2316,6 +2517,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let coverLoadingLabel = UILabel()
     private var coverTracks: [IPodTrack] = []
     private var coverPlaylists: [IPodPlaylistGroup] = []
+    private var videoPublishedBadges: [String: String] = [:]
     private var coverItems: [CoverFlowItem] = []
     private var hasLeadingSearch = false
     private var hasLeadingNewPlaylist = false
@@ -3632,6 +3834,24 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         )
     }
 
+    func presentLCDActionTilesModal(
+        actions: [IPodLCDModalAction],
+        defaultFocusIndex: Int = 0,
+        onCancel: (() -> Void)? = nil
+    ) {
+        dismissBootOverlayImmediatelyIfNeeded()
+        bringSubviewToFront(modalView)
+        modalView.presentConfirm(
+            title: "",
+            message: nil,
+            actions: actions,
+            defaultFocusIndex: defaultFocusIndex,
+            onWheelConfirm: nil,
+            hintText: nil,
+            onCancel: onCancel
+        )
+    }
+
     func presentLCDListPickerModal(
         title: String,
         message: String?,
@@ -4139,6 +4359,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         emptyTitle: String = "No Songs",
         emptySubtitle: String = "Sync music to Library/Documents",
         isVideoMode: Bool = false,
+        videoPublishedBadges: [String: String] = [:],
         transitionDirection: Int = 0
     ) {
         let slideDir = animateFromNowPlaying ? 0 : transitionDirection
@@ -4157,6 +4378,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         syncCoverFlowLayoutMetrics()
         self.coverTracks = tracks
         self.coverPlaylists = []
+        self.videoPublishedBadges = videoPublishedBadges
         self.hasLeadingSearch = showStreamingRefresh
         self.hasLeadingNewPlaylist = false
         self.hasLeadingPlaylists = showPlaylistsCard && !showStreamingRefresh
@@ -4211,6 +4433,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         syncCoverFlowLayoutMetrics()
         self.coverTracks = []
         self.coverPlaylists = playlists
+        self.videoPublishedBadges = [:]
         self.hasLeadingSearch = false
         self.hasLeadingNewPlaylist = true
         self.hasLeadingPlaylists = false
@@ -4588,6 +4811,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                     let picked = (isCoverPickerMode && coverPickerSelectedIds.contains(trackId))
                         || (showPinnedCheckmark && coverPinnedIds.contains(trackId))
                     let badge = coverVideoBadge(for: updated)
+                    let dateBadge = isCoverVideoMode ? videoPublishedBadges[updated.id] : nil
                     cell.configure(
                         image: image,
                         showReflection: true,
@@ -4596,7 +4820,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                         videoBadgeText: badge.text,
                         isLiveBadge: badge.isLive,
                         liveBadgeColor: theme.highlightBottom,
-                        isVideoAspect: isCoverVideoMode
+                        isVideoAspect: isCoverVideoMode,
+                        videoDateText: dateBadge
                     )
                 }
                 if itemIdx == selectedIndex {
@@ -6910,6 +7135,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             let picked = (isCoverPickerMode && coverPickerSelectedIds.contains(track.id))
                 || (showPinnedCheckmark && coverPinnedIds.contains(track.id))
             let badge = coverVideoBadge(for: track)
+            let dateBadge = isCoverVideoMode ? videoPublishedBadges[track.id] : nil
             cell.configure(
                 image: track.artworkImage ?? makeDefaultNoteArtwork(),
                 showReflection: true,
@@ -6918,7 +7144,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 videoBadgeText: badge.text,
                 isLiveBadge: badge.isLive,
                 liveBadgeColor: theme.highlightBottom,
-                isVideoAspect: isCoverVideoMode
+                isVideoAspect: isCoverVideoMode,
+                videoDateText: dateBadge
             )
         case .playlist(let group):
             let img = group.coverImage ?? group.tracks.first?.artworkImage ?? makeDefaultNoteArtwork()

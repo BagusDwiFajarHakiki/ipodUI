@@ -176,6 +176,7 @@ struct IPodVideoItem: Codable {
     let channelId: String?
     let duration: TimeInterval
     let thumbnailURL: String
+    let publishedTimeText: String?
 
     init(
         videoId: String,
@@ -183,7 +184,8 @@ struct IPodVideoItem: Codable {
         channelName: String,
         channelId: String? = nil,
         duration: TimeInterval,
-        thumbnailURL: String
+        thumbnailURL: String,
+        publishedTimeText: String? = nil
     ) {
         self.videoId = videoId
         self.title = title
@@ -191,6 +193,7 @@ struct IPodVideoItem: Codable {
         self.channelId = channelId
         self.duration = duration
         self.thumbnailURL = thumbnailURL
+        self.publishedTimeText = publishedTimeText
     }
 }
 
@@ -331,6 +334,17 @@ final class IPodVideoLibrary {
     var displayTracks: [IPodTrack] {
         let items = isSearchingCatalog ? searchResults : homeFeedVideos
         return items.map { makeTrack(from: $0) }
+    }
+
+    var displayPublishedBadges: [String: String] {
+        let items = isSearchingCatalog ? searchResults : homeFeedVideos
+        var map: [String: String] = [:]
+        for item in items where item.duration > 0 {
+            if let pub = item.publishedTimeText, !pub.isEmpty {
+                map["ytvideo_\(item.videoId)"] = pub
+            }
+        }
+        return map
     }
 
     var allFeedTracks: [IPodTrack] {
@@ -932,15 +946,15 @@ final class IPodVideoLibrary {
         let title = extractText(from: vr["title"])?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !title.isEmpty else { return nil }
 
-        let rawChannel = extractText(from: vr["ownerText"])
-            ?? extractText(from: vr["longBylineText"])
-            ?? extractText(from: vr["shortBylineText"])
-            ?? defaultChannelName
-            ?? "YouTube"
-        let channel = rawChannel.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawChannelCandidates = [
+            extractText(from: vr["ownerText"]),
+            extractText(from: vr["shortBylineText"]),
+            extractText(from: vr["longBylineText"])
+        ].compactMap { $0 }
+        let channel = pickCleanChannelName(from: rawChannelCandidates, fallback: defaultChannelName ?? "YouTube")
         let extractedChannelId = extractBrowseId(from: vr["ownerText"])
-            ?? extractBrowseId(from: vr["longBylineText"])
             ?? extractBrowseId(from: vr["shortBylineText"])
+            ?? extractBrowseId(from: vr["longBylineText"])
             ?? extractBrowseId(from: vr["channelThumbnailSupportedRenderers"])
             ?? defaultChannelId
 
@@ -952,6 +966,7 @@ final class IPodVideoLibrary {
             return nil
         }
 
+        let publishedBadge = isLive ? nil : extractText(from: vr["publishedTimeText"]).flatMap { formatCompactPublishedText($0) }
         let thumbURL = pickThumbnailURL(from: vr["thumbnail"]) ?? "https://i.ytimg.com/vi/\(vid)/hqdefault.jpg"
         return IPodVideoItem(
             videoId: vid,
@@ -959,7 +974,8 @@ final class IPodVideoLibrary {
             channelName: channel.isEmpty ? "YouTube" : channel,
             channelId: extractedChannelId,
             duration: duration,
-            thumbnailURL: thumbURL
+            thumbnailURL: thumbURL,
+            publishedTimeText: publishedBadge
         )
     }
 
@@ -977,18 +993,38 @@ final class IPodVideoLibrary {
             return nil
         }
 
-        var channelName = defaultChannelName ?? "YouTube"
+        var rowTexts: [String] = []
         if let metaInner = lockupMeta["metadata"] as? [String: Any],
            let cmvm = metaInner["contentMetadataViewModel"] as? [String: Any],
-           let rows = cmvm["metadataRows"] as? [[String: Any]],
-           let firstRow = rows.first,
-           let parts = firstRow["metadataParts"] as? [[String: Any]],
-           let firstPart = parts.first,
-           let textObj = firstPart["text"] as? [String: Any],
-           let chan = (textObj["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !chan.isEmpty {
-            channelName = chan
+           let rows = cmvm["metadataRows"] as? [[String: Any]] {
+            for row in rows {
+                if let parts = row["metadataParts"] as? [[String: Any]] {
+                    for part in parts {
+                        if let textObj = part["text"] as? [String: Any],
+                           let content = (textObj["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                           !content.isEmpty {
+                            rowTexts.append(content)
+                        }
+                    }
+                }
+            }
         }
+        var avatarChannelCandidate: String? = nil
+        if let img = lockupMeta["image"] as? [String: Any],
+           let davm = img["decoratedAvatarViewModel"] as? [String: Any],
+           let a11y = (davm["a11yLabel"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !a11y.isEmpty {
+            let cleaned = stripChannelA11yPrefix(a11y)
+            if !cleaned.isEmpty {
+                avatarChannelCandidate = cleaned
+            }
+        }
+        let fallbackChan = defaultChannelName ?? avatarChannelCandidate ?? "YouTube"
+        var channelCandidates = rowTexts
+        if let av = avatarChannelCandidate {
+            channelCandidates.append(av)
+        }
+        let channelName = pickCleanChannelName(from: channelCandidates, fallback: fallbackChan)
         let extractedChannelId = extractBrowseId(from: lockupMeta) ?? defaultChannelId
 
         var duration: TimeInterval = 0
@@ -1033,14 +1069,88 @@ final class IPodVideoLibrary {
             return nil
         }
 
+        let publishedBadge: String? = isLive ? nil : rowTexts.compactMap { formatCompactPublishedTextIfRelativeTime($0) }.first
         return IPodVideoItem(
             videoId: vid,
             title: title,
             channelName: channelName,
             channelId: extractedChannelId,
             duration: duration,
-            thumbnailURL: thumbURL
+            thumbnailURL: thumbURL,
+            publishedTimeText: publishedBadge
         )
+    }
+
+    private func stripChannelA11yPrefix(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefixes = ["Buka channel ", "Buka saluran ", "Go to channel ", "Ke channel "]
+        for p in prefixes where text.lowercased().hasPrefix(p.lowercased()) {
+            text = String(text.dropFirst(p.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            break
+        }
+        return text
+    }
+
+    private func isMetricsOrDateText(_ raw: String) -> Bool {
+        let normalized = raw.replacingOccurrences(of: "\u{00A0}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if normalized.isEmpty { return true }
+        let lower = normalized.lowercased()
+        let bannedTokens = [
+            "ditonton", "x ditonton", "views", "view", "menonton", "watching",
+            "subscriber", "pelanggan", "yang lalu", "lalu", "ago", "streamed",
+            "disiarkan", "premiered", "tayang perdana", "dijadwalkan"
+        ]
+        if bannedTokens.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        // Compact view counts such as "1,7 jt", "450 rb", "12K", "3.4M"
+        if normalized.range(of: #"^\d+([.,]\d+)?\s*(rb|jt|m|k|b)?$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+            return true
+        }
+        return false
+    }
+
+    private func pickCleanChannelName(from candidates: [String], fallback: String) -> String {
+        for raw in candidates {
+            let parts = raw.replacingOccurrences(of: "\u{00A0}", with: " ")
+                .components(separatedBy: "•")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            for part in parts where !isMetricsOrDateText(part) {
+                return part
+            }
+        }
+        return fallback
+    }
+
+    private func formatCompactPublishedTextIfRelativeTime(_ raw: String) -> String? {
+        let lower = raw.lowercased()
+        let timeTokens = [
+            "lalu", "ago", "kemarin", "yesterday", "detik", "menit", "mnt",
+            "jam", "hari", "minggu", "mgg", "bulan", "bln", "tahun", "thn",
+            "second", "minute", "hour", "day", "week", "month", "year"
+        ]
+        guard timeTokens.contains(where: { lower.contains($0) }) else { return nil }
+        return formatCompactPublishedText(raw)
+    }
+
+    private func formatCompactPublishedText(_ raw: String) -> String? {
+        var s = raw.replacingOccurrences(of: "\u{00A0}", with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        let stripPrefixes = ["Streamed ", "Disiarkan ", "Premiered ", "Tayang perdana "]
+        for p in stripPrefixes where s.lowercased().hasPrefix(p.lowercased()) {
+            s = String(s.dropFirst(p.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        s = s.replacingOccurrences(of: " yang lalu", with: " lalu", options: .caseInsensitive)
+        s = s.replacingOccurrences(of: " menit", with: " mnt", options: .caseInsensitive)
+        s = s.replacingOccurrences(of: " detik", with: " dtk", options: .caseInsensitive)
+        s = s.replacingOccurrences(of: " minggu", with: " mgg", options: .caseInsensitive)
+        s = s.replacingOccurrences(of: " bulan", with: " bln", options: .caseInsensitive)
+        s = s.replacingOccurrences(of: " tahun", with: " thn", options: .caseInsensitive)
+        s = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return s.isEmpty ? nil : s
     }
 
     private func extractBrowseId(from anyValue: Any?) -> String? {
@@ -1131,29 +1241,37 @@ final class IPodVideoLibrary {
         return total
     }
 
-    // MARK: - Stream Resolution [Anti-59s Full-Length Video + HLS Multi-Resolution]
+    // MARK: - Stream Resolution [Anti-59s Full-Length Video + HLS]
     private enum VideoClientKind {
         case ios
+        case visionOS
+        case androidVR
         case android
 
         var clientName: String {
             switch self {
-            case .ios: return "IOS"
-            case .android: return "ANDROID"
+            case .ios:       return "IOS"
+            case .visionOS:  return "VISIONOS"
+            case .androidVR: return "ANDROID_VR"
+            case .android:   return "ANDROID"
             }
         }
 
         var clientId: String {
             switch self {
-            case .ios: return "5"
-            case .android: return "3"
+            case .ios:       return "5"
+            case .visionOS:  return "101"
+            case .androidVR: return "28"
+            case .android:   return "3"
             }
         }
 
         var clientVersion: String {
             switch self {
-            case .ios: return "20.10.4"
-            case .android: return "20.14.43"
+            case .ios:       return "20.10.4"
+            case .visionOS:  return "1.02"
+            case .androidVR: return "1.65.10"
+            case .android:   return "20.14.43"
             }
         }
 
@@ -1161,6 +1279,10 @@ final class IPodVideoLibrary {
             switch self {
             case .ios:
                 return "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+            case .visionOS:
+                return "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+            case .androidVR:
+                return "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
             case .android:
                 return "com.google.android.youtube/20.14.43 (Linux; U; Android 14) gzip"
             }
@@ -1177,6 +1299,29 @@ final class IPodVideoLibrary {
                     "deviceModel": "iPhone16,2",
                     "osName": "iPhone",
                     "osVersion": "18.3.2.22D82",
+                    "hl": "id",
+                    "gl": "ID"
+                ]
+            case .visionOS:
+                dict = [
+                    "clientName": clientName,
+                    "clientVersion": clientVersion,
+                    "deviceMake": "Apple",
+                    "deviceModel": "RealityDevice17,1",
+                    "osName": "visionOS",
+                    "osVersion": "26.5.23O471",
+                    "hl": "id",
+                    "gl": "ID"
+                ]
+            case .androidVR:
+                dict = [
+                    "clientName": clientName,
+                    "clientVersion": clientVersion,
+                    "deviceMake": "Oculus",
+                    "deviceModel": "Quest 3",
+                    "androidSdkVersion": 32,
+                    "osName": "Android",
+                    "osVersion": "12L",
                     "hl": "id",
                     "gl": "ID"
                 ]
@@ -1226,11 +1371,10 @@ final class IPodVideoLibrary {
 
         let attempts: [VideoAttempt] = [
             VideoAttempt(client: .ios, refreshAndroidVisitorData: false, omitVisitorData: true),
-            VideoAttempt(client: .android, refreshAndroidVisitorData: forceRefresh, omitVisitorData: false),
-            VideoAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
-            VideoAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
-            VideoAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
-            VideoAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
+            VideoAttempt(client: .visionOS, refreshAndroidVisitorData: true, omitVisitorData: false),
+            VideoAttempt(client: .androidVR, refreshAndroidVisitorData: true, omitVisitorData: false),
+            VideoAttempt(client: .androidVR, refreshAndroidVisitorData: true, omitVisitorData: false),
+            VideoAttempt(client: .visionOS, refreshAndroidVisitorData: true, omitVisitorData: false),
             VideoAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
             VideoAttempt(client: .android, refreshAndroidVisitorData: false, omitVisitorData: true)
         ]
@@ -1348,7 +1492,7 @@ final class IPodVideoLibrary {
                     return
                 }
 
-                if client == .ios {
+                if client == .ios || client == .visionOS {
                     self.resolveVideoAttempt(
                         videoId: videoId,
                         attempts: attempts,
@@ -1361,7 +1505,7 @@ final class IPodVideoLibrary {
 
                 let progressive = self.extractProgressiveCandidates(from: streamingData, client: client)
                 if let bestPrimary = Self.selectDefaultProgressiveCandidate(from: progressive) {
-                    if let usedVD = visitorData, !usedVD.isEmpty {
+                    if client == .android, let usedVD = visitorData, !usedVD.isEmpty {
                         self.androidVisitorDataLock.lock()
                         self.androidVisitorData = usedVD
                         self.androidVisitorDataLock.unlock()
@@ -1391,7 +1535,7 @@ final class IPodVideoLibrary {
                     return
                 }
 
-                if let usedVD = visitorData, !usedVD.isEmpty {
+                if client == .android, let usedVD = visitorData, !usedVD.isEmpty {
                     self.androidVisitorDataLock.lock()
                     if self.androidVisitorData == usedVD {
                         self.androidVisitorData = nil
@@ -1410,12 +1554,28 @@ final class IPodVideoLibrary {
 
         switch client {
         case .ios:
-            execute(visitorData: nil)
+            if attempt.omitVisitorData {
+                execute(visitorData: nil)
+            } else {
+                fetchFreshVisitorData(for: .ios) { execute(visitorData: $0) }
+            }
+        case .visionOS:
+            if attempt.omitVisitorData {
+                execute(visitorData: nil)
+            } else {
+                fetchFreshVisitorData(for: .visionOS) { execute(visitorData: $0) }
+            }
+        case .androidVR:
+            if attempt.omitVisitorData {
+                execute(visitorData: nil)
+            } else {
+                fetchFreshVisitorData(for: .androidVR) { execute(visitorData: $0) }
+            }
         case .android:
             if attempt.omitVisitorData {
                 execute(visitorData: nil)
             } else if attempt.refreshAndroidVisitorData {
-                fetchFreshAndroidVisitorData { execute(visitorData: $0) }
+                fetchFreshVisitorData(for: .android) { execute(visitorData: $0) }
             } else {
                 androidVisitorDataLock.lock()
                 let cachedVD = androidVisitorData
@@ -1423,7 +1583,7 @@ final class IPodVideoLibrary {
                 if let vd = cachedVD, !vd.isEmpty {
                     execute(visitorData: vd)
                 } else {
-                    fetchFreshAndroidVisitorData { execute(visitorData: $0) }
+                    fetchFreshVisitorData(for: .android) { execute(visitorData: $0) }
                 }
             }
         }
@@ -1706,12 +1866,11 @@ final class IPodVideoLibrary {
         return String(rest[..<endIdx]).trimmingCharacters(in: CharacterSet(charactersIn: "\""))
     }
 
-    private func fetchFreshAndroidVisitorData(completion: @escaping (String?) -> Void) {
+    private func fetchFreshVisitorData(for client: VideoClientKind, completion: @escaping (String?) -> Void) {
         guard let endpoint = URL(string: "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false") else {
             completion(nil)
             return
         }
-        let client = VideoClientKind.android
         let payload: [String: Any] = [
             "context": ["client": client.context(visitorData: nil)]
         ]
