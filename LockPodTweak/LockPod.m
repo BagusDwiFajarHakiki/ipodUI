@@ -1056,6 +1056,8 @@ static void LockPodCleanupTransitionWindow(void);
     BOOL _hasActiveMedia;
     BOOL _isMediaPlaying;
     UIImage *_currentArtwork;
+    NSString *_lastTrackKey;
+    NSData *_lastArtworkData;
     NSTimer *_tickTimer;
     NSDateFormatter *_timeFormatter;
     NSDateFormatter *_dateFormatter;
@@ -1736,6 +1738,10 @@ static void LockPodCleanupTransitionWindow(void);
 
 - (void)applyMediaDisplayMode:(BOOL)hasMedia {
     _hasActiveMedia = hasMedia;
+    if (!hasMedia) {
+        _lastTrackKey = nil;
+        _lastArtworkData = nil;
+    }
     _idleClockContainer.hidden = hasMedia;
     _nowPlayingContainer.hidden = !hasMedia;
     _headerClockLabel.hidden = !hasMedia;
@@ -1784,9 +1790,14 @@ static void LockPodCleanupTransitionWindow(void);
         NSNumber *qIdxNum = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoQueueIndex", @"kMRMediaRemoteNowPlayingInfoQueueIndex")];
         NSNumber *qCntNum = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoTotalQueueCount", @"kMRMediaRemoteNowPlayingInfoTotalQueueCount")];
 
+        NSString *artistText = (artist.length > 0) ? artist : @"iPod";
+        NSString *trackKey = [NSString stringWithFormat:@"%@||%@", title, artistText];
+        BOOL isSameTrack = (strongSelf->_lastTrackKey != nil && [strongSelf->_lastTrackKey isEqualToString:trackKey]);
+        strongSelf->_lastTrackKey = trackKey;
+
         [strongSelf applyMediaDisplayMode:YES];
         strongSelf->_trackTitleLabel.text = title;
-        strongSelf->_trackArtistLabel.text = (artist.length > 0) ? artist : @"iPod";
+        strongSelf->_trackArtistLabel.text = artistText;
         strongSelf->_trackDuration = durNum ? durNum.doubleValue : 0.0;
         strongSelf->_trackBaseElapsed = elapsedNum ? elapsedNum.doubleValue : 0.0;
         strongSelf->_trackPlaybackRate = rateNum ? rateNum.doubleValue : (strongSelf->_isMediaPlaying ? 1.0 : 0.0);
@@ -1806,11 +1817,32 @@ static void LockPodCleanupTransitionWindow(void);
             strongSelf->_playStateView.isPlayingState = YES;
         }
 
-        UIImage *artImg = artData ? [UIImage imageWithData:artData] : nil;
-        UIImage *displayArt = artImg ?: [strongSelf makeDefaultArtwork];
-        strongSelf->_currentArtwork = artImg;
-        strongSelf->_artworkImageView.image = displayArt;
-        strongSelf->_artworkReflectionImageView.image = displayArt;
+        // Preserve existing artwork for the same track when MediaRemote omits artwork data on pause/stop deltas
+        if ([artData isKindOfClass:[NSData class]] && artData.length > 0) {
+            BOOL sameBytes = (isSameTrack && strongSelf->_lastArtworkData && [strongSelf->_lastArtworkData isEqualToData:artData]);
+            if (!sameBytes || !strongSelf->_currentArtwork) {
+                UIImage *artImg = [UIImage imageWithData:artData];
+                if (artImg) {
+                    strongSelf->_lastArtworkData = artData;
+                    strongSelf->_currentArtwork = artImg;
+                    strongSelf->_artworkImageView.image = artImg;
+                    strongSelf->_artworkReflectionImageView.image = artImg;
+                } else if (!isSameTrack || !strongSelf->_currentArtwork) {
+                    strongSelf->_lastArtworkData = nil;
+                    strongSelf->_currentArtwork = nil;
+                    UIImage *defArt = [strongSelf makeDefaultArtwork];
+                    strongSelf->_artworkImageView.image = defArt;
+                    strongSelf->_artworkReflectionImageView.image = defArt;
+                }
+            }
+        } else if (!isSameTrack || (!strongSelf->_currentArtwork && !strongSelf->_artworkImageView.image)) {
+            strongSelf->_lastArtworkData = nil;
+            strongSelf->_currentArtwork = nil;
+            UIImage *defArt = [strongSelf makeDefaultArtwork];
+            strongSelf->_artworkImageView.image = defArt;
+            strongSelf->_artworkReflectionImageView.image = defArt;
+        }
+
         [strongSelf updateGlowAppearance];
         [strongSelf updateClockAndProgress];
     });
@@ -2050,9 +2082,10 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
     LockPodSetSystemStatusBarHidden(NO);
     LockPodCleanupTransitionWindow();
 
-    // 1. Capture seamless visual transition window above CoverSheet so the user never sees iOS's upward curtain
+    // 1. Capture transition window above CoverSheet: outer body stays anchored with an LCD cutout,
+    // while ONLY the LCD snapshot slides straight upward like stock iPhone unlock curtain.
     UIView * __block lcdSnapshot = nil;
-    UIView * __block lcdFlashView = nil;
+    CGRect __block capturedLcdFrame = CGRectZero;
     CGRect screenBounds = [UIScreen mainScreen].bounds;
     if (overlay && overlay.window) {
         UIWindow *win = [[UIWindow alloc] initWithFrame:screenBounds];
@@ -2061,47 +2094,67 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
         win.backgroundColor = [UIColor clearColor];
 
         UIView *fullSnap = [overlay snapshotViewAfterScreenUpdates:NO];
-        if (fullSnap) {
-            fullSnap.frame = win.bounds;
-            [win addSubview:fullSnap];
-        }
-
         UIView *lcd = overlay.screenView;
         if (lcd && !CGRectIsEmpty(lcd.bounds)) {
             CGRect lcdFrame = [overlay convertRect:lcd.frame toView:nil];
+            capturedLcdFrame = lcdFrame;
+
+            if (fullSnap) {
+                fullSnap.frame = win.bounds;
+                // Punch an EvenOdd rounded-rect hole at lcdFrame so the live app LCD shows underneath as the curtain lifts
+                UIBezierPath *outerPath = [UIBezierPath bezierPathWithRect:win.bounds];
+                UIBezierPath *holePath = [UIBezierPath bezierPathWithRoundedRect:lcdFrame cornerRadius:8.0];
+                [outerPath appendPath:holePath];
+                outerPath.usesEvenOddFillRule = YES;
+
+                CAShapeLayer *mask = [CAShapeLayer layer];
+                mask.frame = win.bounds;
+                mask.fillRule = kCAFillRuleEvenOdd;
+                mask.path = outerPath.CGPath;
+                fullSnap.layer.mask = mask;
+                [win addSubview:fullSnap];
+            }
+
+            UIView *lcdClipContainer = [[UIView alloc] initWithFrame:lcdFrame];
+            lcdClipContainer.layer.cornerRadius = 8.0;
+            lcdClipContainer.clipsToBounds = YES;
+            lcdClipContainer.backgroundColor = [UIColor clearColor];
+            [win addSubview:lcdClipContainer];
+
             UIView *snap = [lcd snapshotViewAfterScreenUpdates:NO];
             if (snap) {
-                snap.frame = lcdFrame;
-                snap.layer.cornerRadius = 8.0;
-                snap.clipsToBounds = YES;
-                [win addSubview:snap];
+                snap.frame = lcdClipContainer.bounds;
+                [lcdClipContainer addSubview:snap];
                 lcdSnapshot = snap;
             }
-            UIView *flash = [[UIView alloc] initWithFrame:lcdFrame];
-            flash.backgroundColor = [UIColor whiteColor];
-            flash.alpha = 0.0;
-            flash.layer.cornerRadius = 8.0;
-            flash.clipsToBounds = YES;
-            [win addSubview:flash];
-            lcdFlashView = flash;
+        } else if (fullSnap) {
+            fullSnap.frame = win.bounds;
+            [win addSubview:fullSnap];
         }
         win.hidden = NO;
         gLockPodTransitionWindow = win;
     }
 
     __block BOOL didCompleteUnlock = NO;
-    void (^runLCDUnlockDissolve)(void) = ^{
+    void (^runLCDUnlockCurtain)(void) = ^{
         UIWindow *win = gLockPodTransitionWindow;
         if (!win) return;
-        [UIView animateWithDuration:0.13 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-            if (lcdFlashView) lcdFlashView.alpha = 0.24;
-            if (lcdSnapshot) {
-                lcdSnapshot.transform = CGAffineTransformMakeScale(0.965, 0.965);
-                lcdSnapshot.alpha = 0.18;
-            }
-        } completion:^(BOOL finished) {
-            [UIView animateWithDuration:0.22 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-                if (lcdFlashView) lcdFlashView.alpha = 0.0;
+        CGFloat liftDistance = (capturedLcdFrame.size.height > 1.0) ? capturedLcdFrame.size.height : 280.0;
+        if (lcdSnapshot) {
+            [UIView animateWithDuration:0.32 delay:0.0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+                lcdSnapshot.transform = CGAffineTransformMakeTranslation(0.0, -liftDistance);
+            } completion:^(BOOL finished) {
+                [UIView animateWithDuration:0.10 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                    win.alpha = 0.0;
+                } completion:^(BOOL done) {
+                    if (gLockPodTransitionWindow == win) {
+                        gLockPodTransitionWindow.hidden = YES;
+                        gLockPodTransitionWindow = nil;
+                    }
+                }];
+            }];
+        } else {
+            [UIView animateWithDuration:0.20 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
                 win.alpha = 0.0;
             } completion:^(BOOL done) {
                 if (gLockPodTransitionWindow == win) {
@@ -2109,7 +2162,7 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
                     gLockPodTransitionWindow = nil;
                 }
             }];
-        }];
+        }
     };
 
     void (^completeOnce)(void) = ^{
@@ -2148,7 +2201,7 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
                 }
             }
         });
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockDissolve);
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockCurtain);
     };
 
     // 2. Dismiss CoverSheet WITHOUT stock upward slide animation
