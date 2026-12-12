@@ -1794,12 +1794,28 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     let nextTheme = allThemes[(currentIdx + 1) % allThemes.count]
                     screenView.theme = nextTheme
                     UserDefaults.standard.set(nextTheme.storageKey, forKey: "ipod_color_theme")
+                    UserDefaults.standard.synchronize()
+                    CFNotificationCenterPostNotification(
+                        CFNotificationCenterGetDarwinNotifyCenter(),
+                        CFNotificationName("com.local.ipod.themeDidChange" as CFString),
+                        nil,
+                        nil,
+                        true
+                    )
                     applyThemeToBodyAndWheel()
                 }
                 renderTopMenu(restoreIndex: 0)
             } else if idx == 1 {
                 isAmbientGlowEnabled.toggle()
                 UserDefaults.standard.set(isAmbientGlowEnabled, forKey: "ipod_ambient_glow_enabled")
+                UserDefaults.standard.synchronize()
+                CFNotificationCenterPostNotification(
+                    CFNotificationCenterGetDarwinNotifyCenter(),
+                    CFNotificationName("com.local.ipod.themeDidChange" as CFString),
+                    nil,
+                    nil,
+                    true
+                )
                 UIView.animate(withDuration: 0.30) {
                     self.applyGlowColors(self.currentGlowColor)
                 }
