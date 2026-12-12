@@ -1634,7 +1634,7 @@ static void LockPodLockFromAppRequest(void) {
 
     CGRect screenBounds = [UIScreen mainScreen].bounds;
     UIWindow *win = [[UIWindow alloc] initWithFrame:screenBounds];
-    win.windowLevel = 2050.0;
+    win.windowLevel = 100000.0;
     win.userInteractionEnabled = NO;
     win.backgroundColor = [UIColor clearColor];
 
@@ -1666,10 +1666,20 @@ static void LockPodLockFromAppRequest(void) {
     win.hidden = NO;
     gLockPodTransitionWindow = win;
 
-    [UIView animateWithDuration:0.34 delay:0.0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+    [UIView animateWithDuration:0.32 delay:0.0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         lcd.frame = CGRectMake(0.0, 0.0, lcdFrame.size.width, lcdFrame.size.height);
     } completion:^(BOOL finished) {
-        preview.alpha = 1.0;
+        // Freeze the exact composited frame (app body/glow/wheel + closed clock LCD) above CoverSheet
+        UIView *screenFreeze = [[UIScreen mainScreen] snapshotViewAfterScreenUpdates:NO];
+        if (screenFreeze) {
+            screenFreeze.frame = win.bounds;
+            [win addSubview:screenFreeze];
+        } else {
+            preview.alpha = 1.0;
+            [win bringSubviewToFront:lcdClipContainer];
+        }
+
+        LockPodSetSystemStatusBarHidden(YES);
 
         [UIView performWithoutAnimation:^{
             if (lsMgrCls && [lsMgrCls respondsToSelector:sharedSel]) {
@@ -1700,8 +1710,8 @@ static void LockPodLockFromAppRequest(void) {
         // Keep display awake on Lock Screen clock; iOS auto-lock handles screen sleep naturally.
         LockPodResetIdleTimer();
 
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [UIView animateWithDuration:0.10 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [UIView animateWithDuration:0.12 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
                 win.alpha = 0.0;
             } completion:^(BOOL done) {
                 gLockPodAnimatingToLock = NO;
