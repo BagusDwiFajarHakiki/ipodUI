@@ -117,13 +117,78 @@ typedef NS_ENUM(NSInteger, LockPodTheme) {
     LockPodThemeGlacier
 };
 
-static NSURL *LockPodResolveAppContainerURL(void) {
-    // 1. LSApplicationProxy class method (+applicationProxyForIdentifier:)
+static BOOL gHasDarwinSyncedState = NO;
+static LockPodTheme gDarwinSyncedTheme = LockPodThemeObsidian;
+static BOOL gDarwinSyncedGlowEnabled = YES;
+
+static NSString *LockPodDiscoverIPodBundleID(NSURL **outContainerURL) {
+    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+    SEL defaultWsSel = NSSelectorFromString(@"defaultWorkspace");
+    SEL allAppsSel = NSSelectorFromString(@"allInstalledApplications");
+    NSString *matchedBID = nil;
+    id matchedProxy = nil;
+
+    if (wsClass && [wsClass respondsToSelector:defaultWsSel]) {
+        id ws = ((id (*)(id, SEL))objc_msgSend)(wsClass, defaultWsSel);
+        if (ws && [ws respondsToSelector:allAppsSel]) {
+            NSArray *apps = ((NSArray *(*)(id, SEL))objc_msgSend)(ws, allAppsSel);
+            SEL bidSel = NSSelectorFromString(@"bundleIdentifier");
+            SEL nameSel = NSSelectorFromString(@"localizedName");
+            SEL urlSel = NSSelectorFromString(@"bundleURL");
+
+            for (id proxy in apps) {
+                if (![proxy respondsToSelector:bidSel]) continue;
+                NSString *bid = ((NSString *(*)(id, SEL))objc_msgSend)(proxy, bidSel);
+                if (![bid isKindOfClass:[NSString class]] || bid.length == 0) continue;
+
+                if ([bid isEqualToString:@"com.local.ipod"]) {
+                    matchedProxy = proxy;
+                    matchedBID = bid;
+                    break;
+                }
+                NSURL *bURL = [proxy respondsToSelector:urlSel] ? ((NSURL *(*)(id, SEL))objc_msgSend)(proxy, urlSel) : nil;
+                NSString *locName = [proxy respondsToSelector:nameSel] ? ((NSString *(*)(id, SEL))objc_msgSend)(proxy, nameSel) : nil;
+                if ([bid hasPrefix:@"com.local.ipod."] ||
+                    ([bid.lowercaseString containsString:@"ipod"] &&
+                     ([bURL.lastPathComponent isEqualToString:@"iPod.app"] || [locName isEqualToString:@"iPod"]))) {
+                    matchedProxy = proxy;
+                    matchedBID = bid;
+                } else if (!matchedProxy && [bURL.lastPathComponent isEqualToString:@"iPod.app"]) {
+                    matchedProxy = proxy;
+                    matchedBID = bid;
+                }
+            }
+        }
+    }
+
+    if (matchedProxy && outContainerURL) {
+        SEL dataSel = NSSelectorFromString(@"dataContainerURL");
+        if ([matchedProxy respondsToSelector:dataSel]) {
+            NSURL *url = ((NSURL *(*)(id, SEL))objc_msgSend)(matchedProxy, dataSel);
+            if ([url isKindOfClass:[NSURL class]] && url.path.length > 0) {
+                *outContainerURL = url;
+            }
+        }
+    }
+
+    if (matchedBID.length > 0) return matchedBID;
+    return @"com.local.ipod";
+}
+
+static NSURL *LockPodResolveAppContainerURL(NSString *bundleID) {
+    NSString *targetBID = (bundleID.length > 0) ? bundleID : @"com.local.ipod";
+
+    // 1. Dynamic LSApplicationWorkspace proxy match
+    NSURL *wsContainer = nil;
+    LockPodDiscoverIPodBundleID(&wsContainer);
+    if (wsContainer) return wsContainer;
+
+    // 2. LSApplicationProxy class method (+applicationProxyForIdentifier:)
     Class proxyCls = NSClassFromString(@"LSApplicationProxy");
     SEL proxyForIdSel = NSSelectorFromString(@"applicationProxyForIdentifier:");
     SEL containerSel = NSSelectorFromString(@"dataContainerURL");
     if (proxyCls && [proxyCls respondsToSelector:proxyForIdSel]) {
-        id proxy = ((id (*)(id, SEL, id))objc_msgSend)(proxyCls, proxyForIdSel, @"com.local.ipod");
+        id proxy = ((id (*)(id, SEL, id))objc_msgSend)(proxyCls, proxyForIdSel, targetBID);
         if (proxy && [proxy respondsToSelector:containerSel]) {
             NSURL *url = ((NSURL *(*)(id, SEL))objc_msgSend)(proxy, containerSel);
             if ([url isKindOfClass:[NSURL class]] && url.path.length > 0) {
@@ -132,14 +197,14 @@ static NSURL *LockPodResolveAppContainerURL(void) {
         }
     }
 
-    // 2. SpringBoard native SBApplicationController -> SBApplication -> info -> dataContainerURL
+    // 3. SpringBoard native SBApplicationController -> SBApplication -> info -> dataContainerURL
     Class sbAppCtrlCls = NSClassFromString(@"SBApplicationController");
     SEL sharedSel = NSSelectorFromString(@"sharedInstance");
     SEL appByIdSel = NSSelectorFromString(@"applicationWithBundleIdentifier:");
     if (sbAppCtrlCls && [sbAppCtrlCls respondsToSelector:sharedSel]) {
         id ctrl = ((id (*)(id, SEL))objc_msgSend)(sbAppCtrlCls, sharedSel);
         if (ctrl && [ctrl respondsToSelector:appByIdSel]) {
-            id sbApp = ((id (*)(id, SEL, id))objc_msgSend)(ctrl, appByIdSel, @"com.local.ipod");
+            id sbApp = ((id (*)(id, SEL, id))objc_msgSend)(ctrl, appByIdSel, targetBID);
             SEL infoSel = NSSelectorFromString(@"info");
             if (sbApp && [sbApp respondsToSelector:infoSel]) {
                 id info = ((id (*)(id, SEL))objc_msgSend)(sbApp, infoSel);
@@ -158,24 +223,60 @@ static NSURL *LockPodResolveAppContainerURL(void) {
 
 static NSDictionary *LockPodReadAppPreferences(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSURL *containerURL = LockPodResolveAppContainerURL();
+    NSURL *containerURL = nil;
+    NSString *bundleID = LockPodDiscoverIPodBundleID(&containerURL);
+    if (!containerURL) {
+        containerURL = LockPodResolveAppContainerURL(bundleID);
+    }
+
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
     if (containerURL) {
-        NSString *plistPath = [[containerURL.path stringByAppendingPathComponent:@"Library/Preferences"]
-                               stringByAppendingPathComponent:@"com.local.ipod.plist"];
-        if ([fm fileExistsAtPath:plistPath]) {
-            NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
-            if (dict) return dict;
+        NSString *prefDir = [containerURL.path stringByAppendingPathComponent:@"Library/Preferences"];
+        [candidates addObject:[prefDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.plist", bundleID]]];
+        [candidates addObject:[prefDir stringByAppendingPathComponent:@"com.local.ipod.plist"]];
+    }
+    [candidates addObject:[NSString stringWithFormat:@"/var/mobile/Library/Preferences/%@.plist", bundleID]];
+    [candidates addObject:@"/var/mobile/Library/Preferences/com.local.ipod.plist"];
+
+    NSDictionary *bestDict = nil;
+    NSDate *bestDate = nil;
+    for (NSString *path in candidates) {
+        if (![fm fileExistsAtPath:path]) continue;
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+        NSDate *mod = attrs[NSFileModificationDate];
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:path];
+        if (dict && (bestDict == nil || (mod && (!bestDate || [mod compare:bestDate] == NSOrderedDescending)))) {
+            bestDict = dict;
+            bestDate = mod;
         }
     }
-    NSString *fallbackPath = @"/var/mobile/Library/Preferences/com.local.ipod.plist";
-    if ([fm fileExistsAtPath:fallbackPath]) {
-        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:fallbackPath];
-        if (dict) return dict;
+    if (bestDict) return bestDict;
+
+    // Last-resort scan for sideloaded container plists containing ipod theme key
+    NSString *appsRoot = @"/var/mobile/Containers/Data/Application";
+    NSArray<NSString *> *uuids = [fm contentsOfDirectoryAtPath:appsRoot error:nil];
+    for (NSString *uuid in uuids) {
+        NSString *prefDir = [[appsRoot stringByAppendingPathComponent:uuid] stringByAppendingPathComponent:@"Library/Preferences"];
+        NSArray<NSString *> *files = [fm contentsOfDirectoryAtPath:prefDir error:nil];
+        for (NSString *fn in files) {
+            if (![fn.lowercaseString hasSuffix:@".plist"] || ![fn.lowercaseString containsString:@"ipod"]) continue;
+            NSString *fullPath = [prefDir stringByAppendingPathComponent:fn];
+            NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:fullPath];
+            if (dict && (dict[@"ipod_color_theme"] || dict[@"ipod_ambient_glow_enabled"])) {
+                return dict;
+            }
+        }
     }
     return nil;
 }
 
 static LockPodTheme LockPodCurrentTheme(BOOL *outAmbientGlowEnabled) {
+    if (gHasDarwinSyncedState) {
+        if (outAmbientGlowEnabled) {
+            *outAmbientGlowEnabled = gDarwinSyncedGlowEnabled;
+        }
+        return gDarwinSyncedTheme;
+    }
     NSDictionary *prefs = LockPodReadAppPreferences();
     if (outAmbientGlowEnabled) {
         id glowVal = prefs[@"ipod_ambient_glow_enabled"];
@@ -220,6 +321,15 @@ static UIColor *LockPodHighlightTop(LockPodTheme t) {
         case LockPodThemeGlacier:   return [UIColor colorWithRed:0.24 green:0.56 blue:0.94 alpha:1.0];
         case LockPodThemeObsidian:
         default:                    return [UIColor colorWithRed:0.25 green:0.52 blue:0.92 alpha:1.0];
+    }
+}
+
+static UIColor *LockPodHighlightBottom(LockPodTheme t) {
+    switch (t) {
+        case LockPodThemeSandstone: return [UIColor colorWithRed:0.44 green:0.28 blue:0.13 alpha:1.0];
+        case LockPodThemeGlacier:   return [UIColor colorWithRed:0.11 green:0.38 blue:0.80 alpha:1.0];
+        case LockPodThemeObsidian:
+        default:                    return [UIColor colorWithRed:0.14 green:0.36 blue:0.74 alpha:1.0];
     }
 }
 
@@ -879,8 +989,11 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 
 // MARK: - LockPod Full Lock Screen View
 
+static void LockPodCleanupTransitionWindow(void);
+
 @interface LockPodLockScreenView : UIView <LockPodWheelDelegate>
 @property (nonatomic, copy) void (^onUnlockRequest)(void);
+@property (nonatomic, readonly) UIView *screenView;
 - (void)activateOnLockScreen;
 - (void)deactivateFromLockScreen;
 - (void)refreshNowPlayingMedia;
@@ -921,6 +1034,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     CAGradientLayer *_artworkReflectionMask;
     UILabel *_trackTitleLabel;
     UILabel *_trackArtistLabel;
+    UILabel *_trackIndexLabel;
     UILabel *_elapsedLabel;
     UILabel *_remainingLabel;
     UIView *_progressTrack;
@@ -1093,10 +1207,6 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     _artworkImageView.contentMode = UIViewContentModeScaleAspectFill;
     _artworkImageView.clipsToBounds = YES;
     _artworkImageView.backgroundColor = [UIColor colorWithWhite:0.25 alpha:1.0];
-    _artworkImageView.layer.shadowColor = [UIColor blackColor].CGColor;
-    _artworkImageView.layer.shadowOpacity = 0.28;
-    _artworkImageView.layer.shadowOffset = CGSizeMake(0, 3);
-    _artworkImageView.layer.shadowRadius = 6;
     _artworkImageView.translatesAutoresizingMaskIntoConstraints = NO;
     [_nowPlayingContainer addSubview:_artworkImageView];
 
@@ -1138,6 +1248,11 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     _trackArtistLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _trackArtistLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_nowPlayingContainer addSubview:_trackArtistLabel];
+
+    _trackIndexLabel = [[UILabel alloc] init];
+    _trackIndexLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightSemibold];
+    _trackIndexLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_nowPlayingContainer addSubview:_trackIndexLabel];
 
     _elapsedLabel = [[UILabel alloc] init];
     _elapsedLabel.text = @"0:00";
@@ -1283,7 +1398,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
         [_artworkReflectionClipView.topAnchor constraintEqualToAnchor:_artworkImageView.bottomAnchor constant:2],
         [_artworkReflectionClipView.centerXAnchor constraintEqualToAnchor:_artworkImageView.centerXAnchor],
         _reflectionWidthConstraint,
-        [_artworkReflectionClipView.heightAnchor constraintEqualToConstant:44],
+        [_artworkReflectionClipView.heightAnchor constraintEqualToConstant:46],
 
         [_artworkReflectionImageView.topAnchor constraintEqualToAnchor:_artworkReflectionClipView.topAnchor],
         [_artworkReflectionImageView.centerXAnchor constraintEqualToAnchor:_artworkReflectionClipView.centerXAnchor],
@@ -1298,9 +1413,13 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
         [_trackArtistLabel.trailingAnchor constraintEqualToAnchor:_trackTitleLabel.trailingAnchor],
         [_trackArtistLabel.bottomAnchor constraintEqualToAnchor:_artworkImageView.centerYAnchor constant:18],
 
+        [_trackIndexLabel.leadingAnchor constraintEqualToAnchor:_artworkImageView.trailingAnchor constant:14],
+        [_trackIndexLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_nowPlayingContainer.trailingAnchor constant:-18],
+        [_trackIndexLabel.bottomAnchor constraintEqualToAnchor:_artworkImageView.bottomAnchor constant:-2],
+
         [_elapsedLabel.leadingAnchor constraintEqualToAnchor:_nowPlayingContainer.leadingAnchor constant:18],
-        [_elapsedLabel.bottomAnchor constraintEqualToAnchor:_nowPlayingContainer.bottomAnchor constant:-18],
-        [_elapsedLabel.widthAnchor constraintEqualToConstant:40],
+        [_elapsedLabel.bottomAnchor constraintEqualToAnchor:_nowPlayingContainer.bottomAnchor constant:-16],
+        [_elapsedLabel.widthAnchor constraintEqualToConstant:36],
 
         [_remainingLabel.trailingAnchor constraintEqualToAnchor:_nowPlayingContainer.trailingAnchor constant:-18],
         [_remainingLabel.centerYAnchor constraintEqualToAnchor:_elapsedLabel.centerYAnchor],
@@ -1349,31 +1468,27 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     CGFloat h = self.bounds.size.height;
     if (w <= 1.0 || h <= 1.0) return;
 
-    // Match IPodViewController top = 12pt without stock status bar shift (only shift slightly for notched iPhone X+)
-    CGFloat topPad = 12.0;
-    if (@available(iOS 11.0, *)) {
-        if (self.safeAreaInsets.top > 28.0) {
-            topPad = self.safeAreaInsets.top - 8.0;
-        }
-    }
-    _screenTopConstraint.constant = topPad;
-    _wheelBottomConstraint.constant = (h <= 570.0) ? -24.0 : -50.0;
+    // Exact match to IPodViewController constraints: screen top +12pt, clickWheel bottom -50pt
+    _screenTopConstraint.constant = 12.0;
+    _wheelBottomConstraint.constant = -50.0;
 
-    CGFloat artSide = (w < 340.0) ? 102.0 : 124.0;
-    _artworkWidthConstraint.constant = artSide;
-    _artworkHeightConstraint.constant = artSide;
-    _reflectionWidthConstraint.constant = artSide;
-    _reflectionImageWidthConstraint.constant = artSide;
-    _reflectionImageHeightConstraint.constant = artSide;
+    _artworkWidthConstraint.constant = 124.0;
+    _artworkHeightConstraint.constant = 124.0;
+    _reflectionWidthConstraint.constant = 124.0;
+    _reflectionImageWidthConstraint.constant = 124.0;
+    _reflectionImageHeightConstraint.constant = 124.0;
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _bodyGradient.frame = self.bounds;
     _headerSubtleTint.frame = _headerBar.bounds;
-    _artworkReflectionMask.frame = _artworkReflectionClipView.bounds;
+    _artworkReflectionMask.frame = CGRectMake(0, 0, 124.0, 46.0);
     [CATransaction commit];
 
     [self updateClockSweepMaskProgress:_currentUnlockProgress animated:NO];
+    if (_hasActiveMedia && _progressTrack.bounds.size.width > 1.0) {
+        [self updateClockAndProgress];
+    }
 
     if (!CGSizeEqualToSize(_ambientGlowImageView.bounds.size, CGSizeZero) &&
         !CGSizeEqualToSize(_ambientGlowImageView.bounds.size, _lastGlowSize) &&
@@ -1390,7 +1505,12 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     }
 }
 
+- (UIView *)screenView {
+    return _screenView;
+}
+
 - (void)activateOnLockScreen {
+    LockPodCleanupTransitionWindow();
     _isUnlocking = NO;
     _currentUnlockProgress = 0.0;
     [_clickWheel resetUnlockProgress];
@@ -1439,10 +1559,9 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
                 (id)[UIColor colorWithRed:0.80 green:0.74 blue:0.63 alpha:1.0].CGColor
             ];
             _headerSubtleTint.colors = @[
-                (id)[UIColor colorWithRed:0.93 green:0.89 blue:0.79 alpha:0.9].CGColor,
-                (id)[UIColor colorWithRed:0.96 green:0.92 blue:0.83 alpha:0.6].CGColor
+                (id)[UIColor colorWithWhite:0.0 alpha:0.05].CGColor,
+                (id)[UIColor clearColor].CGColor
             ];
-            _progressTrack.backgroundColor = [LockPodHighlightTop(_theme) colorWithAlphaComponent:0.20];
             break;
         case LockPodThemeGlacier:
             _bodyGradient.colors = @[
@@ -1450,10 +1569,9 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
                 (id)[UIColor colorWithRed:0.805 green:0.812 blue:0.825 alpha:1.0].CGColor
             ];
             _headerSubtleTint.colors = @[
-                (id)[UIColor colorWithWhite:0.92 alpha:0.9].CGColor,
-                (id)[UIColor colorWithWhite:0.96 alpha:0.6].CGColor
+                (id)[UIColor colorWithWhite:0.0 alpha:0.05].CGColor,
+                (id)[UIColor clearColor].CGColor
             ];
-            _progressTrack.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.12];
             break;
         case LockPodThemeObsidian:
         default:
@@ -1463,9 +1581,8 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
             ];
             _headerSubtleTint.colors = @[
                 (id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor,
-                (id)[UIColor colorWithWhite:1.0 alpha:0.01].CGColor
+                (id)[UIColor clearColor].CGColor
             ];
-            _progressTrack.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
             break;
     }
 
@@ -1483,9 +1600,12 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 
     _trackTitleLabel.textColor = pri;
     _trackArtistLabel.textColor = sec;
+    _trackIndexLabel.textColor = sec;
     _elapsedLabel.textColor = sec;
     _remainingLabel.textColor = sec;
-    _progressFill.backgroundColor = accent;
+    _progressTrack.backgroundColor = isObsidian ? [UIColor colorWithWhite:0.28 alpha:1.0] : [UIColor colorWithWhite:0.78 alpha:1.0];
+    _progressFill.backgroundColor = isObsidian ? [UIColor whiteColor] : LockPodHighlightTop(_theme);
+    _progressKnob.backgroundColor = isObsidian ? [UIColor whiteColor] : LockPodHighlightBottom(_theme);
 
     UIColor *statusIcon = isObsidian ? [UIColor whiteColor] : pri;
     _playStateView.iconColor = statusIcon;
@@ -1661,6 +1781,8 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
         NSNumber *elapsedNum = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoElapsedTime", @"kMRMediaRemoteNowPlayingInfoElapsedTime")];
         NSNumber *rateNum = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoPlaybackRate", @"kMRMediaRemoteNowPlayingInfoPlaybackRate")];
         NSDate *ts = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoTimestamp", @"kMRMediaRemoteNowPlayingInfoTimestamp")];
+        NSNumber *qIdxNum = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoQueueIndex", @"kMRMediaRemoteNowPlayingInfoQueueIndex")];
+        NSNumber *qCntNum = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoTotalQueueCount", @"kMRMediaRemoteNowPlayingInfoTotalQueueCount")];
 
         [strongSelf applyMediaDisplayMode:YES];
         strongSelf->_trackTitleLabel.text = title;
@@ -1669,6 +1791,15 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
         strongSelf->_trackBaseElapsed = elapsedNum ? elapsedNum.doubleValue : 0.0;
         strongSelf->_trackPlaybackRate = rateNum ? rateNum.doubleValue : (strongSelf->_isMediaPlaying ? 1.0 : 0.0);
         strongSelf->_trackTimestamp = ts;
+
+        if (strongSelf->_trackDuration <= 0.0) {
+            strongSelf->_trackIndexLabel.text = @"Live Radio";
+        } else if (qCntNum && qCntNum.integerValue > 0) {
+            NSInteger idx = qIdxNum ? qIdxNum.integerValue : 0;
+            strongSelf->_trackIndexLabel.text = [NSString stringWithFormat:@"%ld of %ld", (long)(idx + 1), (long)qCntNum.integerValue];
+        } else {
+            strongSelf->_trackIndexLabel.text = @"";
+        }
 
         if (strongSelf->_trackPlaybackRate > 0.01) {
             strongSelf->_isMediaPlaying = YES;
@@ -1829,62 +1960,217 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 
 @end
 
-// MARK: - Instant SpringBoard Unlock + Resume/Open com.local.ipod (Activator-style)
+// MARK: - Instant SpringBoard Unlock + Smooth LCD Transition + Open iPod App
 
-static void LockPodUnlockAndOpenIPodApp(void) {
-    LockPodResetIdleTimer();
-    LockPodSetSystemStatusBarHidden(NO);
+static UIWindow *gLockPodTransitionWindow = nil;
 
-    // 1. Dismiss Lock Screen immediately (user uses no passcode)
-    Class lsMgrCls = NSClassFromString(@"SBLockScreenManager");
-    if (lsMgrCls) {
-        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-        if ([lsMgrCls respondsToSelector:sharedSel]) {
-            id mgr = ((id (*)(id, SEL))objc_msgSend)(lsMgrCls, sharedSel);
-            SEL unlockSel = NSSelectorFromString(@"unlockUIFromSource:withOptions:");
-            if (mgr && [mgr respondsToSelector:unlockSel]) {
-                NSDictionary *opts = @{
-                    @"SBUIUnlockOptionsBypassPasscodeKey": @YES
-                };
-                ((BOOL (*)(id, SEL, int, id))objc_msgSend)(mgr, unlockSel, 13, opts);
-            }
-        }
+static void LockPodCleanupTransitionWindow(void) {
+    if (gLockPodTransitionWindow) {
+        gLockPodTransitionWindow.hidden = YES;
+        gLockPodTransitionWindow = nil;
     }
+}
 
+static BOOL LockPodIsIPodFrontmost(NSString *targetBID) {
     UIApplication *springboardApp = [UIApplication sharedApplication];
-
-    // 2. Now that Lock Screen is dismissed, check if com.local.ipod is already the frontmost active app.
-    // If so, do not call launchApplication again so its running session appears instantly without reloading.
-    BOOL isIPodAlreadyFrontmost = NO;
     SEL frontAppSel = NSSelectorFromString(@"_accessibilityFrontMostApplication");
     if (springboardApp && [springboardApp respondsToSelector:frontAppSel]) {
         id frontApp = ((id (*)(id, SEL))objc_msgSend)(springboardApp, frontAppSel);
         SEL bidSel = NSSelectorFromString(@"bundleIdentifier");
         if (frontApp && [frontApp respondsToSelector:bidSel]) {
             NSString *bid = ((NSString *(*)(id, SEL))objc_msgSend)(frontApp, bidSel);
-            if ([bid isEqualToString:@"com.local.ipod"]) {
-                isIPodAlreadyFrontmost = YES;
+            if ([bid isEqualToString:targetBID] || [bid isEqualToString:@"com.local.ipod"]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
+static void LockPodLaunchIPodAppNow(void) {
+    NSString *targetBID = LockPodDiscoverIPodBundleID(NULL);
+    if (LockPodIsIPodFrontmost(targetBID)) return;
+
+    UIApplication *springboardApp = [UIApplication sharedApplication];
+    BOOL activated = NO;
+    SEL sbLaunchSel = NSSelectorFromString(@"launchApplicationWithIdentifier:suspended:");
+    if (springboardApp && [springboardApp respondsToSelector:sbLaunchSel]) {
+        activated = ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)(springboardApp, sbLaunchSel, targetBID, NO);
+    }
+    if (!activated && ![targetBID isEqualToString:@"com.local.ipod"] && springboardApp && [springboardApp respondsToSelector:sbLaunchSel]) {
+        activated = ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)(springboardApp, sbLaunchSel, @"com.local.ipod", NO);
+    }
+
+    if (!activated) {
+        Class fbsCls = NSClassFromString(@"FBSOpenApplicationService");
+        SEL endpointSel = NSSelectorFromString(@"serviceWithDefaultShellEndpoint");
+        SEL openFbsSel = NSSelectorFromString(@"openApplication:withOptions:completion:");
+        if (fbsCls && [fbsCls respondsToSelector:endpointSel]) {
+            id svc = ((id (*)(id, SEL))objc_msgSend)(fbsCls, endpointSel);
+            if (svc && [svc respondsToSelector:openFbsSel]) {
+                ((void (*)(id, SEL, id, id, id))objc_msgSend)(svc, openFbsSel, targetBID, nil, nil);
+                activated = YES;
             }
         }
     }
 
-    if (!isIPodAlreadyFrontmost) {
-        BOOL activated = NO;
-        SEL sbLaunchSel = NSSelectorFromString(@"launchApplicationWithIdentifier:suspended:");
-        if (springboardApp && [springboardApp respondsToSelector:sbLaunchSel]) {
-            activated = ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)(springboardApp, sbLaunchSel, @"com.local.ipod", NO);
+    if (!activated) {
+        Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+        SEL defaultWsSel = NSSelectorFromString(@"defaultWorkspace");
+        SEL openSel = NSSelectorFromString(@"openApplicationWithBundleID:");
+        if (wsClass && [wsClass respondsToSelector:defaultWsSel]) {
+            id ws = ((id (*)(id, SEL))objc_msgSend)(wsClass, defaultWsSel);
+            if (ws && [ws respondsToSelector:openSel]) {
+                activated = ((BOOL (*)(id, SEL, id))objc_msgSend)(ws, openSel, targetBID);
+            }
         }
-        if (!activated) {
-            Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
-            SEL defaultWsSel = NSSelectorFromString(@"defaultWorkspace");
-            SEL openSel = NSSelectorFromString(@"openApplicationWithBundleID:");
-            if (wsClass && [wsClass respondsToSelector:defaultWsSel]) {
-                id ws = ((id (*)(id, SEL))objc_msgSend)(wsClass, defaultWsSel);
-                if (ws && [ws respondsToSelector:openSel]) {
-                    ((BOOL (*)(id, SEL, id))objc_msgSend)(ws, openSel, @"com.local.ipod");
+    }
+
+    if (!activated) {
+        Class sbAppCtrlCls = NSClassFromString(@"SBApplicationController");
+        Class sbUICls = NSClassFromString(@"SBUIController");
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+        SEL appByIdSel = NSSelectorFromString(@"applicationWithBundleIdentifier:");
+        SEL activateSel = NSSelectorFromString(@"activateApplicationAnimated:");
+        if (sbAppCtrlCls && sbUICls && [sbAppCtrlCls respondsToSelector:sharedSel] && [sbUICls respondsToSelector:sharedSel]) {
+            id ctrl = ((id (*)(id, SEL))objc_msgSend)(sbAppCtrlCls, sharedSel);
+            id sbUI = ((id (*)(id, SEL))objc_msgSend)(sbUICls, sharedSel);
+            if (ctrl && sbUI && [ctrl respondsToSelector:appByIdSel] && [sbUI respondsToSelector:activateSel]) {
+                id sbApp = ((id (*)(id, SEL, id))objc_msgSend)(ctrl, appByIdSel, targetBID);
+                if (sbApp) {
+                    ((void (*)(id, SEL, id))objc_msgSend)(sbUI, activateSel, sbApp);
                 }
             }
         }
+    }
+}
+
+static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
+    LockPodResetIdleTimer();
+    LockPodSetSystemStatusBarHidden(NO);
+    LockPodCleanupTransitionWindow();
+
+    // 1. Capture seamless visual transition window above CoverSheet so the user never sees iOS's upward curtain
+    UIView * __block lcdSnapshot = nil;
+    UIView * __block lcdFlashView = nil;
+    CGRect screenBounds = [UIScreen mainScreen].bounds;
+    if (overlay && overlay.window) {
+        UIWindow *win = [[UIWindow alloc] initWithFrame:screenBounds];
+        win.windowLevel = 2050.0;
+        win.userInteractionEnabled = NO;
+        win.backgroundColor = [UIColor clearColor];
+
+        UIView *fullSnap = [overlay snapshotViewAfterScreenUpdates:NO];
+        if (fullSnap) {
+            fullSnap.frame = win.bounds;
+            [win addSubview:fullSnap];
+        }
+
+        UIView *lcd = overlay.screenView;
+        if (lcd && !CGRectIsEmpty(lcd.bounds)) {
+            CGRect lcdFrame = [overlay convertRect:lcd.frame toView:nil];
+            UIView *snap = [lcd snapshotViewAfterScreenUpdates:NO];
+            if (snap) {
+                snap.frame = lcdFrame;
+                snap.layer.cornerRadius = 8.0;
+                snap.clipsToBounds = YES;
+                [win addSubview:snap];
+                lcdSnapshot = snap;
+            }
+            UIView *flash = [[UIView alloc] initWithFrame:lcdFrame];
+            flash.backgroundColor = [UIColor whiteColor];
+            flash.alpha = 0.0;
+            flash.layer.cornerRadius = 8.0;
+            flash.clipsToBounds = YES;
+            [win addSubview:flash];
+            lcdFlashView = flash;
+        }
+        win.hidden = NO;
+        gLockPodTransitionWindow = win;
+    }
+
+    __block BOOL didCompleteUnlock = NO;
+    void (^runLCDUnlockDissolve)(void) = ^{
+        UIWindow *win = gLockPodTransitionWindow;
+        if (!win) return;
+        [UIView animateWithDuration:0.13 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            if (lcdFlashView) lcdFlashView.alpha = 0.24;
+            if (lcdSnapshot) {
+                lcdSnapshot.transform = CGAffineTransformMakeScale(0.965, 0.965);
+                lcdSnapshot.alpha = 0.18;
+            }
+        } completion:^(BOOL finished) {
+            [UIView animateWithDuration:0.22 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                if (lcdFlashView) lcdFlashView.alpha = 0.0;
+                win.alpha = 0.0;
+            } completion:^(BOOL done) {
+                if (gLockPodTransitionWindow == win) {
+                    gLockPodTransitionWindow.hidden = YES;
+                    gLockPodTransitionWindow = nil;
+                }
+            }];
+        }];
+    };
+
+    void (^completeOnce)(void) = ^{
+        if (didCompleteUnlock) return;
+        didCompleteUnlock = YES;
+
+        Class lsMgrCls = NSClassFromString(@"SBLockScreenManager");
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+        SEL isUILockedSel = NSSelectorFromString(@"isUILocked");
+        if (lsMgrCls && [lsMgrCls respondsToSelector:sharedSel]) {
+            id lsMgr = ((id (*)(id, SEL))objc_msgSend)(lsMgrCls, sharedSel);
+            BOOL locked = (lsMgr && [lsMgr respondsToSelector:isUILockedSel]) ? ((BOOL (*)(id, SEL))objc_msgSend)(lsMgr, isUILockedSel) : YES;
+            if (locked) {
+                SEL unlockSel = NSSelectorFromString(@"unlockUIFromSource:withOptions:");
+                if ([lsMgr respondsToSelector:unlockSel]) {
+                    [UIView performWithoutAnimation:^{
+                        ((BOOL (*)(id, SEL, int, id))objc_msgSend)(lsMgr, unlockSel, 13, @{ @"SBUIUnlockOptionsBypassPasscodeKey": @YES });
+                    }];
+                }
+            }
+        }
+
+        LockPodLaunchIPodAppNow();
+        // If CoverSheet settled one runloop tick later and deferred initial launch, retry once immediately via Workspace/FBS
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            NSString *targetBID = LockPodDiscoverIPodBundleID(NULL);
+            if (!LockPodIsIPodFrontmost(targetBID)) {
+                Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+                SEL defaultWsSel = NSSelectorFromString(@"defaultWorkspace");
+                SEL openSel = NSSelectorFromString(@"openApplicationWithBundleID:");
+                if (wsClass && [wsClass respondsToSelector:defaultWsSel]) {
+                    id ws = ((id (*)(id, SEL))objc_msgSend)(wsClass, defaultWsSel);
+                    if (ws && [ws respondsToSelector:openSel]) {
+                        ((BOOL (*)(id, SEL, id))objc_msgSend)(ws, openSel, targetBID);
+                    }
+                }
+            }
+        });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockDissolve);
+    };
+
+    // 2. Dismiss CoverSheet WITHOUT stock upward slide animation
+    Class csMgrCls = NSClassFromString(@"SBCoverSheetPresentationManager");
+    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+    SEL setPresSel = NSSelectorFromString(@"setCoverSheetPresented:animated:withCompletion:");
+    BOOL dismissedViaCoverSheet = NO;
+    if (csMgrCls && [csMgrCls respondsToSelector:sharedSel]) {
+        id csMgr = ((id (*)(id, SEL))objc_msgSend)(csMgrCls, sharedSel);
+        if (csMgr && [csMgr respondsToSelector:setPresSel]) {
+            dismissedViaCoverSheet = YES;
+            [UIView performWithoutAnimation:^{
+                ((void (*)(id, SEL, BOOL, BOOL, void (^)(void)))objc_msgSend)(csMgr, setPresSel, NO, NO, completeOnce);
+            }];
+        }
+    }
+
+    if (!dismissedViaCoverSheet) {
+        completeOnce();
+    } else {
+        // Safety guard if CoverSheet completion doesn't invoke within 160ms
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), completeOnce);
     }
 }
 
@@ -1913,8 +2199,9 @@ static LockPodLockScreenView *LockPodEnsureOverlayInDashBoard(UIViewController *
         overlay = [[LockPodLockScreenView alloc] initWithFrame:hostView.bounds];
         overlay.tag = kLockPodOverlayTag;
         overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        __weak LockPodLockScreenView *weakOverlay = overlay;
         overlay.onUnlockRequest = ^{
-            LockPodUnlockAndOpenIPodApp();
+            LockPodUnlockAndOpenIPodApp(weakOverlay);
         };
         [hostView addSubview:overlay];
     }
@@ -1986,6 +2273,20 @@ static void hook_dashSetInScreenOffMode(UIViewController *self, SEL _cmd, BOOL o
 }
 
 static void LockPodDarwinThemeChangedCallback(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
+    NSString *notifName = (__bridge NSString *)name;
+    if ([notifName hasPrefix:@"com.local.ipod.sync."]) {
+        NSArray<NSString *> *parts = [notifName componentsSeparatedByString:@"."];
+        if (parts.count >= 6) {
+            NSString *themeKey = parts[4];
+            NSString *glowFlag = parts[5];
+            LockPodTheme parsedTheme = LockPodThemeObsidian;
+            if ([themeKey isEqualToString:@"sandstone"]) parsedTheme = LockPodThemeSandstone;
+            else if ([themeKey isEqualToString:@"glacier"]) parsedTheme = LockPodThemeGlacier;
+            gDarwinSyncedTheme = parsedTheme;
+            gDarwinSyncedGlowEnabled = [glowFlag isEqualToString:@"1"];
+            gHasDarwinSyncedState = YES;
+        }
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         [[NSNotificationCenter defaultCenter] postNotificationName:@"LockPodAppThemeDidChangeNotification" object:nil];
     });
@@ -1994,14 +2295,26 @@ static void LockPodDarwinThemeChangedCallback(CFNotificationCenterRef center, vo
 __attribute__((constructor))
 static void LockPodInit(void) {
     @autoreleasepool {
-        CFNotificationCenterAddObserver(
-            CFNotificationCenterGetDarwinNotifyCenter(),
-            NULL,
-            LockPodDarwinThemeChangedCallback,
-            CFSTR("com.local.ipod.themeDidChange"),
-            NULL,
-            CFNotificationSuspensionBehaviorDeliverImmediately
-        );
+        CFNotificationCenterRef darwinCenter = CFNotificationCenterGetDarwinNotifyCenter();
+        NSArray<NSString *> *syncNames = @[
+            @"com.local.ipod.themeDidChange",
+            @"com.local.ipod.sync.obsidian.0",
+            @"com.local.ipod.sync.obsidian.1",
+            @"com.local.ipod.sync.sandstone.0",
+            @"com.local.ipod.sync.sandstone.1",
+            @"com.local.ipod.sync.glacier.0",
+            @"com.local.ipod.sync.glacier.1"
+        ];
+        for (NSString *n in syncNames) {
+            CFNotificationCenterAddObserver(
+                darwinCenter,
+                NULL,
+                LockPodDarwinThemeChangedCallback,
+                (__bridge CFStringRef)n,
+                NULL,
+                CFNotificationSuspensionBehaviorDeliverImmediately
+            );
+        }
         Class dashCls = NSClassFromString(@"SBDashBoardViewController");
         if (!dashCls) return;
         LockPodHookMessage(dashCls, @selector(prefersStatusBarHidden), (IMP)hook_dashPrefersStatusBarHidden, &orig_dashPrefersStatusBarHidden);

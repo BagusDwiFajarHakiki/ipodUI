@@ -120,6 +120,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         screenView.theme = IPodColorTheme.from(storageKey: UserDefaults.standard.string(forKey: "ipod_color_theme"))
         setupBodyAndLayout()
         applyThemeToBodyAndWheel()
+        syncAppearanceToLockPod()
         setupAudioSession()
         setupRemoteCommands()
 
@@ -1793,29 +1794,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 if let currentIdx = allThemes.firstIndex(of: screenView.theme) {
                     let nextTheme = allThemes[(currentIdx + 1) % allThemes.count]
                     screenView.theme = nextTheme
-                    UserDefaults.standard.set(nextTheme.storageKey, forKey: "ipod_color_theme")
-                    UserDefaults.standard.synchronize()
-                    CFNotificationCenterPostNotification(
-                        CFNotificationCenterGetDarwinNotifyCenter(),
-                        CFNotificationName("com.local.ipod.themeDidChange" as CFString),
-                        nil,
-                        nil,
-                        true
-                    )
+                    syncAppearanceToLockPod()
                     applyThemeToBodyAndWheel()
                 }
                 renderTopMenu(restoreIndex: 0)
             } else if idx == 1 {
                 isAmbientGlowEnabled.toggle()
-                UserDefaults.standard.set(isAmbientGlowEnabled, forKey: "ipod_ambient_glow_enabled")
-                UserDefaults.standard.synchronize()
-                CFNotificationCenterPostNotification(
-                    CFNotificationCenterGetDarwinNotifyCenter(),
-                    CFNotificationName("com.local.ipod.themeDidChange" as CFString),
-                    nil,
-                    nil,
-                    true
-                )
+                syncAppearanceToLockPod()
                 UIView.animate(withDuration: 0.30) {
                     self.applyGlowColors(self.currentGlowColor)
                 }
@@ -3471,12 +3456,27 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             MPMediaItemPropertyAlbumTitle: track.album,
             MPMediaItemPropertyPlaybackDuration: totalDuration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: elapsed,
-            MPNowPlayingInfoPropertyPlaybackRate: isActivelyPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoPropertyPlaybackRate: isActivelyPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyPlaybackQueueIndex: max(0, currentTrackIndex),
+            MPNowPlayingInfoPropertyPlaybackQueueCount: max(1, currentQueue.count)
         ]
         if let art = track.artworkImage {
             info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: art.size) { _ in art }
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func syncAppearanceToLockPod() {
+        UserDefaults.standard.set(screenView.theme.storageKey, forKey: "ipod_color_theme")
+        UserDefaults.standard.set(isAmbientGlowEnabled, forKey: "ipod_ambient_glow_enabled")
+        UserDefaults.standard.synchronize()
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        let glowFlag = isAmbientGlowEnabled ? "1" : "0"
+        let stateName = "com.local.ipod.sync.\(screenView.theme.storageKey).\(glowFlag)" as CFString
+        CFNotificationCenterPostNotification(center, CFNotificationName(stateName), nil, nil, true)
+        CFNotificationCenterPostNotification(center, CFNotificationName("com.local.ipod.themeDidChange" as CFString), nil, nil, true)
     }
 
     private func setupRemoteCommands() {
