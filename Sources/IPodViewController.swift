@@ -124,6 +124,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         setupBodyAndLayout()
         applyThemeToBodyAndWheel()
         syncAppearanceToLockPod()
+        syncSleepTimerToLockPod(endTimestamp: 0, totalSeconds: 0)
         setupAudioSession()
         setupRemoteCommands()
 
@@ -3064,6 +3065,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
         sleepSetMinutes = min(max(0, minutes), 60)
         sleepElapsedSeconds = 0
+        syncSleepTimerToLockPod(endTimestamp: 0, totalSeconds: 0)
         clickWheel.updateSleepTimer(
             setMinutes: sleepSetMinutes,
             elapsedSeconds: 0,
@@ -3102,6 +3104,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         player?.volume = 1.0
         isSleepTimerActive = true
         sleepElapsedSeconds = 0
+        let totalSec = sleepSetMinutes * 60
+        let endTs = Date().timeIntervalSince1970 + TimeInterval(totalSec)
+        syncSleepTimerToLockPod(endTimestamp: endTs, totalSeconds: totalSec)
         clickWheel.updateSleepTimer(
             setMinutes: sleepSetMinutes,
             elapsedSeconds: 0,
@@ -3132,6 +3137,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 self.isSleepTimerActive = false
                 self.sleepSetMinutes = 0
                 self.sleepElapsedSeconds = 0
+                self.syncSleepTimerToLockPod(endTimestamp: 0, totalSeconds: 0)
                 self.clickWheel.updateSleepTimer(
                     setMinutes: 0,
                     elapsedSeconds: 0,
@@ -3493,6 +3499,20 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let stateName = "com.local.ipod.sync.\(screenView.theme.storageKey).\(glowFlag)" as CFString
         CFNotificationCenterPostNotification(center, CFNotificationName(stateName), nil, nil, true)
         CFNotificationCenterPostNotification(center, CFNotificationName("com.local.ipod.themeDidChange" as CFString), nil, nil, true)
+    }
+
+    private func syncSleepTimerToLockPod(endTimestamp: TimeInterval, totalSeconds: Int) {
+        UserDefaults.standard.set(endTimestamp, forKey: "ipod_sleep_timer_end_ts")
+        UserDefaults.standard.set(totalSeconds, forKey: "ipod_sleep_timer_total_sec")
+        UserDefaults.standard.synchronize()
+        CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("com.local.ipod.sleepTimerDidChange" as CFString),
+            nil,
+            nil,
+            true
+        )
     }
 
     private func setupRemoteCommands() {

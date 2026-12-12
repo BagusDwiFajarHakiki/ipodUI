@@ -288,6 +288,12 @@ static LockPodTheme LockPodCurrentTheme(BOOL *outAmbientGlowEnabled) {
     return LockPodThemeObsidian;
 }
 
+static double LockPodReadSleepTimerEndTimestamp(void) {
+    NSDictionary *prefs = LockPodReadAppPreferences();
+    id val = prefs[@"ipod_sleep_timer_end_ts"];
+    return val ? [val doubleValue] : 0.0;
+}
+
 static UIColor *LockPodScreenBg(LockPodTheme t) {
     switch (t) {
         case LockPodThemeSandstone: return [UIColor colorWithRed:0.96 green:0.92 blue:0.83 alpha:1.0];
@@ -713,6 +719,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 @property (nonatomic, weak) id<LockPodWheelDelegate> delegate;
 - (void)applyTheme:(LockPodTheme)theme;
 - (void)resetUnlockProgress;
+- (void)updateSleepTimerRemainingSeconds:(NSInteger)remainingSeconds active:(BOOL)active;
 - (BOOL)isPointInCenterButton:(CGPoint)point;
 - (void)handleWheelTouchBeganAt:(CGPoint)pt;
 - (void)handleWheelTouchMovedAt:(CGPoint)pt;
@@ -777,11 +784,23 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 
 @implementation LockPodWheelView {
     CAShapeLayer *_wheelLayer;
+    CALayer *_timerRingContainerLayer;
+    CAShapeLayer *_timerTicksLayer;
+    CAShapeLayer *_timerTrackLayer;
+    CAShapeLayer *_timerArcLayer;
     UIView *_centerButton;
+    UIView *_timerCenterContainer;
+    UIImageView *_timerIconView;
+    UILabel *_timerTimeLabel;
     UILabel *_menuLabel;
     UIImageView *_nextIconView;
     UIImageView *_prevIconView;
     UIImageView *_playPauseIconView;
+
+    LockPodTheme _currentTheme;
+    BOOL _isSleepTimerActive;
+    NSInteger _sleepRemainingSeconds;
+    BOOL _isTimerOverlayVisible;
 
     BOOL _hasLastAngle;
     CGFloat _lastAngle;
@@ -810,6 +829,29 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     _wheelLayer.shadowRadius = 8;
     [self.layer addSublayer:_wheelLayer];
 
+    _timerRingContainerLayer = [CALayer layer];
+    _timerRingContainerLayer.hidden = YES;
+    _timerRingContainerLayer.opacity = 0.0;
+    [self.layer addSublayer:_timerRingContainerLayer];
+
+    _timerTicksLayer = [CAShapeLayer layer];
+    _timerTicksLayer.fillColor = [UIColor clearColor].CGColor;
+    _timerTicksLayer.lineCap = kCALineCapRound;
+    [_timerRingContainerLayer addSublayer:_timerTicksLayer];
+
+    _timerTrackLayer = [CAShapeLayer layer];
+    _timerTrackLayer.fillColor = [UIColor clearColor].CGColor;
+    _timerTrackLayer.lineWidth = 4.5;
+    [_timerRingContainerLayer addSublayer:_timerTrackLayer];
+
+    _timerArcLayer = [CAShapeLayer layer];
+    _timerArcLayer.fillColor = [UIColor clearColor].CGColor;
+    _timerArcLayer.lineWidth = 4.5;
+    _timerArcLayer.lineCap = kCALineCapRound;
+    _timerArcLayer.strokeStart = 0.0;
+    _timerArcLayer.strokeEnd = 0.0;
+    [_timerRingContainerLayer addSublayer:_timerArcLayer];
+
     _menuLabel = [[UILabel alloc] init];
     _menuLabel.text = @"MENU";
     _menuLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightHeavy];
@@ -831,6 +873,45 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     _centerButton = [[UIView alloc] init];
     _centerButton.userInteractionEnabled = YES;
     [self addSubview:_centerButton];
+
+    _timerCenterContainer = [[UIView alloc] init];
+    _timerCenterContainer.userInteractionEnabled = NO;
+    _timerCenterContainer.hidden = YES;
+    _timerCenterContainer.alpha = 0.0;
+    _timerCenterContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    [_centerButton addSubview:_timerCenterContainer];
+
+    _timerIconView = [[UIImageView alloc] initWithImage:[self makeCircularTimerIcon:CGSizeMake(34, 34)]];
+    _timerIconView.contentMode = UIViewContentModeScaleAspectFit;
+    _timerIconView.userInteractionEnabled = NO;
+    _timerIconView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_timerCenterContainer addSubview:_timerIconView];
+
+    _timerTimeLabel = [[UILabel alloc] init];
+    _timerTimeLabel.font = [UIFont monospacedDigitSystemFontOfSize:19.0 weight:UIFontWeightBold];
+    _timerTimeLabel.textAlignment = NSTextAlignmentCenter;
+    _timerTimeLabel.adjustsFontSizeToFitWidth = YES;
+    _timerTimeLabel.minimumScaleFactor = 0.65;
+    _timerTimeLabel.userInteractionEnabled = NO;
+    _timerTimeLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_timerCenterContainer addSubview:_timerTimeLabel];
+
+    [NSLayoutConstraint activateConstraints:@[
+        [_timerCenterContainer.topAnchor constraintEqualToAnchor:_centerButton.topAnchor],
+        [_timerCenterContainer.bottomAnchor constraintEqualToAnchor:_centerButton.bottomAnchor],
+        [_timerCenterContainer.leadingAnchor constraintEqualToAnchor:_centerButton.leadingAnchor],
+        [_timerCenterContainer.trailingAnchor constraintEqualToAnchor:_centerButton.trailingAnchor],
+
+        [_timerIconView.centerXAnchor constraintEqualToAnchor:_timerCenterContainer.centerXAnchor],
+        [_timerIconView.centerYAnchor constraintEqualToAnchor:_timerCenterContainer.centerYAnchor constant:-15.0],
+        [_timerIconView.widthAnchor constraintEqualToConstant:16.0],
+        [_timerIconView.heightAnchor constraintEqualToConstant:16.0],
+
+        [_timerTimeLabel.centerXAnchor constraintEqualToAnchor:_timerCenterContainer.centerXAnchor],
+        [_timerTimeLabel.centerYAnchor constraintEqualToAnchor:_timerCenterContainer.centerYAnchor constant:9.0],
+        [_timerTimeLabel.leadingAnchor constraintEqualToAnchor:_timerCenterContainer.leadingAnchor constant:8.0],
+        [_timerTimeLabel.trailingAnchor constraintEqualToAnchor:_timerCenterContainer.trailingAnchor constant:-8.0]
+    ]];
 
     UILongPressGestureRecognizer *centerPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleCenterButtonPress:)];
     centerPress.minimumPressDuration = 0.0;
@@ -908,6 +989,41 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     return img;
 }
 
+- (UIImage *)makeCircularTimerIcon:(CGSize)size {
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) { UIGraphicsEndImageContext(); return nil; }
+    CGContextSetStrokeColorWithColor(ctx, [UIColor whiteColor].CGColor);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+
+    CGFloat w = size.width, h = size.height;
+    CGPoint center = CGPointMake(w / 2.0, h / 2.0 + 1.8);
+    CGFloat r = MIN(w, h) * 0.34;
+
+    CGContextSetLineWidth(ctx, 2.0);
+    CGContextMoveToPoint(ctx, center.x - 3.6, center.y - r - 4.4);
+    CGContextAddLineToPoint(ctx, center.x + 3.6, center.y - r - 4.4);
+    CGContextMoveToPoint(ctx, center.x, center.y - r - 4.4);
+    CGContextAddLineToPoint(ctx, center.x, center.y - r - 0.8);
+    CGContextStrokePath(ctx);
+
+    CGContextSetLineWidth(ctx, 2.2);
+    CGContextAddArc(ctx, center.x, center.y, r, 0, M_PI * 2.0, 0);
+    CGContextStrokePath(ctx);
+
+    CGContextSetLineWidth(ctx, 2.0);
+    CGContextMoveToPoint(ctx, center.x, center.y);
+    CGContextAddLineToPoint(ctx, center.x, center.y - r * 0.56);
+    CGContextMoveToPoint(ctx, center.x, center.y);
+    CGContextAddLineToPoint(ctx, center.x + r * 0.42, center.y + r * 0.16);
+    CGContextStrokePath(ctx);
+
+    UIImage *img = [UIGraphicsGetImageFromCurrentImageContext() imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIGraphicsEndImageContext();
+    return img;
+}
+
 - (UIImage *)makePlayPauseIcon:(CGSize)size {
     UIGraphicsBeginImageContextWithOptions(size, NO, 0);
     CGContextRef ctx = UIGraphicsGetCurrentContext();
@@ -935,6 +1051,30 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     _wheelLayer.frame = self.bounds;
     _wheelLayer.path = [UIBezierPath bezierPathWithOvalInRect:wheelRect].CGPath;
 
+    CGPoint center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+    CGFloat wheelOuterRadius = side / 2.0;
+    CGFloat timerRingRadius = wheelOuterRadius + 6.5;
+    CGFloat ticksInnerBase = timerRingRadius + 4.5;
+
+    UIBezierPath *ticksPath = [UIBezierPath bezierPath];
+    for (int i = 0; i < 60; i++) {
+        CGFloat angle = ((CGFloat)i / 60.0) * 2.0 * M_PI - M_PI_2;
+        BOOL isMajor = (i % 5 == 0);
+        CGFloat outerTickR = ticksInnerBase + (isMajor ? 4.2 : 2.2);
+        [ticksPath moveToPoint:CGPointMake(center.x + cos(angle) * ticksInnerBase, center.y + sin(angle) * ticksInnerBase)];
+        [ticksPath addLineToPoint:CGPointMake(center.x + cos(angle) * outerTickR, center.y + sin(angle) * outerTickR)];
+    }
+    _timerRingContainerLayer.frame = self.bounds;
+    _timerTicksLayer.frame = self.bounds;
+    _timerTicksLayer.lineWidth = 1.15;
+    _timerTicksLayer.path = ticksPath.CGPath;
+
+    CGPathRef ringArcPath = [UIBezierPath bezierPathWithArcCenter:center radius:timerRingRadius startAngle:-M_PI_2 endAngle:1.5 * M_PI clockwise:YES].CGPath;
+    _timerTrackLayer.frame = self.bounds;
+    _timerTrackLayer.path = ringArcPath;
+    _timerArcLayer.frame = self.bounds;
+    _timerArcLayer.path = ringArcPath;
+
     CGFloat centerSide = side * 0.36;
     _centerButton.frame = CGRectMake((self.bounds.size.width - centerSide) / 2.0,
                                      (self.bounds.size.height - centerSide) / 2.0,
@@ -949,6 +1089,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 }
 
 - (void)applyTheme:(LockPodTheme)theme {
+    _currentTheme = theme;
     UIColor *iconTint;
     switch (theme) {
         case LockPodThemeSandstone:
@@ -972,6 +1113,99 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     _nextIconView.tintColor = iconTint;
     _prevIconView.tintColor = iconTint;
     _playPauseIconView.tintColor = iconTint;
+    [self renderSleepTimerAnimated:NO];
+}
+
+- (void)updateSleepTimerRemainingSeconds:(NSInteger)remainingSeconds active:(BOOL)active {
+    NSInteger clamped = MAX(0, remainingSeconds);
+    BOOL effectiveActive = active && (clamped > 0);
+    if (_isSleepTimerActive == effectiveActive && _sleepRemainingSeconds == clamped && _isTimerOverlayVisible == effectiveActive) {
+        return;
+    }
+    _isSleepTimerActive = effectiveActive;
+    _sleepRemainingSeconds = clamped;
+    [self renderSleepTimerAnimated:YES];
+}
+
+- (void)renderSleepTimerAnimated:(BOOL)animated {
+    UIColor *accent = LockPodHighlightTop(_currentTheme);
+    UIColor *centerTint = LockPodSecondaryText(_currentTheme);
+    _timerTicksLayer.strokeColor = [centerTint colorWithAlphaComponent:0.32].CGColor;
+    _timerTrackLayer.strokeColor = (_currentTheme == LockPodThemeObsidian
+        ? [UIColor colorWithWhite:1.0 alpha:0.14]
+        : [UIColor colorWithWhite:0.0 alpha:0.11]).CGColor;
+    _timerArcLayer.strokeColor = accent.CGColor;
+
+    if (_currentTheme == LockPodThemeObsidian) {
+        _timerArcLayer.shadowColor = accent.CGColor;
+        _timerArcLayer.shadowRadius = 6.0;
+        _timerArcLayer.shadowOpacity = _isSleepTimerActive ? 0.65 : 0.0;
+        _timerArcLayer.shadowOffset = CGSizeZero;
+    } else {
+        _timerArcLayer.shadowOpacity = 0.0;
+    }
+
+    CGFloat ratio = _isSleepTimerActive ? MIN(MAX((CGFloat)_sleepRemainingSeconds / 3600.0, 0.0), 1.0) : 0.0;
+    if (_isSleepTimerActive) {
+        _timerTimeLabel.text = [NSString stringWithFormat:@"%ld:%02ld", (long)(_sleepRemainingSeconds / 60), (long)(_sleepRemainingSeconds % 60)];
+        _timerTimeLabel.textColor = accent;
+        _timerIconView.tintColor = accent;
+    }
+
+    [CATransaction begin];
+    [CATransaction setAnimationDuration:animated ? 0.28 : 0.0];
+    [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut]];
+    _timerArcLayer.strokeEnd = ratio;
+    [CATransaction commit];
+
+    if (_isSleepTimerActive != _isTimerOverlayVisible) {
+        _isTimerOverlayVisible = _isSleepTimerActive;
+        if (_isSleepTimerActive) {
+            _timerCenterContainer.hidden = NO;
+            _timerRingContainerLayer.hidden = NO;
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            _timerRingContainerLayer.opacity = 1.0;
+            [CATransaction commit];
+            if (animated) {
+                _timerCenterContainer.alpha = 0.0;
+                _timerCenterContainer.transform = CGAffineTransformMakeScale(0.82, 0.82);
+                [UIView animateWithDuration:0.30 delay:0.0 usingSpringWithDamping:0.84 initialSpringVelocity:0.18 options:UIViewAnimationOptionCurveEaseOut animations:^{
+                    self->_timerCenterContainer.alpha = 1.0;
+                    self->_timerCenterContainer.transform = CGAffineTransformIdentity;
+                } completion:nil];
+            } else {
+                _timerCenterContainer.alpha = 1.0;
+                _timerCenterContainer.transform = CGAffineTransformIdentity;
+            }
+        } else {
+            if (animated) {
+                [UIView animateWithDuration:0.20 delay:0.0 options:UIViewAnimationOptionCurveEaseIn animations:^{
+                    self->_timerCenterContainer.alpha = 0.0;
+                    self->_timerCenterContainer.transform = CGAffineTransformMakeScale(0.86, 0.86);
+                } completion:^(BOOL finished) {
+                    if (!self->_isTimerOverlayVisible) {
+                        self->_timerCenterContainer.hidden = YES;
+                        self->_timerCenterContainer.transform = CGAffineTransformIdentity;
+                    }
+                }];
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                _timerRingContainerLayer.opacity = 0.0;
+                _timerRingContainerLayer.hidden = YES;
+                [CATransaction commit];
+            } else {
+                _timerCenterContainer.alpha = 0.0;
+                _timerCenterContainer.hidden = YES;
+                _timerCenterContainer.transform = CGAffineTransformIdentity;
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                _timerRingContainerLayer.opacity = 0.0;
+                _timerRingContainerLayer.hidden = YES;
+                [CATransaction commit];
+            }
+        }
+    }
 }
 
 - (void)resetUnlockProgress {
@@ -1163,6 +1397,8 @@ static void LockPodCleanupTransitionWindow(void);
     double _trackBaseElapsed;
     double _trackPlaybackRate;
     NSDate *_trackTimestamp;
+    double _sleepTimerEndTimestamp;
+    BOOL _isSleepTimerActive;
     CGFloat _currentUnlockProgress;
     BOOL _isUnlocking;
 }
@@ -1586,6 +1822,9 @@ static void LockPodCleanupTransitionWindow(void);
     [nc addObserver:self selector:@selector(refreshNowPlayingMedia) name:infoNotif object:nil];
     [nc addObserver:self selector:@selector(refreshNowPlayingMedia) name:playNotif object:nil];
     [nc addObserver:self selector:@selector(reloadThemeAndMedia) name:@"LockPodAppThemeDidChangeNotification" object:nil];
+    [nc addObserver:self selector:@selector(reloadSleepTimerFromPreferences) name:@"LockPodSleepTimerDidChangeNotification" object:nil];
+    [nc addObserver:self selector:@selector(resetToClockOnScreenOff) name:@"SBLockScreenScreenTurnedOffNotification" object:nil];
+    [nc addObserver:self selector:@selector(resetToClockOnScreenOff) name:@"SBBacklightWillTurnOffNotification" object:nil];
 }
 
 - (void)layoutSubviews {
@@ -1648,13 +1887,20 @@ static void LockPodCleanupTransitionWindow(void);
     [self startClockTimer];
 }
 
+- (void)resetToClockOnScreenOff {
+    _isShowingNowPlayingPage = NO;
+    [self syncActivePageAnimated:NO goingToNowPlaying:NO];
+}
+
 - (void)deactivateFromLockScreen {
     [_tickTimer invalidate];
     _tickTimer = nil;
     _isUnlocking = NO;
+    _isShowingNowPlayingPage = NO;
     _currentUnlockProgress = 0.0;
     [_clickWheel resetUnlockProgress];
     [self updateClockSweepMaskProgress:0.0 animated:NO];
+    [self syncActivePageAnimated:NO goingToNowPlaying:NO];
     LockPodSetSystemStatusBarHidden(NO);
 }
 
@@ -1668,9 +1914,25 @@ static void LockPodCleanupTransitionWindow(void);
     [self updateClockAndProgress];
 }
 
+- (void)reloadSleepTimerFromPreferences {
+    double endTs = LockPodReadSleepTimerEndTimestamp();
+    double now = [[NSDate date] timeIntervalSince1970];
+    if (endTs > now + 0.5) {
+        _sleepTimerEndTimestamp = endTs;
+        _isSleepTimerActive = YES;
+        NSInteger rem = (NSInteger)ceil(endTs - now);
+        [_clickWheel updateSleepTimerRemainingSeconds:rem active:YES];
+    } else {
+        _sleepTimerEndTimestamp = 0.0;
+        _isSleepTimerActive = NO;
+        [_clickWheel updateSleepTimerRemainingSeconds:0 active:NO];
+    }
+}
+
 - (void)reloadThemeAndMedia {
     _theme = LockPodCurrentTheme(&_isAmbientGlowEnabled);
     [self applyTheme];
+    [self reloadSleepTimerFromPreferences];
     [self updateClockAndProgress];
     [self updateBatteryStatus];
     [self updateWiFiStatus];
@@ -1825,6 +2087,18 @@ static void LockPodCleanupTransitionWindow(void);
         _elapsedLabel.text = LockPodFormatDuration(MAX(0.0, elapsed));
         _remainingLabel.text = @"LIVE";
         _progressFillWidthConstraint.constant = _progressTrack.bounds.size.width;
+    }
+
+    if (_isSleepTimerActive) {
+        double nowSec = [now timeIntervalSince1970];
+        NSInteger rem = (NSInteger)ceil(_sleepTimerEndTimestamp - nowSec);
+        if (rem > 0) {
+            [_clickWheel updateSleepTimerRemainingSeconds:rem active:YES];
+        } else {
+            _isSleepTimerActive = NO;
+            _sleepTimerEndTimestamp = 0.0;
+            [_clickWheel updateSleepTimerRemainingSeconds:0 active:NO];
+        }
     }
 }
 
@@ -2478,6 +2752,7 @@ static IMP orig_dashViewWillAppear = NULL;
 static IMP orig_dashViewDidDisappear = NULL;
 static IMP orig_dashViewDidLayoutSubviews = NULL;
 static IMP orig_dashSetInScreenOffMode = NULL;
+static IMP orig_dashSetInScreenOffModeAuto = NULL;
 static IMP orig_dashPrefersStatusBarHidden = NULL;
 
 static LockPodLockScreenView *LockPodEnsureOverlayInDashBoard(UIViewController *dashVC) {
@@ -2568,8 +2843,27 @@ static void hook_dashSetInScreenOffMode(UIViewController *self, SEL _cmd, BOOL o
     }
 }
 
+static void hook_dashSetInScreenOffModeAuto(UIViewController *self, SEL _cmd, BOOL offMode, BOOL autoUnlock) {
+    if (orig_dashSetInScreenOffModeAuto) {
+        ((void (*)(id, SEL, BOOL, BOOL))orig_dashSetInScreenOffModeAuto)(self, _cmd, offMode, autoUnlock);
+    }
+    LockPodLockScreenView *overlay = (LockPodLockScreenView *)[self.view viewWithTag:kLockPodOverlayTag];
+    if (![overlay isKindOfClass:[LockPodLockScreenView class]]) return;
+    if (offMode) {
+        [overlay deactivateFromLockScreen];
+    } else {
+        [overlay activateOnLockScreen];
+    }
+}
+
 static void LockPodDarwinThemeChangedCallback(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
     NSString *notifName = (__bridge NSString *)name;
+    if ([notifName isEqualToString:@"com.local.ipod.sleepTimerDidChange"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"LockPodSleepTimerDidChangeNotification" object:nil];
+        });
+        return;
+    }
     if ([notifName hasPrefix:@"com.local.ipod.sync."]) {
         NSArray<NSString *> *parts = [notifName componentsSeparatedByString:@"."];
         if (parts.count >= 6) {
@@ -2594,6 +2888,7 @@ static void LockPodInit(void) {
         CFNotificationCenterRef darwinCenter = CFNotificationCenterGetDarwinNotifyCenter();
         NSArray<NSString *> *syncNames = @[
             @"com.local.ipod.themeDidChange",
+            @"com.local.ipod.sleepTimerDidChange",
             @"com.local.ipod.sync.obsidian.0",
             @"com.local.ipod.sync.obsidian.1",
             @"com.local.ipod.sync.sandstone.0",
@@ -2621,6 +2916,10 @@ static void LockPodInit(void) {
         SEL offModeSel = NSSelectorFromString(@"setInScreenOffMode:");
         if (class_respondsToSelector(dashCls, offModeSel)) {
             LockPodHookMessage(dashCls, offModeSel, (IMP)hook_dashSetInScreenOffMode, &orig_dashSetInScreenOffMode);
+        }
+        SEL offModeAutoSel = NSSelectorFromString(@"setInScreenOffMode:forAutoUnlockNotification:");
+        if (class_respondsToSelector(dashCls, offModeAutoSel)) {
+            LockPodHookMessage(dashCls, offModeAutoSel, (IMP)hook_dashSetInScreenOffModeAuto, &orig_dashSetInScreenOffModeAuto);
         }
     }
 }
