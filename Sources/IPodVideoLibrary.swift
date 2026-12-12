@@ -272,7 +272,11 @@ final class IPodVideoLibrary {
 
     private let watchHistoryDefaultsKey = "ipod_video_watch_history_v1"
     private let watchedVideoIdsDefaultsKey = "ipod_watched_video_ids_v1"
-    private let feedTargetCount = 36
+    private let dismissedVideoIdsDefaultsKey = "ipod_dismissed_video_ids_v1"
+    private let suppressedChannelsDefaultsKey = "ipod_suppressed_video_channels_v1"
+    private let favoriteFeedLimit = 15
+    private let relatedFeedLimit = 20
+    private var feedTargetCount: Int { favoriteFeedLimit + relatedFeedLimit }
     private let discoveryQueries = [
         "review teknologi gadget terbaru indonesia",
         "vlog kuliner jalan jalan menarik",
@@ -299,6 +303,11 @@ final class IPodVideoLibrary {
         var channelId: String?
         var watchCount: Int
         var lastWatchedAt: TimeInterval
+    }
+
+    private struct SuppressedChannelEntry: Codable {
+        let channelId: String?
+        let channelNameKey: String
     }
 
     private lazy var session: URLSession = {
@@ -386,6 +395,9 @@ final class IPodVideoLibrary {
     @discardableResult
     func removeVideoTrack(_ track: IPodTrack) -> Bool {
         let vid = Self.videoId(fromTrackId: track.id)
+        let matchedItem = videoItem(forTrackId: track.id)
+        let targetChannelId = matchedItem?.channelId
+        let targetChannelName = matchedItem?.channelName ?? track.artist
         var removed = false
         if let idx = homeFeedVideos.firstIndex(where: { $0.videoId == vid }) {
             homeFeedVideos.remove(at: idx)
@@ -394,6 +406,10 @@ final class IPodVideoLibrary {
         if let sIdx = searchResults.firstIndex(where: { $0.videoId == vid }) {
             searchResults.remove(at: sIdx)
             removed = true
+        }
+        if !vid.isEmpty {
+            markVideoDismissed(vid)
+            suppressChannel(channelId: targetChannelId, channelName: targetChannelName)
         }
         return removed
     }
@@ -432,8 +448,11 @@ final class IPodVideoLibrary {
         guard !vid.isEmpty else { return }
 
         markVideoWatched(vid)
+        undismissVideo(vid)
 
         let matchedChannelId = videoItem(forTrackId: track.id)?.channelId
+        unsuppressChannel(channelId: matchedChannelId, channelName: track.artist)
+
         var history = loadWatchHistory()
         let now = Date().timeIntervalSince1970
         if let idx = history.firstIndex(where: { $0.videoId == vid }) {
@@ -474,6 +493,102 @@ final class IPodVideoLibrary {
         UserDefaults.standard.set(ids, forKey: watchedVideoIdsDefaultsKey)
     }
 
+    private func loadDismissedVideoIds() -> [String] {
+        return UserDefaults.standard.stringArray(forKey: dismissedVideoIdsDefaultsKey) ?? []
+    }
+
+    private func markVideoDismissed(_ videoId: String) {
+        guard !videoId.isEmpty else { return }
+        var ids = loadDismissedVideoIds()
+        ids.removeAll { $0 == videoId }
+        ids.insert(videoId, at: 0)
+        if ids.count > 300 {
+            ids = Array(ids.prefix(300))
+        }
+        UserDefaults.standard.set(ids, forKey: dismissedVideoIdsDefaultsKey)
+    }
+
+    private func undismissVideo(_ videoId: String) {
+        guard !videoId.isEmpty else { return }
+        var ids = loadDismissedVideoIds()
+        let before = ids.count
+        ids.removeAll { $0 == videoId }
+        if ids.count != before {
+            UserDefaults.standard.set(ids, forKey: dismissedVideoIdsDefaultsKey)
+        }
+    }
+
+    private func loadSuppressedChannels() -> [SuppressedChannelEntry] {
+        guard let data = UserDefaults.standard.data(forKey: suppressedChannelsDefaultsKey),
+              let list = try? JSONDecoder().decode([SuppressedChannelEntry].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    private func saveSuppressedChannels(_ list: [SuppressedChannelEntry]) {
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: suppressedChannelsDefaultsKey)
+        }
+    }
+
+    private func suppressChannel(channelId: String?, channelName: String) {
+        let trimmed = channelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nameKey: String
+        if !trimmed.isEmpty && trimmed.lowercased() != "youtube" && !isMetricsOrDateText(trimmed) {
+            nameKey = trimmed.lowercased()
+        } else {
+            nameKey = ""
+        }
+        let cleanCid = (channelId?.hasPrefix("UC") == true) ? channelId : nil
+        guard cleanCid != nil || !nameKey.isEmpty else { return }
+
+        var list = loadSuppressedChannels()
+        list.removeAll { entry in
+            (cleanCid != nil && entry.channelId == cleanCid)
+                || (!nameKey.isEmpty && entry.channelNameKey == nameKey)
+        }
+        list.insert(SuppressedChannelEntry(channelId: cleanCid, channelNameKey: nameKey), at: 0)
+        if list.count > 100 {
+            list = Array(list.prefix(100))
+        }
+        saveSuppressedChannels(list)
+    }
+
+    private func unsuppressChannel(channelId: String?, channelName: String) {
+        let trimmed = channelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nameKey = trimmed.lowercased()
+        let cleanCid = (channelId?.hasPrefix("UC") == true) ? channelId : nil
+        var list = loadSuppressedChannels()
+        let before = list.count
+        list.removeAll { entry in
+            (cleanCid != nil && entry.channelId == cleanCid)
+                || (!nameKey.isEmpty && nameKey != "youtube" && entry.channelNameKey == nameKey)
+        }
+        if list.count != before {
+            saveSuppressedChannels(list)
+        }
+    }
+
+    private func matchesSuppressedChannel(
+        channelId: String?,
+        channelName: String,
+        suppressed: [SuppressedChannelEntry]
+    ) -> Bool {
+        guard !suppressed.isEmpty else { return false }
+        let cleanCid = (channelId?.hasPrefix("UC") == true) ? channelId : nil
+        let nameKey = channelName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return suppressed.contains { entry in
+            if let cid = cleanCid, let suppressedCid = entry.channelId, cid == suppressedCid {
+                return true
+            }
+            if !nameKey.isEmpty && nameKey != "youtube" && !entry.channelNameKey.isEmpty && entry.channelNameKey == nameKey {
+                return true
+            }
+            return false
+        }
+    }
+
     private struct FavoriteChannelSeed {
         let channelId: String?
         let channelName: String
@@ -483,10 +598,14 @@ final class IPodVideoLibrary {
     private func topFavoriteChannels(maxCount: Int) -> [FavoriteChannelSeed] {
         let history = loadWatchHistory()
         guard !history.isEmpty else { return [] }
+        let suppressed = loadSuppressedChannels()
         let now = Date().timeIntervalSince1970
         var byKey: [String: (cid: String?, name: String, score: Double)] = [:]
 
         for entry in history {
+            if matchesSuppressedChannel(channelId: entry.channelId, channelName: entry.channelName, suppressed: suppressed) {
+                continue
+            }
             let trimmedName = entry.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
             let isCleanName = !trimmedName.isEmpty
                 && trimmedName.lowercased() != "youtube"
@@ -522,8 +641,14 @@ final class IPodVideoLibrary {
     private func topWatchSeeds(maxCount: Int) -> [VideoWatchHistoryEntry] {
         let history = loadWatchHistory()
         guard !history.isEmpty else { return [] }
+        let dismissed = Set(loadDismissedVideoIds())
+        let suppressed = loadSuppressedChannels()
         let now = Date().timeIntervalSince1970
-        let ranked = history.sorted { lhs, rhs in
+        let eligible = history.filter { entry in
+            !dismissed.contains(entry.videoId)
+                && !matchesSuppressedChannel(channelId: entry.channelId, channelName: entry.channelName, suppressed: suppressed)
+        }
+        let ranked = eligible.sorted { lhs, rhs in
             let lhsDays = max(0.0, (now - lhs.lastWatchedAt) / 86400.0)
             let rhsDays = max(0.0, (now - rhs.lastWatchedAt) / 86400.0)
             let lhsScore = Double(lhs.watchCount) * 3.0 + max(0.0, 2.5 - lhsDays * 0.25)
@@ -547,7 +672,7 @@ final class IPodVideoLibrary {
         }
     }
 
-    func refreshFeed(completion: @escaping (Bool) -> Void) {
+    func refreshFeed(isManualRefresh: Bool = false, completion: @escaping (Bool) -> Void) {
         isSearchingCatalog = false
         isFetchingVideos = true
         lastFetchWasNetworkError = false
@@ -555,9 +680,35 @@ final class IPodVideoLibrary {
         let activeGen = fetchGeneration
 
         let watchedIds = Set(loadWatchedVideoIds())
-        let favoriteChannels = topFavoriteChannels(maxCount: 5)
-        let seeds = topWatchSeeds(maxCount: 2)
+        let dismissedIds = Set(loadDismissedVideoIds())
+        let suppressedChannels = loadSuppressedChannels()
+
+        func isAllowedRecommendation(_ item: IPodVideoItem) -> Bool {
+            if dismissedIds.contains(item.videoId) { return false }
+            if matchesSuppressedChannel(channelId: item.channelId, channelName: item.channelName, suppressed: suppressedChannels) {
+                return false
+            }
+            return true
+        }
+
+        var favoriteChannels = topFavoriteChannels(maxCount: 8)
+        if isManualRefresh && favoriteChannels.count > 1 {
+            favoriteChannels = favoriteChannels.shuffled()
+        }
+        if favoriteChannels.count > 6 {
+            favoriteChannels = Array(favoriteChannels.prefix(6))
+        }
+
+        var seedPool = topWatchSeeds(maxCount: 8)
+        if isManualRefresh && seedPool.count > 2 {
+            seedPool = seedPool.shuffled()
+        }
+        let seeds = Array(seedPool.prefix(3))
+
         var pickedQueries: [String] = []
+        if isManualRefresh {
+            discoveryQueryCursor = (discoveryQueryCursor + 1) % discoveryQueries.count
+        }
         let queryBatch = min(3, discoveryQueries.count)
         for offset in 0..<queryBatch {
             let idx = (discoveryQueryCursor + offset) % discoveryQueries.count
@@ -578,10 +729,13 @@ final class IPodVideoLibrary {
             fetchChannelLatestVideos(channel: channel) { items, ok200 in
                 lock.lock()
                 if ok200 { anyHTTP200 = true }
-                // Prioritize latest unwatched videos from frequently watched channels (like subscribed Home feed)
-                let unwatched = items.filter { !watchedIds.contains($0.videoId) }
-                let chosen = unwatched.isEmpty ? items : unwatched
-                channelQueuesByIdx[cIdx] = Array(chosen.prefix(5))
+                let allowed = items.filter { isAllowedRecommendation($0) }
+                let unwatched = allowed.filter { !watchedIds.contains($0.videoId) }
+                var chosen = unwatched.isEmpty ? allowed : unwatched
+                if isManualRefresh && chosen.count > 1 {
+                    chosen = Array(chosen.prefix(12)).shuffled()
+                }
+                channelQueuesByIdx[cIdx] = Array(chosen.prefix(8))
                 lock.unlock()
                 group.leave()
             }
@@ -591,12 +745,8 @@ final class IPodVideoLibrary {
             let seedIds = Set(seeds.map { $0.videoId })
             for seed in seeds {
                 group.enter()
-                fetchRelatedVideosRaw(videoId: seed.videoId) { [weak self] related, ok200 in
-                    guard let self = self else {
-                        group.leave()
-                        return
-                    }
-                    let filtered = related.filter { !seedIds.contains($0.videoId) }
+                fetchRelatedVideosRaw(videoId: seed.videoId) { related, ok200 in
+                    let filtered = related.filter { !seedIds.contains($0.videoId) && isAllowedRecommendation($0) }
                     lock.lock()
                     if ok200 { anyHTTP200 = true }
                     priorityItems.append(contentsOf: filtered)
@@ -609,9 +759,10 @@ final class IPodVideoLibrary {
         for q in pickedQueries {
             group.enter()
             performSearchRequest(query: q) { items, ok200 in
+                let filtered = items.filter { isAllowedRecommendation($0) }
                 lock.lock()
                 if ok200 { anyHTTP200 = true }
-                discoveryItems.append(contentsOf: items)
+                discoveryItems.append(contentsOf: filtered)
                 lock.unlock()
                 group.leave()
             }
@@ -625,52 +776,118 @@ final class IPodVideoLibrary {
 
             var finalFeed: [IPodVideoItem] = []
             var seenIds = Set<String>()
+            var favoriteSection: [IPodVideoItem] = []
 
-            // Round-robin newest unwatched videos from favorite channels at the very top of Home feed
+            // 1) 15 videos from user's favorite channels (round-robin, reordered on manual refresh)
             if !favoriteChannels.isEmpty {
                 var depth = 0
-                while depth < 4 && finalFeed.count < 20 {
+                while depth < 8 && favoriteSection.count < self.favoriteFeedLimit {
                     var addedAtDepth = false
                     for cIdx in 0..<favoriteChannels.count {
                         if let list = channelQueuesByIdx[cIdx], depth < list.count {
                             let item = list[depth]
                             if !seenIds.contains(item.videoId) {
                                 seenIds.insert(item.videoId)
-                                finalFeed.append(item)
+                                favoriteSection.append(item)
                                 addedAtDepth = true
-                                if finalFeed.count >= 20 { break }
+                                if favoriteSection.count >= self.favoriteFeedLimit { break }
                             }
                         }
                     }
                     if !addedAtDepth { break }
                     depth += 1
                 }
+                if isManualRefresh && favoriteSection.count > 1 {
+                    favoriteSection.shuffle()
+                }
+                finalFeed.append(contentsOf: favoriteSection)
             }
 
-            let unwatchedPriority = priorityItems.filter { !watchedIds.contains($0.videoId) }
-            let priorityPool = unwatchedPriority.isEmpty ? priorityItems : unwatchedPriority
-            if !priorityPool.isEmpty {
-                for item in priorityPool.shuffled() where !seenIds.contains(item.videoId) {
-                    seenIds.insert(item.videoId)
-                    finalFeed.append(item)
-                    if finalFeed.count >= 28 { break }
+            var favChannelIds = Set(favoriteChannels.compactMap { $0.channelId }.filter { !$0.isEmpty })
+            var favChannelNames = Set(favoriteChannels.map { $0.channelName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty && $0 != "youtube" })
+            for favItem in favoriteSection {
+                if let cid = favItem.channelId, !cid.isEmpty {
+                    favChannelIds.insert(cid)
+                }
+                let cname = favItem.channelName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !cname.isEmpty && cname != "youtube" {
+                    favChannelNames.insert(cname)
                 }
             }
 
-            let shuffledDiscovery = discoveryItems.shuffled()
-            for item in shuffledDiscovery where !seenIds.contains(item.videoId) {
+            func isFromFavoriteChannel(_ item: IPodVideoItem) -> Bool {
+                if let cid = item.channelId, !cid.isEmpty, favChannelIds.contains(cid) {
+                    return true
+                }
+                let cname = item.channelName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return !cname.isEmpty && cname != "youtube" && favChannelNames.contains(cname)
+            }
+
+            func channelBucketKey(_ item: IPodVideoItem) -> String {
+                if let cid = item.channelId, !cid.isEmpty { return cid }
+                return item.channelName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+
+            // 2) 20 videos from random other related channels (diversified per channel)
+            let relatedTarget = favoriteSection.isEmpty ? self.feedTargetCount : self.relatedFeedLimit
+            var relatedSection: [IPodVideoItem] = []
+            var countByChannelKey: [String: Int] = [:]
+
+            let uniqueRelated = priorityItems.filter { !seenIds.contains($0.videoId) }
+            let otherChannelRelated = uniqueRelated.filter { !isFromFavoriteChannel($0) }
+            let unwatchedOther = otherChannelRelated.filter { !watchedIds.contains($0.videoId) }.shuffled()
+            let watchedOther = otherChannelRelated.filter { watchedIds.contains($0.videoId) }.shuffled()
+            let prioritizedOther = unwatchedOther + watchedOther
+
+            // Pass 1: max 2 videos per related channel for broad channel diversity
+            for item in prioritizedOther where !seenIds.contains(item.videoId) {
+                let cKey = channelBucketKey(item)
+                if (countByChannelKey[cKey] ?? 0) >= 2 { continue }
                 seenIds.insert(item.videoId)
-                finalFeed.append(item)
-                if finalFeed.count >= self.feedTargetCount { break }
+                countByChannelKey[cKey] = (countByChannelKey[cKey] ?? 0) + 1
+                relatedSection.append(item)
+                if relatedSection.count >= relatedTarget { break }
             }
 
-            if finalFeed.count < self.feedTargetCount {
-                for item in priorityItems where !seenIds.contains(item.videoId) {
+            // Pass 2: allow additional related other-channel videos if needed
+            if relatedSection.count < relatedTarget {
+                for item in prioritizedOther where !seenIds.contains(item.videoId) {
                     seenIds.insert(item.videoId)
-                    finalFeed.append(item)
-                    if finalFeed.count >= self.feedTargetCount { break }
+                    relatedSection.append(item)
+                    if relatedSection.count >= relatedTarget { break }
                 }
             }
+
+            // Pass 3: fill remaining random-channel slots from shuffled discovery (prefer other channels first)
+            if relatedSection.count < relatedTarget {
+                let discShuffled = discoveryItems.filter { !seenIds.contains($0.videoId) }.shuffled()
+                for item in discShuffled where !isFromFavoriteChannel($0) && !seenIds.contains(item.videoId) {
+                    seenIds.insert(item.videoId)
+                    relatedSection.append(item)
+                    if relatedSection.count >= relatedTarget { break }
+                }
+                if relatedSection.count < relatedTarget {
+                    for item in discShuffled where !seenIds.contains(item.videoId) {
+                        seenIds.insert(item.videoId)
+                        relatedSection.append(item)
+                        if relatedSection.count >= relatedTarget { break }
+                    }
+                }
+            }
+
+            // Pass 4: last-resort top up from any remaining related items
+            if relatedSection.count < relatedTarget {
+                for item in uniqueRelated.shuffled() where !seenIds.contains(item.videoId) {
+                    seenIds.insert(item.videoId)
+                    relatedSection.append(item)
+                    if relatedSection.count >= relatedTarget { break }
+                }
+            }
+
+            if isManualRefresh && relatedSection.count > 1 {
+                relatedSection.shuffle()
+            }
+            finalFeed.append(contentsOf: relatedSection)
 
             DispatchQueue.main.async {
                 guard activeGen == self.fetchGeneration else {
@@ -702,7 +919,7 @@ final class IPodVideoLibrary {
     func fetchRelatedRecommendations(
         for seedTrack: IPodTrack,
         excludeVideoIds: Set<String>,
-        limit: Int = 20,
+        limit: Int = 25,
         completion: @escaping ([IPodTrack]) -> Void
     ) {
         let vid = Self.videoId(fromTrackId: seedTrack.id)
@@ -710,14 +927,23 @@ final class IPodVideoLibrary {
             DispatchQueue.main.async { completion([]) }
             return
         }
+        let dismissed = Set(loadDismissedVideoIds())
+        let suppressed = loadSuppressedChannels()
+        let watched = Set(loadWatchedVideoIds())
+
         fetchRelatedVideosRaw(videoId: vid) { [weak self] items, _ in
             guard let self = self else { return }
-            let filtered = items
-                .filter { !excludeVideoIds.contains($0.videoId) && $0.videoId != vid }
-                .prefix(limit)
-            let itemArray = Array(filtered)
-            self.loadArtworksAsync(for: itemArray)
-            let tracks = itemArray.map { self.makeTrack(from: $0) }
+            let eligible = items.filter { item in
+                item.videoId != vid
+                    && !excludeVideoIds.contains(item.videoId)
+                    && !dismissed.contains(item.videoId)
+                    && !self.matchesSuppressedChannel(channelId: item.channelId, channelName: item.channelName, suppressed: suppressed)
+            }
+            let unwatched = eligible.filter { !watched.contains($0.videoId) }
+            let alreadyWatched = eligible.filter { watched.contains($0.videoId) }
+            let chosen = Array((unwatched + alreadyWatched).prefix(limit))
+            self.loadArtworksAsync(for: chosen)
+            let tracks = chosen.map { self.makeTrack(from: $0) }
             DispatchQueue.main.async {
                 completion(tracks)
             }

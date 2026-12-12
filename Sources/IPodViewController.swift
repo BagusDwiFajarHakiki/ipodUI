@@ -718,12 +718,12 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
     }
 
-    private func loadVideosCatalog(showLoading: Bool = true, transitionDirection: Int = 0) {
+    private func loadVideosCatalog(showLoading: Bool = true, isManualRefresh: Bool = false, transitionDirection: Int = 0) {
         activeVideoSearchQuery = nil
         if showLoading {
             screenView.showCoverFlowLoading(title: "Videos", loadingText: "Loading Videos", isVideoMode: true, transitionDirection: transitionDirection)
         }
-        IPodVideoLibrary.shared.refreshFeed { [weak self] _ in
+        IPodVideoLibrary.shared.refreshFeed(isManualRefresh: isManualRefresh) { [weak self] _ in
             guard let self = self else { return }
             guard let top = self.menuStack.last, case .videos = top.node, !self.isNowPlayingActive else {
                 return
@@ -738,7 +738,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func refreshVideosList() {
-        loadVideosCatalog(showLoading: true)
+        loadVideosCatalog(showLoading: true, isManualRefresh: true)
     }
 
     private func presentVideoSearchPopup() {
@@ -827,11 +827,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
 
         let seedId = seedTrack.id
-        let existingVideoIds = Set(currentQueue.compactMap { IPodStreamingLibrary.shared.videoId(for: $0) })
-        let excludeIds: Set<String> = replaceUpcoming ? [] : existingVideoIds
+        let isVideoSeed = IPodVideoLibrary.isVideoTrackId(seedTrack.id)
         let fetchLimit = replaceUpcoming ? max(1, 25 - currentQueue.count) : 25
 
-        IPodStreamingLibrary.shared.fetchRecommendations(for: seedTrack, excludeVideoIds: excludeIds, limit: fetchLimit) { [weak self] recs in
+        let handleFetchedRecommendations: ([IPodTrack]) -> Void = { [weak self] recs in
             guard let self = self else { return }
             let shouldAdvanceOnArrival = playNextOnArrival || (!replaceUpcoming && self.pendingPlayNextAfterRecommendations)
             if !replaceUpcoming {
@@ -844,14 +843,29 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
             var chosenRecs = recs
             if chosenRecs.isEmpty {
-                let fallbackRelated = IPodStreamingLibrary.shared.buildRelatedQueue(
-                    startingWith: seedTrack,
-                    in: IPodStreamingLibrary.shared.allStreamingTracks
-                ).dropFirst().filter {
-                    guard !replaceUpcoming, let vid = IPodStreamingLibrary.shared.videoId(for: $0) else { return true }
-                    return !excludeIds.contains(vid)
-                }.prefix(fetchLimit)
-                chosenRecs = Array(fallbackRelated)
+                if isVideoSeed {
+                    let existingVideoIds = Set(self.currentQueue.map { IPodVideoLibrary.videoId(fromTrackId: $0.id) })
+                    let excludeIds = replaceUpcoming ? Set<String>() : existingVideoIds
+                    let fallbackRelated = IPodVideoLibrary.shared.buildRelatedQueue(startingWith: seedTrack)
+                        .dropFirst()
+                        .filter { track in
+                            guard !replaceUpcoming else { return true }
+                            return !excludeIds.contains(IPodVideoLibrary.videoId(fromTrackId: track.id))
+                        }
+                        .prefix(fetchLimit)
+                    chosenRecs = Array(fallbackRelated)
+                } else {
+                    let existingVideoIds = Set(self.currentQueue.compactMap { IPodStreamingLibrary.shared.videoId(for: $0) })
+                    let excludeIds = replaceUpcoming ? Set<String>() : existingVideoIds
+                    let fallbackRelated = IPodStreamingLibrary.shared.buildRelatedQueue(
+                        startingWith: seedTrack,
+                        in: IPodStreamingLibrary.shared.allStreamingTracks
+                    ).dropFirst().filter {
+                        guard !replaceUpcoming, let vid = IPodStreamingLibrary.shared.videoId(for: $0) else { return true }
+                        return !excludeIds.contains(vid)
+                    }.prefix(fetchLimit)
+                    chosenRecs = Array(fallbackRelated)
+                }
             }
             guard !chosenRecs.isEmpty else { return }
 
@@ -872,6 +886,26 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 self.currentTrackIndex += 1
                 self.playTrack(at: self.currentTrackIndex, transitionDirection: 1)
             }
+        }
+
+        if isVideoSeed {
+            let existingVideoIds = Set(currentQueue.map { IPodVideoLibrary.videoId(fromTrackId: $0.id) })
+            let excludeIds: Set<String> = replaceUpcoming ? [] : existingVideoIds
+            IPodVideoLibrary.shared.fetchRelatedRecommendations(
+                for: seedTrack,
+                excludeVideoIds: excludeIds,
+                limit: fetchLimit,
+                completion: handleFetchedRecommendations
+            )
+        } else {
+            let existingVideoIds = Set(currentQueue.compactMap { IPodStreamingLibrary.shared.videoId(for: $0) })
+            let excludeIds: Set<String> = replaceUpcoming ? [] : existingVideoIds
+            IPodStreamingLibrary.shared.fetchRecommendations(
+                for: seedTrack,
+                excludeVideoIds: excludeIds,
+                limit: fetchLimit,
+                completion: handleFetchedRecommendations
+            )
         }
     }
 
@@ -1675,12 +1709,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             let videoTracks = IPodVideoLibrary.shared.displayTracks
             if let trackIdx = screenView.selectedCoverTrackIndex, videoTracks.indices.contains(trackIdx) {
                 let chosen = videoTracks[trackIdx]
-                let videoQueue = IPodVideoLibrary.shared.buildRelatedQueue(startingWith: chosen)
                 startQueue(
-                    tracks: videoQueue,
+                    tracks: videoTracks,
                     at: 0,
                     selectedTrack: chosen,
-                    useRelatedOrder: false
+                    useRelatedOrder: true
                 )
             }
 
@@ -1863,6 +1896,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             currentQueue = [targetTrack]
             currentTrackIndex = 0
         } else {
+            isShuffleActive = false
             currentQueue = tracks
             currentTrackIndex = tracks.firstIndex(where: { $0.id == targetTrack.id }) ?? max(0, min(index, tracks.count - 1))
         }
@@ -3212,9 +3246,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         guard !currentQueue.isEmpty else { return }
         if isShuffleActive,
            currentTrackIndex == currentQueue.count - 1,
-           currentQueue[currentTrackIndex].id.hasPrefix("innertube_") {
+           (currentQueue[currentTrackIndex].id.hasPrefix("innertube_") || IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id)) {
             let active = currentQueue[currentTrackIndex]
-            screenView.showStatusBanner("Finding next track...")
+            let isVideo = IPodVideoLibrary.isVideoTrackId(active.id)
+            screenView.showStatusBanner(isVideo ? "Finding next video..." : "Finding next track...")
             appendRecommendations(for: active, replaceUpcoming: currentQueue.count == 1, playNextOnArrival: true)
             return
         }
@@ -3223,7 +3258,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             guard let self = self else { return }
             if self.isShuffleActive && self.currentTrackIndex == self.currentQueue.count - 1 {
                 let active = self.currentQueue[self.currentTrackIndex]
-                if active.id.hasPrefix("innertube_") {
+                if active.id.hasPrefix("innertube_") || IPodVideoLibrary.isVideoTrackId(active.id) {
                     self.appendRecommendations(for: active, replaceUpcoming: false)
                 }
             }
