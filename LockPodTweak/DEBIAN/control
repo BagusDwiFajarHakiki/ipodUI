@@ -1,0 +1,9 @@
+Package: com.local.lockpod
+Name: LockPod
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: iPod Lock Screen for iOS 12 (Chimera/Sileo) with Click Wheel dial unlock directly into the iPod app.
+Maintainer: Local <local@ipod.app>
+Author: Local
+Section: Tweaks
+Depends: firmware (>= 12.0), firmware (<< 13.0), mobilesubstrate | org.coolstar.libhooker

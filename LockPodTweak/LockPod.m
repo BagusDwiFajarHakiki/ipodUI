@@ -1,0 +1,1819 @@
+#import <UIKit/UIKit.h>
+#import <UIKit/UIGestureRecognizerSubclass.h>
+#import <AudioToolbox/AudioToolbox.h>
+#import <SystemConfiguration/SystemConfiguration.h>
+#import <QuartzCore/QuartzCore.h>
+#import <dlfcn.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#import <ifaddrs.h>
+#import <net/if.h>
+#import <arpa/inet.h>
+
+// MARK: - Runtime Helpers (Substitute/libhooker + MediaRemote + SpringBoard)
+
+typedef void (*LockPodHookFn)(Class _Nullable cls, SEL _Nonnull sel, IMP _Nonnull hook, IMP _Nullable * _Nullable old);
+
+static LockPodHookFn LockPodResolveHookFn(void) {
+    static LockPodHookFn fn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        const char *libs[] = {
+            "/usr/lib/libhooker.dylib",
+            "/usr/lib/libsubstitute.dylib",
+            "/usr/lib/libsubstrate.dylib"
+        };
+        for (size_t i = 0; i < sizeof(libs) / sizeof(libs[0]); i++) {
+            void *handle = dlopen(libs[i], RTLD_LAZY);
+            if (handle) {
+                fn = (LockPodHookFn)dlsym(handle, "MSHookMessageEx");
+                if (fn) break;
+            }
+        }
+        if (!fn) {
+            fn = (LockPodHookFn)dlsym(RTLD_DEFAULT, "MSHookMessageEx");
+        }
+    });
+    return fn;
+}
+
+static void LockPodHookMessage(Class cls, SEL sel, IMP hook, IMP *oldIMP) {
+    if (!cls || !sel || !hook) return;
+    LockPodHookFn hookFn = LockPodResolveHookFn();
+    if (hookFn) {
+        hookFn(cls, sel, hook, oldIMP);
+        return;
+    }
+    Method m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        IMP prev = method_setImplementation(m, hook);
+        if (oldIMP) *oldIMP = prev;
+    }
+}
+
+typedef void (*MRRegisterFn)(dispatch_queue_t queue);
+typedef void (*MRGetNowPlayingInfoFn)(dispatch_queue_t queue, void (^block)(CFDictionaryRef info));
+typedef void (*MRGetIsPlayingFn)(dispatch_queue_t queue, void (^block)(Boolean isPlaying));
+typedef Boolean (*MRSendCommandFn)(uint32_t command, CFDictionaryRef _Nullable userInfo);
+
+static void *LockPodMediaRemoteHandle(void) {
+    static void *handle = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        handle = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY);
+    });
+    return handle;
+}
+
+static NSString *LockPodMRKey(const char *symbolName, NSString *fallback) {
+    void *h = LockPodMediaRemoteHandle();
+    if (h) {
+        CFStringRef *sym = (CFStringRef *)dlsym(h, symbolName);
+        if (sym && *sym) {
+            return (__bridge NSString *)(*sym);
+        }
+    }
+    return fallback;
+}
+
+// MARK: - Theme Configuration (Synced with com.local.ipod)
+
+typedef NS_ENUM(NSInteger, LockPodTheme) {
+    LockPodThemeObsidian = 0,
+    LockPodThemeSandstone,
+    LockPodThemeGlacier
+};
+
+static NSDictionary *LockPodReadAppPreferences(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+    if (wsClass) {
+        SEL defaultWsSel = NSSelectorFromString(@"defaultWorkspace");
+        if ([wsClass respondsToSelector:defaultWsSel]) {
+            id ws = ((id (*)(id, SEL))objc_msgSend)(wsClass, defaultWsSel);
+            SEL proxySel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+            if (ws && [ws respondsToSelector:proxySel]) {
+                id proxy = ((id (*)(id, SEL, id))objc_msgSend)(ws, proxySel, @"com.local.ipod");
+                SEL containerSel = NSSelectorFromString(@"dataContainerURL");
+                if (proxy && [proxy respondsToSelector:containerSel]) {
+                    NSURL *containerURL = ((NSURL *(*)(id, SEL))objc_msgSend)(proxy, containerSel);
+                    if (containerURL) {
+                        NSString *plistPath = [[containerURL.path stringByAppendingPathComponent:@"Library/Preferences"]
+                                               stringByAppendingPathComponent:@"com.local.ipod.plist"];
+                        if ([fm fileExistsAtPath:plistPath]) {
+                            NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+                            if (dict) return dict;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    NSString *fallbackPath = @"/var/mobile/Library/Preferences/com.local.ipod.plist";
+    if ([fm fileExistsAtPath:fallbackPath]) {
+        NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:fallbackPath];
+        if (dict) return dict;
+    }
+    return nil;
+}
+
+static LockPodTheme LockPodCurrentTheme(BOOL *outAmbientGlowEnabled) {
+    NSDictionary *prefs = LockPodReadAppPreferences();
+    if (outAmbientGlowEnabled) {
+        id glowVal = prefs[@"ipod_ambient_glow_enabled"];
+        *outAmbientGlowEnabled = glowVal ? [glowVal boolValue] : YES;
+    }
+    NSString *key = prefs[@"ipod_color_theme"];
+    if ([key isEqualToString:@"sandstone"]) return LockPodThemeSandstone;
+    if ([key isEqualToString:@"glacier"]) return LockPodThemeGlacier;
+    return LockPodThemeObsidian;
+}
+
+static UIColor *LockPodScreenBg(LockPodTheme t) {
+    switch (t) {
+        case LockPodThemeSandstone: return [UIColor colorWithRed:0.96 green:0.92 blue:0.83 alpha:1.0];
+        case LockPodThemeGlacier:   return [UIColor colorWithRed:0.96 green:0.97 blue:0.99 alpha:1.0];
+        case LockPodThemeObsidian:
+        default:                    return [UIColor colorWithRed:0.06 green:0.06 blue:0.08 alpha:1.0];
+    }
+}
+
+static UIColor *LockPodPrimaryText(LockPodTheme t) {
+    switch (t) {
+        case LockPodThemeSandstone: return [UIColor colorWithRed:0.24 green:0.17 blue:0.10 alpha:1.0];
+        case LockPodThemeGlacier:   return [UIColor colorWithWhite:0.10 alpha:1.0];
+        case LockPodThemeObsidian:
+        default:                    return [UIColor colorWithWhite:0.96 alpha:1.0];
+    }
+}
+
+static UIColor *LockPodSecondaryText(LockPodTheme t) {
+    switch (t) {
+        case LockPodThemeSandstone: return [UIColor colorWithRed:0.48 green:0.37 blue:0.25 alpha:1.0];
+        case LockPodThemeGlacier:   return [UIColor colorWithWhite:0.42 alpha:1.0];
+        case LockPodThemeObsidian:
+        default:                    return [UIColor colorWithWhite:0.62 alpha:1.0];
+    }
+}
+
+static UIColor *LockPodHighlightTop(LockPodTheme t) {
+    switch (t) {
+        case LockPodThemeSandstone: return [UIColor colorWithRed:0.62 green:0.42 blue:0.22 alpha:1.0];
+        case LockPodThemeGlacier:   return [UIColor colorWithRed:0.24 green:0.56 blue:0.94 alpha:1.0];
+        case LockPodThemeObsidian:
+        default:                    return [UIColor colorWithRed:0.25 green:0.52 blue:0.92 alpha:1.0];
+    }
+}
+
+static UIColor *LockPodHighlightBottom(LockPodTheme t) {
+    switch (t) {
+        case LockPodThemeSandstone: return [UIColor colorWithRed:0.44 green:0.28 blue:0.13 alpha:1.0];
+        case LockPodThemeGlacier:   return [UIColor colorWithRed:0.11 green:0.38 blue:0.80 alpha:1.0];
+        case LockPodThemeObsidian:
+        default:                    return [UIColor colorWithRed:0.14 green:0.36 blue:0.74 alpha:1.0];
+    }
+}
+
+// MARK: - Status Bar Views (WiFi, Play/Pause, Circular Battery)
+
+typedef NS_ENUM(NSInteger, LockPodWiFiState) {
+    LockPodWiFiStateOff = 0,
+    LockPodWiFiStateConnected,
+    LockPodWiFiStateNoInternet
+};
+
+@interface LockPodWiFiView : UIView
+@property (nonatomic, assign) LockPodWiFiState wifiState;
+@property (nonatomic, strong) UIColor *iconColor;
+@end
+
+@implementation LockPodWiFiView {
+    CAShapeLayer *_fanLayer;
+    CAShapeLayer *_fanMaskLayer;
+    CAShapeLayer *_exclLayer;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor clearColor];
+        _iconColor = [UIColor whiteColor];
+
+        _fanLayer = [CAShapeLayer layer];
+        _fanLayer.lineWidth = 1.4;
+        _fanLayer.lineJoin = kCALineJoinRound;
+        _fanLayer.lineCap = kCALineCapRound;
+        [self.layer addSublayer:_fanLayer];
+
+        _fanMaskLayer = [CAShapeLayer layer];
+        _fanMaskLayer.fillRule = kCAFillRuleEvenOdd;
+
+        _exclLayer = [CAShapeLayer layer];
+        _exclLayer.fillColor = _iconColor.CGColor;
+        [self.layer addSublayer:_exclLayer];
+        [self updateAppearance];
+    }
+    return self;
+}
+
+- (void)setWifiState:(LockPodWiFiState)wifiState {
+    if (_wifiState != wifiState) {
+        _wifiState = wifiState;
+        [self updateAppearance];
+    }
+}
+
+- (void)setIconColor:(UIColor *)iconColor {
+    _iconColor = iconColor ?: [UIColor whiteColor];
+    _fanLayer.fillColor = _iconColor.CGColor;
+    _fanLayer.strokeColor = _iconColor.CGColor;
+    _exclLayer.fillColor = _iconColor.CGColor;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w <= 4.0 || h <= 4.0) return;
+
+    CGPoint apex = CGPointMake(w * 0.46, h * 0.86);
+    CGFloat radius = MIN(w, h) * 0.72;
+    UIBezierPath *fanPath = [UIBezierPath bezierPath];
+    [fanPath moveToPoint:apex];
+    [fanPath addArcWithCenter:apex radius:radius startAngle:-M_PI * 0.74 endAngle:-M_PI * 0.26 clockwise:YES];
+    [fanPath closePath];
+    _fanLayer.frame = self.bounds;
+    _fanLayer.path = fanPath.CGPath;
+
+    CGRect cutout = CGRectMake(w - 4.2, h - 7.0, 4.2, 7.0);
+    UIBezierPath *maskPath = [UIBezierPath bezierPathWithRect:self.bounds];
+    [maskPath appendPath:[UIBezierPath bezierPathWithRoundedRect:cutout cornerRadius:1.5]];
+    _fanMaskLayer.frame = self.bounds;
+    _fanMaskLayer.path = maskPath.CGPath;
+
+    UIBezierPath *exclPath = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(w - 2.5, h - 6.0, 1.3, 3.1) cornerRadius:0.65];
+    [exclPath appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(w - 2.55, h - 2.05, 1.4, 1.4)]];
+    _exclLayer.frame = self.bounds;
+    _exclLayer.path = exclPath.CGPath;
+}
+
+- (void)updateAppearance {
+    switch (_wifiState) {
+        case LockPodWiFiStateOff:
+            self.hidden = YES;
+            _fanLayer.mask = nil;
+            _exclLayer.hidden = YES;
+            break;
+        case LockPodWiFiStateConnected:
+            self.hidden = NO;
+            _fanLayer.mask = nil;
+            _exclLayer.hidden = YES;
+            break;
+        case LockPodWiFiStateNoInternet:
+            self.hidden = NO;
+            _fanLayer.mask = _fanMaskLayer;
+            _exclLayer.hidden = NO;
+            break;
+    }
+}
+@end
+
+@interface LockPodPlayStateView : UIView
+@property (nonatomic, assign) BOOL isPlayingState;
+@property (nonatomic, assign) BOOL hasActiveMedia;
+@property (nonatomic, strong) UIColor *iconColor;
+@end
+
+@implementation LockPodPlayStateView {
+    CAShapeLayer *_playLayer;
+    CAShapeLayer *_pauseLayer;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor clearColor];
+        _iconColor = [UIColor whiteColor];
+
+        _playLayer = [CAShapeLayer layer];
+        _playLayer.lineWidth = 1.1;
+        _playLayer.lineJoin = kCALineJoinRound;
+        _playLayer.lineCap = kCALineCapRound;
+        [self.layer addSublayer:_playLayer];
+
+        _pauseLayer = [CAShapeLayer layer];
+        [self.layer addSublayer:_pauseLayer];
+        [self updateVisibility];
+    }
+    return self;
+}
+
+- (void)setIsPlayingState:(BOOL)isPlayingState {
+    if (_isPlayingState != isPlayingState) {
+        _isPlayingState = isPlayingState;
+        [self updateVisibility];
+    }
+}
+
+- (void)setHasActiveMedia:(BOOL)hasActiveMedia {
+    if (_hasActiveMedia != hasActiveMedia) {
+        _hasActiveMedia = hasActiveMedia;
+        [self updateVisibility];
+    }
+}
+
+- (void)setIconColor:(UIColor *)iconColor {
+    _iconColor = iconColor ?: [UIColor whiteColor];
+    _playLayer.fillColor = _iconColor.CGColor;
+    _playLayer.strokeColor = _iconColor.CGColor;
+    _pauseLayer.fillColor = _iconColor.CGColor;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w <= 4.0 || h <= 4.0) return;
+
+    UIBezierPath *playPath = [UIBezierPath bezierPath];
+    CGFloat padX = 1.0, padY = 1.2;
+    [playPath moveToPoint:CGPointMake(padX, padY)];
+    [playPath addLineToPoint:CGPointMake(w - padX, h * 0.5)];
+    [playPath addLineToPoint:CGPointMake(padX, h - padY)];
+    [playPath closePath];
+    _playLayer.frame = self.bounds;
+    _playLayer.path = playPath.CGPath;
+
+    CGFloat barW = 2.3, gap = 1.4;
+    CGFloat startX = (w - (barW * 2.0 + gap)) * 0.5;
+    CGFloat barY = 0.8, barH = h - barY * 2.0;
+    UIBezierPath *pausePath = [UIBezierPath bezierPathWithRoundedRect:CGRectMake(startX, barY, barW, barH) cornerRadius:0.7];
+    [pausePath appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(startX + barW + gap, barY, barW, barH) cornerRadius:0.7]];
+    _pauseLayer.frame = self.bounds;
+    _pauseLayer.path = pausePath.CGPath;
+}
+
+- (void)updateVisibility {
+    self.hidden = !_hasActiveMedia;
+    _playLayer.hidden = !_isPlayingState;
+    _pauseLayer.hidden = _isPlayingState;
+}
+@end
+
+@interface LockPodCircularBatteryView : UIView
+- (void)applyColorsTrack:(UIColor *)trackColor ring:(UIColor *)ringColor text:(UIColor *)textColor;
+- (void)setBatteryLevel:(double)fraction animated:(BOOL)animated;
+@end
+
+@implementation LockPodCircularBatteryView {
+    CAShapeLayer *_trackLayer;
+    CAShapeLayer *_ringLayer;
+    UILabel *_percentLabel;
+    CGFloat _currentPercent;
+    BOOL _hasInitial;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor clearColor];
+        _currentPercent = 0.85;
+
+        _trackLayer = [CAShapeLayer layer];
+        _trackLayer.fillColor = nil;
+        _trackLayer.lineWidth = 2.0;
+        _trackLayer.lineCap = kCALineCapRound;
+        [self.layer addSublayer:_trackLayer];
+
+        _ringLayer = [CAShapeLayer layer];
+        _ringLayer.fillColor = nil;
+        _ringLayer.lineWidth = 2.0;
+        _ringLayer.lineCap = kCALineCapRound;
+        _ringLayer.strokeEnd = 1.0;
+        [self.layer addSublayer:_ringLayer];
+
+        _percentLabel = [[UILabel alloc] init];
+        _percentLabel.font = [UIFont monospacedDigitSystemFontOfSize:5.4 weight:UIFontWeightBold];
+        _percentLabel.textAlignment = NSTextAlignmentCenter;
+        _percentLabel.adjustsFontSizeToFitWidth = YES;
+        _percentLabel.minimumScaleFactor = 0.60;
+        _percentLabel.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_percentLabel];
+
+        [NSLayoutConstraint activateConstraints:@[
+            [_percentLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:3.0],
+            [_percentLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-3.0],
+            [_percentLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:3.0],
+            [_percentLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-3.0]
+        ]];
+    }
+    return self;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat side = MIN(self.bounds.size.width, self.bounds.size.height);
+    if (side <= 4.0) return;
+    CGPoint center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+    CGFloat radius = (side / 2.0) - 1.05;
+    UIBezierPath *circle = [UIBezierPath bezierPathWithArcCenter:center radius:radius startAngle:-M_PI_2 endAngle:M_PI * 1.5 clockwise:YES];
+    _trackLayer.frame = self.bounds;
+    _trackLayer.path = circle.CGPath;
+    _ringLayer.frame = self.bounds;
+    _ringLayer.path = circle.CGPath;
+}
+
+- (void)applyColorsTrack:(UIColor *)trackColor ring:(UIColor *)ringColor text:(UIColor *)textColor {
+    _trackLayer.strokeColor = trackColor.CGColor;
+    _ringLayer.strokeColor = ringColor.CGColor;
+    _percentLabel.textColor = textColor;
+}
+
+- (void)setBatteryLevel:(double)fraction animated:(BOOL)animated {
+    CGFloat clamped = (CGFloat)MIN(MAX(fraction, 0.0), 1.0);
+    NSInteger pctInt = (NSInteger)llround((double)clamped * 100.0);
+    _percentLabel.text = [NSString stringWithFormat:@"%ld", (long)pctInt];
+
+    CGFloat targetStart = 1.0 - clamped;
+    BOOL shouldAnim = animated && _hasInitial && fabs(_currentPercent - clamped) > 0.001;
+    _currentPercent = clamped;
+    _hasInitial = YES;
+
+    if (shouldAnim) {
+        CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"strokeStart"];
+        anim.fromValue = @(_ringLayer.presentationLayer ? ((CAShapeLayer *)_ringLayer.presentationLayer).strokeStart : _ringLayer.strokeStart);
+        anim.toValue = @(targetStart);
+        anim.duration = 0.35;
+        anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        [_ringLayer addAnimation:anim forKey:@"batteryStrokeStart"];
+    }
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _ringLayer.strokeStart = targetStart;
+    _ringLayer.hidden = (clamped <= 0.005);
+    [CATransaction commit];
+}
+@end
+
+// MARK: - Click Wheel View with Dial-to-Unlock Gesture Recognizer
+
+@class LockPodWheelView;
+
+@protocol LockPodWheelDelegate <NSObject>
+- (void)lockPodWheelDidUpdateUnlockProgress:(CGFloat)progress;
+- (void)lockPodWheelDidCompleteUnlock;
+- (void)lockPodWheelDidPressPlayPause;
+- (void)lockPodWheelDidPressNext;
+- (void)lockPodWheelDidPressPrevious;
+@end
+
+@interface LockPodWheelGestureRecognizer : UIGestureRecognizer
+@property (nonatomic, weak) LockPodWheelView *wheelView;
+@end
+
+@interface LockPodWheelView : UIView
+@property (nonatomic, weak) id<LockPodWheelDelegate> delegate;
+- (void)applyTheme:(LockPodTheme)theme;
+- (void)setUnlockProgress:(CGFloat)progress animated:(BOOL)animated;
+- (BOOL)isPointInCenterButton:(CGPoint)point;
+- (void)handleWheelTouchBeganAt:(CGPoint)pt;
+- (void)handleWheelTouchMovedAt:(CGPoint)pt;
+- (void)handleWheelTouchEndedAt:(CGPoint)pt wasCancelled:(BOOL)cancelled;
+@end
+
+@implementation LockPodWheelGestureRecognizer
+
+- (BOOL)canBePreventedByGestureRecognizer:(UIGestureRecognizer *)preventingGestureRecognizer {
+    return NO;
+}
+
+- (BOOL)canPreventGestureRecognizer:(UIGestureRecognizer *)preventedGestureRecognizer {
+    return YES;
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesBegan:touches withEvent:event];
+    UITouch *t = [touches anyObject];
+    if (!t || !self.wheelView) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    CGPoint pt = [t locationInView:self.wheelView];
+    if ([self.wheelView isPointInCenterButton:pt]) {
+        self.state = UIGestureRecognizerStateFailed;
+        return;
+    }
+    [self.wheelView handleWheelTouchBeganAt:pt];
+    self.state = UIGestureRecognizerStateBegan;
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesMoved:touches withEvent:event];
+    UITouch *t = [touches anyObject];
+    if (!t || !self.wheelView) return;
+    [self.wheelView handleWheelTouchMovedAt:[t locationInView:self.wheelView]];
+    if (self.state == UIGestureRecognizerStateBegan || self.state == UIGestureRecognizerStateChanged) {
+        self.state = UIGestureRecognizerStateChanged;
+    }
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesEnded:touches withEvent:event];
+    UITouch *t = [touches anyObject];
+    if (self.wheelView && t) {
+        [self.wheelView handleWheelTouchEndedAt:[t locationInView:self.wheelView] wasCancelled:NO];
+    }
+    self.state = UIGestureRecognizerStateEnded;
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    [super touchesCancelled:touches withEvent:event];
+    UITouch *t = [touches anyObject];
+    if (self.wheelView && t) {
+        [self.wheelView handleWheelTouchEndedAt:[t locationInView:self.wheelView] wasCancelled:YES];
+    }
+    self.state = UIGestureRecognizerStateCancelled;
+}
+
+@end
+
+@implementation LockPodWheelView {
+    CAShapeLayer *_wheelLayer;
+    CAShapeLayer *_unlockTrackLayer;
+    CAShapeLayer *_unlockArcLayer;
+    UIView *_centerButton;
+    UILabel *_menuLabel;
+    UIImageView *_nextIconView;
+    UIImageView *_prevIconView;
+    UIImageView *_playPauseIconView;
+
+    LockPodTheme _theme;
+    BOOL _hasLastAngle;
+    CGFloat _lastAngle;
+    CGFloat _accumulatedClickAngle;
+    BOOL _didScrollDuringTouch;
+    CGFloat _unlockProgress;
+    BOOL _didTriggerUnlockThisGesture;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor clearColor];
+        [self setupWheel];
+        [self applyTheme:LockPodThemeObsidian];
+    }
+    return self;
+}
+
+- (void)setupWheel {
+    _wheelLayer = [CAShapeLayer layer];
+    _wheelLayer.lineWidth = 0;
+    _wheelLayer.shadowColor = [UIColor blackColor].CGColor;
+    _wheelLayer.shadowOpacity = 0.32;
+    _wheelLayer.shadowOffset = CGSizeMake(0, 4);
+    _wheelLayer.shadowRadius = 8;
+    [self.layer addSublayer:_wheelLayer];
+
+    _unlockTrackLayer = [CAShapeLayer layer];
+    _unlockTrackLayer.fillColor = [UIColor clearColor].CGColor;
+    _unlockTrackLayer.lineWidth = 4.0;
+    [self.layer addSublayer:_unlockTrackLayer];
+
+    _unlockArcLayer = [CAShapeLayer layer];
+    _unlockArcLayer.fillColor = [UIColor clearColor].CGColor;
+    _unlockArcLayer.lineWidth = 4.5;
+    _unlockArcLayer.lineCap = kCALineCapRound;
+    _unlockArcLayer.strokeStart = 0.0;
+    _unlockArcLayer.strokeEnd = 0.0;
+    _unlockArcLayer.hidden = YES;
+    [self.layer addSublayer:_unlockArcLayer];
+
+    _menuLabel = [[UILabel alloc] init];
+    _menuLabel.text = @"MENU";
+    _menuLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightHeavy];
+    _menuLabel.textAlignment = NSTextAlignmentCenter;
+    [self addSubview:_menuLabel];
+
+    _nextIconView = [[UIImageView alloc] initWithImage:[self makeNextIcon:CGSizeMake(24, 14)]];
+    _nextIconView.contentMode = UIViewContentModeScaleAspectFit;
+    [self addSubview:_nextIconView];
+
+    _prevIconView = [[UIImageView alloc] initWithImage:[self makePrevIcon:CGSizeMake(24, 14)]];
+    _prevIconView.contentMode = UIViewContentModeScaleAspectFit;
+    [self addSubview:_prevIconView];
+
+    _playPauseIconView = [[UIImageView alloc] initWithImage:[self makePlayPauseIcon:CGSizeMake(26, 14)]];
+    _playPauseIconView.contentMode = UIViewContentModeScaleAspectFit;
+    [self addSubview:_playPauseIconView];
+
+    _centerButton = [[UIView alloc] init];
+    _centerButton.userInteractionEnabled = NO;
+    [self addSubview:_centerButton];
+
+    LockPodWheelGestureRecognizer *wheelGR = [[LockPodWheelGestureRecognizer alloc] init];
+    wheelGR.wheelView = self;
+    [self addGestureRecognizer:wheelGR];
+}
+
+- (UIImage *)makeNextIcon:(CGSize)size {
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) { UIGraphicsEndImageContext(); return nil; }
+    CGContextSetFillColorWithColor(ctx, [UIColor whiteColor].CGColor);
+    CGFloat h = size.height;
+    CGContextMoveToPoint(ctx, 2, 1);
+    CGContextAddLineToPoint(ctx, 11, h / 2);
+    CGContextAddLineToPoint(ctx, 2, h - 1);
+    CGContextClosePath(ctx);
+    CGContextFillPath(ctx);
+    CGContextMoveToPoint(ctx, 11, 1);
+    CGContextAddLineToPoint(ctx, 20, h / 2);
+    CGContextAddLineToPoint(ctx, 11, h - 1);
+    CGContextClosePath(ctx);
+    CGContextFillPath(ctx);
+    CGContextFillRect(ctx, CGRectMake(20, 1, 2.5, h - 2));
+    UIImage *img = [UIGraphicsGetImageFromCurrentImageContext() imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+- (UIImage *)makePrevIcon:(CGSize)size {
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) { UIGraphicsEndImageContext(); return nil; }
+    CGContextSetFillColorWithColor(ctx, [UIColor whiteColor].CGColor);
+    CGFloat h = size.height;
+    CGContextFillRect(ctx, CGRectMake(1.5, 1, 2.5, h - 2));
+    CGContextMoveToPoint(ctx, 13, 1);
+    CGContextAddLineToPoint(ctx, 4, h / 2);
+    CGContextAddLineToPoint(ctx, 13, h - 1);
+    CGContextClosePath(ctx);
+    CGContextFillPath(ctx);
+    CGContextMoveToPoint(ctx, 22, 1);
+    CGContextAddLineToPoint(ctx, 13, h / 2);
+    CGContextAddLineToPoint(ctx, 22, h - 1);
+    CGContextClosePath(ctx);
+    CGContextFillPath(ctx);
+    UIImage *img = [UIGraphicsGetImageFromCurrentImageContext() imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+- (UIImage *)makePlayPauseIcon:(CGSize)size {
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) { UIGraphicsEndImageContext(); return nil; }
+    CGContextSetFillColorWithColor(ctx, [UIColor whiteColor].CGColor);
+    CGFloat h = size.height;
+    CGContextMoveToPoint(ctx, 2, 1);
+    CGContextAddLineToPoint(ctx, 12.5, h / 2);
+    CGContextAddLineToPoint(ctx, 2, h - 1);
+    CGContextClosePath(ctx);
+    CGContextFillPath(ctx);
+    CGContextFillRect(ctx, CGRectMake(15.5, 1, 3.2, h - 2));
+    CGContextFillRect(ctx, CGRectMake(20.8, 1, 3.2, h - 2));
+    UIImage *img = [UIGraphicsGetImageFromCurrentImageContext() imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat side = MIN(self.bounds.size.width, self.bounds.size.height);
+    CGRect wheelRect = CGRectMake((self.bounds.size.width - side) / 2.0,
+                                  (self.bounds.size.height - side) / 2.0,
+                                  side, side);
+    _wheelLayer.frame = self.bounds;
+    _wheelLayer.path = [UIBezierPath bezierPathWithOvalInRect:wheelRect].CGPath;
+
+    CGPoint center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+    CGFloat ringRadius = (side / 2.0) + 6.5;
+    CGPathRef ringPath = [UIBezierPath bezierPathWithArcCenter:center
+                                                        radius:ringRadius
+                                                    startAngle:-M_PI_2
+                                                      endAngle:1.5 * M_PI
+                                                     clockwise:YES].CGPath;
+    _unlockTrackLayer.frame = self.bounds;
+    _unlockTrackLayer.path = ringPath;
+    _unlockArcLayer.frame = self.bounds;
+    _unlockArcLayer.path = ringPath;
+
+    CGFloat centerSide = side * 0.36;
+    _centerButton.frame = CGRectMake((self.bounds.size.width - centerSide) / 2.0,
+                                     (self.bounds.size.height - centerSide) / 2.0,
+                                     centerSide, centerSide);
+    _centerButton.layer.cornerRadius = centerSide / 2.0;
+
+    CGFloat inset = side * 0.14;
+    _menuLabel.frame = CGRectMake((self.bounds.size.width - 70) / 2.0, CGRectGetMinY(wheelRect) + inset - 6, 70, 20);
+    _playPauseIconView.frame = CGRectMake((self.bounds.size.width - 26) / 2.0, CGRectGetMaxY(wheelRect) - inset - 11, 26, 14);
+    _prevIconView.frame = CGRectMake(CGRectGetMinX(wheelRect) + inset - 2, (self.bounds.size.height - 14) / 2.0, 24, 14);
+    _nextIconView.frame = CGRectMake(CGRectGetMaxX(wheelRect) - inset - 22, (self.bounds.size.height - 14) / 2.0, 24, 14);
+}
+
+- (void)applyTheme:(LockPodTheme)theme {
+    _theme = theme;
+    UIColor *iconTint;
+    switch (theme) {
+        case LockPodThemeSandstone:
+            _wheelLayer.fillColor = [UIColor colorWithRed:0.96 green:0.93 blue:0.87 alpha:1.0].CGColor;
+            _centerButton.backgroundColor = [UIColor colorWithRed:0.86 green:0.80 blue:0.70 alpha:1.0];
+            iconTint = [UIColor colorWithRed:0.34 green:0.25 blue:0.16 alpha:1.0];
+            _unlockTrackLayer.strokeColor = [LockPodHighlightTop(theme) colorWithAlphaComponent:0.14].CGColor;
+            break;
+        case LockPodThemeGlacier:
+            _wheelLayer.fillColor = [UIColor colorWithWhite:0.96 alpha:1.0].CGColor;
+            _centerButton.backgroundColor = [UIColor colorWithWhite:0.84 alpha:1.0];
+            iconTint = [UIColor colorWithWhite:0.32 alpha:1.0];
+            _unlockTrackLayer.strokeColor = [UIColor colorWithWhite:0.0 alpha:0.08].CGColor;
+            break;
+        case LockPodThemeObsidian:
+        default:
+            _wheelLayer.fillColor = [UIColor colorWithRed:0.06 green:0.06 blue:0.08 alpha:1.0].CGColor;
+            _centerButton.backgroundColor = [UIColor colorWithRed:0.15 green:0.15 blue:0.17 alpha:1.0];
+            iconTint = [UIColor colorWithWhite:0.90 alpha:1.0];
+            _unlockTrackLayer.strokeColor = [UIColor colorWithWhite:1.0 alpha:0.09].CGColor;
+            break;
+    }
+    _menuLabel.textColor = iconTint;
+    _nextIconView.tintColor = iconTint;
+    _prevIconView.tintColor = iconTint;
+    _playPauseIconView.tintColor = iconTint;
+    _unlockArcLayer.strokeColor = LockPodHighlightTop(theme).CGColor;
+}
+
+- (void)setUnlockProgress:(CGFloat)progress animated:(BOOL)animated {
+    CGFloat clamped = MIN(MAX(progress, 0.0), 1.0);
+    _unlockProgress = clamped;
+    _unlockTrackLayer.hidden = (clamped <= 0.005);
+    _unlockArcLayer.hidden = (clamped <= 0.005);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:!animated];
+    if (animated) {
+        [CATransaction setAnimationDuration:0.22];
+    }
+    _unlockArcLayer.strokeEnd = clamped;
+    [CATransaction commit];
+}
+
+- (BOOL)isPointInCenterButton:(CGPoint)point {
+    return CGRectContainsPoint(_centerButton.frame, point);
+}
+
+- (CGFloat)angleForPoint:(CGPoint)point {
+    CGPoint c = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+    return atan2(point.y - c.y, point.x - c.x);
+}
+
+- (void)handleWheelTouchBeganAt:(CGPoint)pt {
+    _hasLastAngle = YES;
+    _lastAngle = [self angleForPoint:pt];
+    _accumulatedClickAngle = 0;
+    _didScrollDuringTouch = NO;
+    _didTriggerUnlockThisGesture = NO;
+}
+
+- (void)handleWheelTouchMovedAt:(CGPoint)pt {
+    if (!_hasLastAngle || _didTriggerUnlockThisGesture) return;
+    CGFloat curAngle = [self angleForPoint:pt];
+    CGFloat delta = curAngle - _lastAngle;
+    if (delta > M_PI) delta -= 2.0 * M_PI;
+    if (delta < -M_PI) delta += 2.0 * M_PI;
+    _lastAngle = curAngle;
+
+    _accumulatedClickAngle += delta;
+    CGFloat clickThreshold = 0.28;
+    NSInteger steps = (NSInteger)(_accumulatedClickAngle / clickThreshold);
+    if (steps != 0) {
+        _didScrollDuringTouch = YES;
+        _accumulatedClickAngle -= (CGFloat)steps * clickThreshold;
+        AudioServicesPlaySystemSound(1104);
+    }
+
+    // Require ~0.85 clockwise turns (approx 5.34 rad) to fill unlock gauge to 100%
+    CGFloat fullTurnRadians = 2.0 * M_PI * 0.85;
+    CGFloat nextProgress = MIN(MAX(_unlockProgress + (delta / fullTurnRadians), 0.0), 1.0);
+    if (fabs(nextProgress - _unlockProgress) > 0.001) {
+        if (nextProgress > 0.03) {
+            _didScrollDuringTouch = YES;
+        }
+        [self setUnlockProgress:nextProgress animated:NO];
+        [self.delegate lockPodWheelDidUpdateUnlockProgress:nextProgress];
+    }
+
+    if (_unlockProgress >= 0.995 && !_didTriggerUnlockThisGesture) {
+        _didTriggerUnlockThisGesture = YES;
+        [self setUnlockProgress:1.0 animated:NO];
+        [self.delegate lockPodWheelDidUpdateUnlockProgress:1.0];
+        UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+        [haptic impactOccurred];
+        AudioServicesPlaySystemSound(1104);
+        [self.delegate lockPodWheelDidCompleteUnlock];
+    }
+}
+
+- (void)handleWheelTouchEndedAt:(CGPoint)pt wasCancelled:(BOOL)cancelled {
+    BOOL didScroll = _didScrollDuringTouch;
+    BOOL unlocked = _didTriggerUnlockThisGesture;
+    _hasLastAngle = NO;
+    _accumulatedClickAngle = 0;
+    _didScrollDuringTouch = NO;
+
+    if (!unlocked) {
+        if (_unlockProgress > 0.0) {
+            [self setUnlockProgress:0.0 animated:YES];
+            [self.delegate lockPodWheelDidUpdateUnlockProgress:0.0];
+        }
+    }
+
+    if (cancelled || didScroll || unlocked) return;
+
+    CGPoint c = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+    CGFloat dx = pt.x - c.x;
+    CGFloat dy = pt.y - c.y;
+    CGFloat r = hypot(dx, dy);
+    CGFloat maxR = MIN(self.bounds.size.width, self.bounds.size.height) / 2.0;
+    if (r > maxR || [self isPointInCenterButton:pt]) return;
+
+    AudioServicesPlaySystemSound(1104);
+    if (fabs(dx) > fabs(dy)) {
+        if (dx > 0) {
+            [self.delegate lockPodWheelDidPressNext];
+        } else {
+            [self.delegate lockPodWheelDidPressPrevious];
+        }
+    } else if (dy > 0) {
+        [self.delegate lockPodWheelDidPressPlayPause];
+    }
+}
+
+@end
+
+// MARK: - LockPod Full Lock Screen View (LCD + Clock + Now Playing + Mirror + Ambient Glow)
+
+@interface LockPodLockScreenView : UIView <LockPodWheelDelegate>
+@property (nonatomic, copy) void (^onUnlockRequest)(void);
+- (void)activateOnLockScreen;
+- (void)deactivateFromLockScreen;
+- (void)refreshNowPlayingMedia;
+@end
+
+@implementation LockPodLockScreenView {
+    CAGradientLayer *_bodyGradient;
+    UIImageView *_ambientGlowImageView;
+    UIView *_mirrorContainerView;
+    UIImageView *_mirrorReflectionImageView;
+    UIImageView *_mirrorMaskView;
+    CGSize _lastGlowSize;
+    CGSize _lastMirrorSize;
+
+    UIView *_screenView;
+    UIView *_headerBar;
+    CAGradientLayer *_headerSubtleTint;
+    UIView *_headerSeparator;
+    UILabel *_headerLeftLabel;
+    LockPodPlayStateView *_playStateView;
+    LockPodWiFiView *_wifiView;
+    LockPodCircularBatteryView *_batteryView;
+
+    UILabel *_clockLabel;
+    UILabel *_dateLabel;
+
+    UIView *_mediaCardView;
+    UIImageView *_artworkImageView;
+    UILabel *_trackTitleLabel;
+    UILabel *_trackArtistLabel;
+    UIView *_mediaProgressTrack;
+    UIView *_mediaProgressFill;
+    NSLayoutConstraint *_mediaProgressFillWidthConstraint;
+
+    UIView *_unlockPromptContainer;
+    UILabel *_unlockHintLabel;
+    UIView *_unlockBarTrack;
+    UIView *_unlockBarFill;
+    CAGradientLayer *_unlockBarGradient;
+    NSLayoutConstraint *_unlockBarFillWidthConstraint;
+
+    LockPodWheelView *_clickWheel;
+    NSLayoutConstraint *_screenTopConstraint;
+    NSLayoutConstraint *_screenHeightConstraint;
+    NSLayoutConstraint *_wheelBottomConstraint;
+
+    LockPodTheme _theme;
+    BOOL _isAmbientGlowEnabled;
+    BOOL _hasActiveMedia;
+    BOOL _isMediaPlaying;
+    UIImage *_currentArtwork;
+    NSTimer *_tickTimer;
+    NSDateFormatter *_timeFormatter;
+    NSDateFormatter *_dateFormatter;
+    NSDateFormatter *_headerDateFormatter;
+    double _trackDuration;
+    double _trackBaseElapsed;
+    double _trackPlaybackRate;
+    NSDate *_trackTimestamp;
+    BOOL _isUnlocking;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.backgroundColor = [UIColor blackColor];
+        _theme = LockPodThemeObsidian;
+        _isAmbientGlowEnabled = YES;
+
+        _timeFormatter = [[NSDateFormatter alloc] init];
+        _timeFormatter.dateFormat = @"HH:mm";
+        _dateFormatter = [[NSDateFormatter alloc] init];
+        _dateFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"id_ID"];
+        _dateFormatter.dateFormat = @"EEEE, d MMMM";
+        _headerDateFormatter = [[NSDateFormatter alloc] init];
+        _headerDateFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"id_ID"];
+        _headerDateFormatter.dateFormat = @"EEE, d MMM";
+
+        [self setupUI];
+        [self registerNotifications];
+        [self reloadThemeAndMedia];
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_tickTimer invalidate];
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)setupUI {
+    _bodyGradient = [CAGradientLayer layer];
+    [self.layer insertSublayer:_bodyGradient atIndex:0];
+
+    _mirrorContainerView = [[UIView alloc] init];
+    _mirrorContainerView.clipsToBounds = YES;
+    _mirrorContainerView.userInteractionEnabled = NO;
+    _mirrorContainerView.translatesAutoresizingMaskIntoConstraints = NO;
+    _mirrorMaskView = [[UIImageView alloc] init];
+    _mirrorContainerView.maskView = _mirrorMaskView;
+    [self addSubview:_mirrorContainerView];
+
+    _mirrorReflectionImageView = [[UIImageView alloc] init];
+    _mirrorReflectionImageView.contentMode = UIViewContentModeScaleAspectFill;
+    _mirrorReflectionImageView.clipsToBounds = YES;
+    _mirrorReflectionImageView.alpha = 0.36;
+    _mirrorReflectionImageView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_mirrorContainerView addSubview:_mirrorReflectionImageView];
+
+    _ambientGlowImageView = [[UIImageView alloc] init];
+    _ambientGlowImageView.contentMode = UIViewContentModeScaleToFill;
+    _ambientGlowImageView.userInteractionEnabled = NO;
+    _ambientGlowImageView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_ambientGlowImageView];
+
+    _screenView = [[UIView alloc] init];
+    _screenView.layer.cornerRadius = 10.0;
+    _screenView.layer.borderWidth = 1.5;
+    _screenView.clipsToBounds = YES;
+    _screenView.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_screenView];
+
+    // Header bar (26pt, matching IPodScreenView)
+    _headerBar = [[UIView alloc] init];
+    _headerBar.translatesAutoresizingMaskIntoConstraints = NO;
+    [_screenView addSubview:_headerBar];
+
+    _headerSubtleTint = [CAGradientLayer layer];
+    [_headerBar.layer insertSublayer:_headerSubtleTint atIndex:0];
+
+    _headerSeparator = [[UIView alloc] init];
+    _headerSeparator.translatesAutoresizingMaskIntoConstraints = NO;
+    [_headerBar addSubview:_headerSeparator];
+
+    _headerLeftLabel = [[UILabel alloc] init];
+    _headerLeftLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    _headerLeftLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_headerBar addSubview:_headerLeftLabel];
+
+    _playStateView = [[LockPodPlayStateView alloc] init];
+    _playStateView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_headerBar addSubview:_playStateView];
+
+    _wifiView = [[LockPodWiFiView alloc] init];
+    _wifiView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_headerBar addSubview:_wifiView];
+
+    _batteryView = [[LockPodCircularBatteryView alloc] init];
+    _batteryView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_headerBar addSubview:_batteryView];
+
+    // Main Clock & Date
+    _clockLabel = [[UILabel alloc] init];
+    _clockLabel.font = [UIFont monospacedDigitSystemFontOfSize:46.0 weight:UIFontWeightLight];
+    _clockLabel.textAlignment = NSTextAlignmentCenter;
+    _clockLabel.adjustsFontSizeToFitWidth = YES;
+    _clockLabel.minimumScaleFactor = 0.7;
+    _clockLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_screenView addSubview:_clockLabel];
+
+    _dateLabel = [[UILabel alloc] init];
+    _dateLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+    _dateLabel.textAlignment = NSTextAlignmentCenter;
+    _dateLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_screenView addSubview:_dateLabel];
+
+    // Compact Now Playing Widget
+    _mediaCardView = [[UIView alloc] init];
+    _mediaCardView.layer.cornerRadius = 9.0;
+    _mediaCardView.layer.borderWidth = 0.8;
+    _mediaCardView.hidden = YES;
+    _mediaCardView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_screenView addSubview:_mediaCardView];
+
+    _artworkImageView = [[UIImageView alloc] init];
+    _artworkImageView.contentMode = UIViewContentModeScaleAspectFill;
+    _artworkImageView.clipsToBounds = YES;
+    _artworkImageView.layer.cornerRadius = 5.0;
+    _artworkImageView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_mediaCardView addSubview:_artworkImageView];
+
+    _trackTitleLabel = [[UILabel alloc] init];
+    _trackTitleLabel.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightBold];
+    _trackTitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _trackTitleLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_mediaCardView addSubview:_trackTitleLabel];
+
+    _trackArtistLabel = [[UILabel alloc] init];
+    _trackArtistLabel.font = [UIFont systemFontOfSize:11.0 weight:UIFontWeightMedium];
+    _trackArtistLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    _trackArtistLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_mediaCardView addSubview:_trackArtistLabel];
+
+    _mediaProgressTrack = [[UIView alloc] init];
+    _mediaProgressTrack.layer.cornerRadius = 1.5;
+    _mediaProgressTrack.clipsToBounds = YES;
+    _mediaProgressTrack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_mediaCardView addSubview:_mediaProgressTrack];
+
+    _mediaProgressFill = [[UIView alloc] init];
+    _mediaProgressFill.layer.cornerRadius = 1.5;
+    _mediaProgressFill.translatesAutoresizingMaskIntoConstraints = NO;
+    [_mediaProgressTrack addSubview:_mediaProgressFill];
+
+    _mediaProgressFillWidthConstraint = [_mediaProgressFill.widthAnchor constraintEqualToConstant:0];
+
+    // Unlock Gauge at bottom of LCD
+    _unlockPromptContainer = [[UIView alloc] init];
+    _unlockPromptContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    [_screenView addSubview:_unlockPromptContainer];
+
+    _unlockHintLabel = [[UILabel alloc] init];
+    _unlockHintLabel.text = @"Putar wheel untuk buka iPod";
+    _unlockHintLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
+    _unlockHintLabel.textAlignment = NSTextAlignmentCenter;
+    _unlockHintLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_unlockPromptContainer addSubview:_unlockHintLabel];
+
+    _unlockBarTrack = [[UIView alloc] init];
+    _unlockBarTrack.layer.cornerRadius = 4.0;
+    _unlockBarTrack.clipsToBounds = YES;
+    _unlockBarTrack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_unlockPromptContainer addSubview:_unlockBarTrack];
+
+    _unlockBarFill = [[UIView alloc] init];
+    _unlockBarFill.layer.cornerRadius = 4.0;
+    _unlockBarFill.clipsToBounds = YES;
+    _unlockBarFill.translatesAutoresizingMaskIntoConstraints = NO;
+    [_unlockBarTrack addSubview:_unlockBarFill];
+
+    _unlockBarGradient = [CAGradientLayer layer];
+    _unlockBarGradient.startPoint = CGPointMake(0, 0.5);
+    _unlockBarGradient.endPoint = CGPointMake(1, 0.5);
+    [_unlockBarFill.layer insertSublayer:_unlockBarGradient atIndex:0];
+
+    _unlockBarFillWidthConstraint = [_unlockBarFill.widthAnchor constraintEqualToConstant:0];
+
+    _clickWheel = [[LockPodWheelView alloc] init];
+    _clickWheel.delegate = self;
+    _clickWheel.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_clickWheel];
+
+    _screenTopConstraint = [_screenView.topAnchor constraintEqualToAnchor:self.topAnchor constant:12];
+    _screenHeightConstraint = [_screenView.heightAnchor constraintEqualToAnchor:_screenView.widthAnchor multiplier:0.83];
+    _wheelBottomConstraint = [_clickWheel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-50];
+
+    [NSLayoutConstraint activateConstraints:@[
+        _screenTopConstraint,
+        [_screenView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
+        [_screenView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
+        _screenHeightConstraint,
+
+        [_ambientGlowImageView.topAnchor constraintEqualToAnchor:self.topAnchor],
+        [_ambientGlowImageView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
+        [_ambientGlowImageView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [_ambientGlowImageView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+
+        [_mirrorContainerView.topAnchor constraintEqualToAnchor:_screenView.bottomAnchor constant:-36],
+        [_mirrorContainerView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor],
+        [_mirrorContainerView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor],
+        [_mirrorContainerView.bottomAnchor constraintEqualToAnchor:_clickWheel.centerYAnchor constant:14],
+
+        [_mirrorReflectionImageView.topAnchor constraintEqualToAnchor:_mirrorContainerView.topAnchor constant:-16],
+        [_mirrorReflectionImageView.leadingAnchor constraintEqualToAnchor:_mirrorContainerView.leadingAnchor],
+        [_mirrorReflectionImageView.trailingAnchor constraintEqualToAnchor:_mirrorContainerView.trailingAnchor],
+        [_mirrorReflectionImageView.bottomAnchor constraintEqualToAnchor:_mirrorContainerView.bottomAnchor],
+
+        _wheelBottomConstraint,
+        [_clickWheel.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+        [_clickWheel.widthAnchor constraintEqualToAnchor:self.widthAnchor multiplier:0.70],
+        [_clickWheel.heightAnchor constraintEqualToAnchor:_clickWheel.widthAnchor],
+
+        [_headerBar.topAnchor constraintEqualToAnchor:_screenView.topAnchor],
+        [_headerBar.leadingAnchor constraintEqualToAnchor:_screenView.leadingAnchor],
+        [_headerBar.trailingAnchor constraintEqualToAnchor:_screenView.trailingAnchor],
+        [_headerBar.heightAnchor constraintEqualToConstant:26],
+
+        [_headerSeparator.bottomAnchor constraintEqualToAnchor:_headerBar.bottomAnchor],
+        [_headerSeparator.leadingAnchor constraintEqualToAnchor:_headerBar.leadingAnchor],
+        [_headerSeparator.trailingAnchor constraintEqualToAnchor:_headerBar.trailingAnchor],
+        [_headerSeparator.heightAnchor constraintEqualToConstant:0.6],
+
+        [_headerLeftLabel.leadingAnchor constraintEqualToAnchor:_headerBar.leadingAnchor constant:10],
+        [_headerLeftLabel.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
+
+        [_batteryView.trailingAnchor constraintEqualToAnchor:_headerBar.trailingAnchor constant:-9],
+        [_batteryView.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
+        [_batteryView.widthAnchor constraintEqualToConstant:15],
+        [_batteryView.heightAnchor constraintEqualToConstant:15],
+
+        [_wifiView.trailingAnchor constraintEqualToAnchor:_batteryView.leadingAnchor constant:-5],
+        [_wifiView.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
+        [_wifiView.widthAnchor constraintEqualToConstant:14],
+        [_wifiView.heightAnchor constraintEqualToConstant:11],
+
+        [_playStateView.trailingAnchor constraintEqualToAnchor:_wifiView.leadingAnchor constant:-5],
+        [_playStateView.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
+        [_playStateView.widthAnchor constraintEqualToConstant:11],
+        [_playStateView.heightAnchor constraintEqualToConstant:11],
+
+        [_clockLabel.topAnchor constraintEqualToAnchor:_headerBar.bottomAnchor constant:16],
+        [_clockLabel.leadingAnchor constraintEqualToAnchor:_screenView.leadingAnchor constant:16],
+        [_clockLabel.trailingAnchor constraintEqualToAnchor:_screenView.trailingAnchor constant:-16],
+
+        [_dateLabel.topAnchor constraintEqualToAnchor:_clockLabel.bottomAnchor constant:1],
+        [_dateLabel.leadingAnchor constraintEqualToAnchor:_screenView.leadingAnchor constant:16],
+        [_dateLabel.trailingAnchor constraintEqualToAnchor:_screenView.trailingAnchor constant:-16],
+
+        [_mediaCardView.topAnchor constraintEqualToAnchor:_dateLabel.bottomAnchor constant:14],
+        [_mediaCardView.leadingAnchor constraintEqualToAnchor:_screenView.leadingAnchor constant:14],
+        [_mediaCardView.trailingAnchor constraintEqualToAnchor:_screenView.trailingAnchor constant:-14],
+        [_mediaCardView.heightAnchor constraintEqualToConstant:62],
+
+        [_artworkImageView.leadingAnchor constraintEqualToAnchor:_mediaCardView.leadingAnchor constant:7],
+        [_artworkImageView.centerYAnchor constraintEqualToAnchor:_mediaCardView.centerYAnchor],
+        [_artworkImageView.widthAnchor constraintEqualToConstant:48],
+        [_artworkImageView.heightAnchor constraintEqualToConstant:48],
+
+        [_trackTitleLabel.topAnchor constraintEqualToAnchor:_artworkImageView.topAnchor constant:2],
+        [_trackTitleLabel.leadingAnchor constraintEqualToAnchor:_artworkImageView.trailingAnchor constant:10],
+        [_trackTitleLabel.trailingAnchor constraintEqualToAnchor:_mediaCardView.trailingAnchor constant:-10],
+
+        [_trackArtistLabel.topAnchor constraintEqualToAnchor:_trackTitleLabel.bottomAnchor constant:2],
+        [_trackArtistLabel.leadingAnchor constraintEqualToAnchor:_trackTitleLabel.leadingAnchor],
+        [_trackArtistLabel.trailingAnchor constraintEqualToAnchor:_trackTitleLabel.trailingAnchor],
+
+        [_mediaProgressTrack.bottomAnchor constraintEqualToAnchor:_artworkImageView.bottomAnchor constant:-2],
+        [_mediaProgressTrack.leadingAnchor constraintEqualToAnchor:_trackTitleLabel.leadingAnchor],
+        [_mediaProgressTrack.trailingAnchor constraintEqualToAnchor:_trackTitleLabel.trailingAnchor],
+        [_mediaProgressTrack.heightAnchor constraintEqualToConstant:3],
+
+        [_mediaProgressFill.topAnchor constraintEqualToAnchor:_mediaProgressTrack.topAnchor],
+        [_mediaProgressFill.bottomAnchor constraintEqualToAnchor:_mediaProgressTrack.bottomAnchor],
+        [_mediaProgressFill.leadingAnchor constraintEqualToAnchor:_mediaProgressTrack.leadingAnchor],
+        _mediaProgressFillWidthConstraint,
+
+        [_unlockPromptContainer.bottomAnchor constraintEqualToAnchor:_screenView.bottomAnchor constant:-12],
+        [_unlockPromptContainer.leadingAnchor constraintEqualToAnchor:_screenView.leadingAnchor constant:16],
+        [_unlockPromptContainer.trailingAnchor constraintEqualToAnchor:_screenView.trailingAnchor constant:-16],
+
+        [_unlockHintLabel.topAnchor constraintEqualToAnchor:_unlockPromptContainer.topAnchor],
+        [_unlockHintLabel.leadingAnchor constraintEqualToAnchor:_unlockPromptContainer.leadingAnchor],
+        [_unlockHintLabel.trailingAnchor constraintEqualToAnchor:_unlockPromptContainer.trailingAnchor],
+
+        [_unlockBarTrack.topAnchor constraintEqualToAnchor:_unlockHintLabel.bottomAnchor constant:5],
+        [_unlockBarTrack.leadingAnchor constraintEqualToAnchor:_unlockPromptContainer.leadingAnchor],
+        [_unlockBarTrack.trailingAnchor constraintEqualToAnchor:_unlockPromptContainer.trailingAnchor],
+        [_unlockBarTrack.bottomAnchor constraintEqualToAnchor:_unlockPromptContainer.bottomAnchor],
+        [_unlockBarTrack.heightAnchor constraintEqualToConstant:8],
+
+        [_unlockBarFill.topAnchor constraintEqualToAnchor:_unlockBarTrack.topAnchor],
+        [_unlockBarFill.bottomAnchor constraintEqualToAnchor:_unlockBarTrack.bottomAnchor],
+        [_unlockBarFill.leadingAnchor constraintEqualToAnchor:_unlockBarTrack.leadingAnchor],
+        _unlockBarFillWidthConstraint
+    ]];
+}
+
+- (void)registerNotifications {
+    [[UIDevice currentDevice] setBatteryMonitoringEnabled:YES];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(updateBatteryStatus) name:UIDeviceBatteryLevelDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(updateBatteryStatus) name:UIDeviceBatteryStateDidChangeNotification object:nil];
+
+    void *mr = LockPodMediaRemoteHandle();
+    if (mr) {
+        MRRegisterFn regFn = (MRRegisterFn)dlsym(mr, "MRMediaRemoteRegisterForNowPlayingNotifications");
+        if (regFn) {
+            regFn(dispatch_get_main_queue());
+        }
+    }
+    NSString *infoNotif = LockPodMRKey("kMRMediaRemoteNowPlayingInfoDidChangeNotification", @"kMRMediaRemoteNowPlayingInfoDidChangeNotification");
+    NSString *playNotif = LockPodMRKey("kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification", @"kMRMediaRemoteNowPlayingApplicationIsPlayingDidChangeNotification");
+    [nc addObserver:self selector:@selector(refreshNowPlayingMedia) name:infoNotif object:nil];
+    [nc addObserver:self selector:@selector(refreshNowPlayingMedia) name:playNotif object:nil];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w <= 1.0 || h <= 1.0) return;
+
+    CGFloat topPad = 12.0;
+    if (@available(iOS 11.0, *)) {
+        topPad = MAX(12.0, self.safeAreaInsets.top + 4.0);
+    }
+    _screenTopConstraint.constant = topPad;
+    if (h <= 570.0) {
+        _wheelBottomConstraint.constant = -24.0;
+    } else {
+        _wheelBottomConstraint.constant = -50.0;
+    }
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _bodyGradient.frame = self.bounds;
+    _headerSubtleTint.frame = _headerBar.bounds;
+    _unlockBarGradient.frame = _unlockBarFill.bounds;
+    [CATransaction commit];
+
+    if (!CGSizeEqualToSize(_ambientGlowImageView.bounds.size, CGSizeZero) &&
+        !CGSizeEqualToSize(_ambientGlowImageView.bounds.size, _lastGlowSize) &&
+        !CGRectIsEmpty(_screenView.frame)) {
+        _lastGlowSize = _ambientGlowImageView.bounds.size;
+        _ambientGlowImageView.image = [self makeSmoothLcdAmbientImage:_lastGlowSize lcdRect:_screenView.frame];
+    }
+
+    if (!CGSizeEqualToSize(_mirrorContainerView.bounds.size, CGSizeZero) &&
+        !CGSizeEqualToSize(_mirrorContainerView.bounds.size, _lastMirrorSize)) {
+        _lastMirrorSize = _mirrorContainerView.bounds.size;
+        _mirrorMaskView.frame = _mirrorContainerView.bounds;
+        _mirrorMaskView.image = [self makeMirrorFadeMask:_lastMirrorSize];
+    }
+}
+
+- (void)activateOnLockScreen {
+    _isUnlocking = NO;
+    [_clickWheel setUnlockProgress:0.0 animated:NO];
+    [self updateUnlockBarProgress:0.0];
+    [self reloadThemeAndMedia];
+    [self startClockTimer];
+}
+
+- (void)deactivateFromLockScreen {
+    [_tickTimer invalidate];
+    _tickTimer = nil;
+    _isUnlocking = NO;
+    [_clickWheel setUnlockProgress:0.0 animated:NO];
+    [self updateUnlockBarProgress:0.0];
+}
+
+- (void)startClockTimer {
+    [_tickTimer invalidate];
+    __weak typeof(self) weakSelf = self;
+    _tickTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer * _Nonnull timer) {
+        [weakSelf updateClockAndProgress];
+    }];
+    [self updateClockAndProgress];
+}
+
+- (void)reloadThemeAndMedia {
+    _theme = LockPodCurrentTheme(&_isAmbientGlowEnabled);
+    [self applyTheme];
+    [self updateClockAndProgress];
+    [self updateBatteryStatus];
+    [self updateWiFiStatus];
+    [self refreshNowPlayingMedia];
+}
+
+- (void)applyTheme {
+    BOOL isObsidian = (_theme == LockPodThemeObsidian);
+    [_clickWheel applyTheme:_theme];
+
+    switch (_theme) {
+        case LockPodThemeSandstone:
+            _bodyGradient.colors = @[
+                (id)[UIColor colorWithRed:0.90 green:0.85 blue:0.76 alpha:1.0].CGColor,
+                (id)[UIColor colorWithRed:0.80 green:0.74 blue:0.63 alpha:1.0].CGColor
+            ];
+            _screenView.layer.borderColor = [LockPodHighlightTop(_theme) colorWithAlphaComponent:0.25].CGColor;
+            _headerSubtleTint.colors = @[
+                (id)[UIColor colorWithRed:0.93 green:0.89 blue:0.79 alpha:0.9].CGColor,
+                (id)[UIColor colorWithRed:0.96 green:0.92 blue:0.83 alpha:0.6].CGColor
+            ];
+            _headerSeparator.backgroundColor = [LockPodHighlightTop(_theme) colorWithAlphaComponent:0.16];
+            _mediaCardView.backgroundColor = [LockPodHighlightTop(_theme) colorWithAlphaComponent:0.10];
+            _mediaCardView.layer.borderColor = [LockPodHighlightTop(_theme) colorWithAlphaComponent:0.18].CGColor;
+            _unlockBarTrack.backgroundColor = [LockPodHighlightTop(_theme) colorWithAlphaComponent:0.14];
+            _mediaProgressTrack.backgroundColor = [LockPodHighlightTop(_theme) colorWithAlphaComponent:0.18];
+            break;
+        case LockPodThemeGlacier:
+            _bodyGradient.colors = @[
+                (id)[UIColor colorWithRed:0.865 green:0.870 blue:0.880 alpha:1.0].CGColor,
+                (id)[UIColor colorWithRed:0.805 green:0.812 blue:0.825 alpha:1.0].CGColor
+            ];
+            _screenView.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.12].CGColor;
+            _headerSubtleTint.colors = @[
+                (id)[UIColor colorWithWhite:0.92 alpha:0.9].CGColor,
+                (id)[UIColor colorWithWhite:0.96 alpha:0.6].CGColor
+            ];
+            _headerSeparator.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.09];
+            _mediaCardView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.05];
+            _mediaCardView.layer.borderColor = [UIColor colorWithWhite:0.0 alpha:0.08].CGColor;
+            _unlockBarTrack.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.08];
+            _mediaProgressTrack.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.12];
+            break;
+        case LockPodThemeObsidian:
+        default:
+            _bodyGradient.colors = @[
+                (id)[UIColor colorWithRed:0.225 green:0.225 blue:0.250 alpha:1.0].CGColor,
+                (id)[UIColor colorWithRed:0.175 green:0.175 blue:0.200 alpha:1.0].CGColor
+            ];
+            _screenView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.14].CGColor;
+            _headerSubtleTint.colors = @[
+                (id)[UIColor colorWithWhite:1.0 alpha:0.06].CGColor,
+                (id)[UIColor colorWithWhite:1.0 alpha:0.01].CGColor
+            ];
+            _headerSeparator.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+            _mediaCardView.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+            _mediaCardView.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+            _unlockBarTrack.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+            _mediaProgressTrack.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+            break;
+    }
+
+    _screenView.backgroundColor = LockPodScreenBg(_theme);
+    UIColor *pri = LockPodPrimaryText(_theme);
+    UIColor *sec = LockPodSecondaryText(_theme);
+
+    _headerLeftLabel.textColor = pri;
+    _clockLabel.textColor = pri;
+    _dateLabel.textColor = sec;
+    _trackTitleLabel.textColor = pri;
+    _trackArtistLabel.textColor = sec;
+    _unlockHintLabel.textColor = sec;
+    _mediaProgressFill.backgroundColor = LockPodHighlightTop(_theme);
+
+    _unlockBarGradient.colors = @[
+        (id)LockPodHighlightTop(_theme).CGColor,
+        (id)LockPodHighlightBottom(_theme).CGColor
+    ];
+
+    UIColor *statusIcon = isObsidian ? [UIColor whiteColor] : pri;
+    _playStateView.iconColor = statusIcon;
+    _wifiView.iconColor = statusIcon;
+    UIColor *trackCol = isObsidian ? [UIColor colorWithWhite:1.0 alpha:0.24] : [pri colorWithAlphaComponent:0.20];
+    [_batteryView applyColorsTrack:trackCol ring:statusIcon text:statusIcon];
+
+    [self updateGlowAppearance];
+}
+
+- (void)updateGlowAppearance {
+    if (!_isAmbientGlowEnabled) {
+        _ambientGlowImageView.alpha = 0.0;
+        _mirrorContainerView.alpha = 0.0;
+        return;
+    }
+    BOOL isObsidian = (_theme == LockPodThemeObsidian);
+    UIColor *glowColor = [self extractDominantColor:_currentArtwork] ?: LockPodHighlightTop(_theme);
+    _ambientGlowImageView.tintColor = glowColor;
+    _ambientGlowImageView.alpha = isObsidian ? 0.80 : 0.48;
+    _mirrorContainerView.alpha = isObsidian ? 0.90 : 0.55;
+    _mirrorReflectionImageView.image = _currentArtwork;
+}
+
+- (void)updateClockAndProgress {
+    NSDate *now = [NSDate date];
+    _clockLabel.text = [_timeFormatter stringFromDate:now];
+    _dateLabel.text = [_dateFormatter stringFromDate:now];
+    _headerLeftLabel.text = [_headerDateFormatter stringFromDate:now];
+
+    if (_hasActiveMedia && _trackDuration > 0.0 && _mediaProgressTrack.bounds.size.width > 1.0) {
+        double elapsed = _trackBaseElapsed;
+        if (_isMediaPlaying && _trackPlaybackRate > 0.0 && _trackTimestamp) {
+            elapsed += [[NSDate date] timeIntervalSinceDate:_trackTimestamp] * _trackPlaybackRate;
+        }
+        double ratio = MIN(MAX(elapsed / _trackDuration, 0.0), 1.0);
+        _mediaProgressFillWidthConstraint.constant = _mediaProgressTrack.bounds.size.width * ratio;
+    }
+}
+
+- (void)updateBatteryStatus {
+    float raw = [UIDevice currentDevice].batteryLevel;
+    double level = (raw >= 0.0f) ? (double)raw : 0.85;
+    [_batteryView setBatteryLevel:level animated:YES];
+}
+
+- (void)updateWiFiStatus {
+    BOOL wifiInterfaceUp = [self isWiFiInterfaceActive];
+    if (!wifiInterfaceUp) {
+        _wifiView.wifiState = LockPodWiFiStateOff;
+        return;
+    }
+    SCNetworkReachabilityRef reach = SCNetworkReachabilityCreateWithName(NULL, "apple.com");
+    if (!reach) {
+        _wifiView.wifiState = LockPodWiFiStateConnected;
+        return;
+    }
+    SCNetworkReachabilityFlags flags = 0;
+    BOOL ok = SCNetworkReachabilityGetFlags(reach, &flags);
+    CFRelease(reach);
+    BOOL reachable = ok && ((flags & kSCNetworkReachabilityFlagsReachable) != 0);
+    BOOL needsConn = (flags & kSCNetworkReachabilityFlagsConnectionRequired) != 0;
+    _wifiView.wifiState = (reachable && !needsConn) ? LockPodWiFiStateConnected : LockPodWiFiStateNoInternet;
+}
+
+- (BOOL)isWiFiInterfaceActive {
+    struct ifaddrs *addrs = NULL;
+    if (getifaddrs(&addrs) != 0 || !addrs) return NO;
+    BOOL active = NO;
+    for (struct ifaddrs *cur = addrs; cur != NULL; cur = cur->ifa_next) {
+        if (!cur->ifa_name || !cur->ifa_addr) continue;
+        if (strcmp(cur->ifa_name, "en0") == 0 && (cur->ifa_flags & IFF_UP) && (cur->ifa_flags & IFF_RUNNING)) {
+            if (cur->ifa_addr->sa_family == AF_INET || cur->ifa_addr->sa_family == AF_INET6) {
+                active = YES;
+                break;
+            }
+        }
+    }
+    freeifaddrs(addrs);
+    return active;
+}
+
+- (void)refreshNowPlayingMedia {
+    void *mr = LockPodMediaRemoteHandle();
+    if (!mr) return;
+    MRGetNowPlayingInfoFn getInfo = (MRGetNowPlayingInfoFn)dlsym(mr, "MRMediaRemoteGetNowPlayingInfo");
+    MRGetIsPlayingFn getPlaying = (MRGetIsPlayingFn)dlsym(mr, "MRMediaRemoteGetNowPlayingApplicationIsPlaying");
+    if (!getInfo) return;
+
+    __weak typeof(self) weakSelf = self;
+    if (getPlaying) {
+        getPlaying(dispatch_get_main_queue(), ^(Boolean isPlaying) {
+            LockPodLockScreenView *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf->_isMediaPlaying = (isPlaying != 0);
+            strongSelf->_playStateView.isPlayingState = strongSelf->_isMediaPlaying;
+        });
+    }
+
+    getInfo(dispatch_get_main_queue(), ^(CFDictionaryRef infoRef) {
+        LockPodLockScreenView *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        NSDictionary *info = (__bridge NSDictionary *)infoRef;
+        NSString *title = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoTitle", @"kMRMediaRemoteNowPlayingInfoTitle")];
+        if (!title || title.length == 0) {
+            strongSelf->_hasActiveMedia = NO;
+            strongSelf->_mediaCardView.hidden = YES;
+            strongSelf->_playStateView.hasActiveMedia = NO;
+            strongSelf->_currentArtwork = nil;
+            [strongSelf updateGlowAppearance];
+            return;
+        }
+
+        NSString *artist = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoArtist", @"kMRMediaRemoteNowPlayingInfoArtist")];
+        NSData *artData = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoArtworkData", @"kMRMediaRemoteNowPlayingInfoArtworkData")];
+        NSNumber *durNum = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoDuration", @"kMRMediaRemoteNowPlayingInfoDuration")];
+        NSNumber *elapsedNum = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoElapsedTime", @"kMRMediaRemoteNowPlayingInfoElapsedTime")];
+        NSNumber *rateNum = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoPlaybackRate", @"kMRMediaRemoteNowPlayingInfoPlaybackRate")];
+        NSDate *ts = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoTimestamp", @"kMRMediaRemoteNowPlayingInfoTimestamp")];
+
+        strongSelf->_hasActiveMedia = YES;
+        strongSelf->_mediaCardView.hidden = NO;
+        strongSelf->_playStateView.hasActiveMedia = YES;
+        strongSelf->_trackTitleLabel.text = title;
+        strongSelf->_trackArtistLabel.text = (artist.length > 0) ? artist : @"iPod";
+        strongSelf->_trackDuration = durNum ? durNum.doubleValue : 0.0;
+        strongSelf->_trackBaseElapsed = elapsedNum ? elapsedNum.doubleValue : 0.0;
+        strongSelf->_trackPlaybackRate = rateNum ? rateNum.doubleValue : (strongSelf->_isMediaPlaying ? 1.0 : 0.0);
+        strongSelf->_trackTimestamp = ts;
+
+        if (strongSelf->_trackPlaybackRate > 0.01) {
+            strongSelf->_isMediaPlaying = YES;
+            strongSelf->_playStateView.isPlayingState = YES;
+        }
+
+        UIImage *artImg = artData ? [UIImage imageWithData:artData] : nil;
+        strongSelf->_currentArtwork = artImg;
+        strongSelf->_artworkImageView.image = artImg ?: [strongSelf makeDefaultArtwork];
+        [strongSelf updateGlowAppearance];
+        [strongSelf updateClockAndProgress];
+    });
+}
+
+- (void)updateUnlockBarProgress:(CGFloat)progress {
+    CGFloat w = _unlockBarTrack.bounds.size.width;
+    _unlockBarFillWidthConstraint.constant = w * MIN(MAX(progress, 0.0), 1.0);
+    if (progress >= 0.995) {
+        _unlockHintLabel.text = @"Membuka iPod...";
+        _unlockHintLabel.textColor = LockPodHighlightTop(_theme);
+    } else if (progress > 0.02) {
+        NSInteger pct = (NSInteger)llround(progress * 100.0);
+        _unlockHintLabel.text = [NSString stringWithFormat:@"Putar terus... %ld%%", (long)pct];
+        _unlockHintLabel.textColor = LockPodPrimaryText(_theme);
+    } else {
+        _unlockHintLabel.text = @"Putar wheel untuk buka iPod";
+        _unlockHintLabel.textColor = LockPodSecondaryText(_theme);
+    }
+    [self layoutIfNeeded];
+}
+
+// MARK: LockPodWheelDelegate
+
+- (void)lockPodWheelDidUpdateUnlockProgress:(CGFloat)progress {
+    [self updateUnlockBarProgress:progress];
+}
+
+- (void)lockPodWheelDidCompleteUnlock {
+    if (_isUnlocking) return;
+    _isUnlocking = YES;
+    [self updateUnlockBarProgress:1.0];
+    if (self.onUnlockRequest) {
+        self.onUnlockRequest();
+    }
+}
+
+- (void)lockPodWheelDidPressPlayPause {
+    void *mr = LockPodMediaRemoteHandle();
+    if (!mr) return;
+    MRSendCommandFn sendCmd = (MRSendCommandFn)dlsym(mr, "MRMediaRemoteSendCommand");
+    if (sendCmd) {
+        sendCmd(2, NULL); // kMRTogglePlayPause
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.18 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self refreshNowPlayingMedia];
+    });
+}
+
+- (void)lockPodWheelDidPressNext {
+    void *mr = LockPodMediaRemoteHandle();
+    if (!mr) return;
+    MRSendCommandFn sendCmd = (MRSendCommandFn)dlsym(mr, "MRMediaRemoteSendCommand");
+    if (sendCmd) {
+        sendCmd(4, NULL); // kMRNextTrack
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self refreshNowPlayingMedia];
+    });
+}
+
+- (void)lockPodWheelDidPressPrevious {
+    void *mr = LockPodMediaRemoteHandle();
+    if (!mr) return;
+    MRSendCommandFn sendCmd = (MRSendCommandFn)dlsym(mr, "MRMediaRemoteSendCommand");
+    if (sendCmd) {
+        sendCmd(5, NULL); // kMRPreviousTrack
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self refreshNowPlayingMedia];
+    });
+}
+
+// MARK: Artwork & Visual Helpers
+
+- (UIColor *)extractDominantColor:(UIImage *)image {
+    CGImageRef cgImg = image.CGImage;
+    if (!cgImg) return nil;
+    NSUInteger w = 12, h = 12;
+    uint8_t raw[12 * 12 * 4] = {0};
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(raw, w, h, 8, w * 4, cs, kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(cs);
+    if (!ctx) return nil;
+    CGContextDrawImage(ctx, CGRectMake(0, 0, w, h), cgImg);
+    CGContextRelease(ctx);
+
+    CGFloat r = 0, g = 0, b = 0;
+    CGFloat count = (CGFloat)(w * h);
+    for (size_t i = 0; i < sizeof(raw); i += 4) {
+        r += raw[i] / 255.0;
+        g += raw[i + 1] / 255.0;
+        b += raw[i + 2] / 255.0;
+    }
+    UIColor *avg = [UIColor colorWithRed:r / count green:g / count blue:b / count alpha:1.0];
+    CGFloat hue = 0, sat = 0, bri = 0, alp = 0;
+    if ([avg getHue:&hue saturation:&sat brightness:&bri alpha:&alp]) {
+        return [UIColor colorWithHue:hue saturation:MIN(0.78, MAX(sat * 1.15, 0.24)) brightness:MIN(0.92, MAX(bri * 1.18, 0.66)) alpha:1.0];
+    }
+    return avg;
+}
+
+- (UIImage *)makeDefaultArtwork {
+    CGSize s = CGSizeMake(96, 96);
+    UIGraphicsBeginImageContextWithOptions(s, NO, 0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (ctx) {
+        [LockPodHighlightTop(_theme) setFill];
+        CGContextFillRect(ctx, CGRectMake(0, 0, s.width, s.height));
+        NSDictionary *attrs = @{
+            NSFontAttributeName: [UIFont systemFontOfSize:34 weight:UIFontWeightBold],
+            NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.9]
+        };
+        [@"♫" drawAtPoint:CGPointMake(32, 26) withAttributes:attrs];
+    }
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+- (UIImage *)makeSmoothLcdAmbientImage:(CGSize)canvasSize lcdRect:(CGRect)lcdRect {
+    UIGraphicsBeginImageContextWithOptions(canvasSize, NO, 0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) { UIGraphicsEndImageContext(); return nil; }
+    UIBezierPath *haloPath = [UIBezierPath bezierPathWithRoundedRect:CGRectInset(lcdRect, 1.5, 1.5) cornerRadius:8.0];
+    const CGFloat blurs[4]  = {48.0, 26.0, 14.0, 6.0};
+    const CGFloat alphas[4] = {0.20, 0.34, 0.48, 0.38};
+    for (int i = 0; i < 4; i++) {
+        CGContextSaveGState(ctx);
+        CGContextSetShadowWithColor(ctx, CGSizeZero, blurs[i], [UIColor colorWithWhite:1.0 alpha:alphas[i]].CGColor);
+        [[UIColor whiteColor] setFill];
+        [haloPath fill];
+        CGContextRestoreGState(ctx);
+    }
+    UIImage *img = [UIGraphicsGetImageFromCurrentImageContext() imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+- (UIImage *)makeMirrorFadeMask:(CGSize)size {
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) { UIGraphicsEndImageContext(); return nil; }
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    NSArray *colors = @[
+        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.42].CGColor,
+        (id)[UIColor colorWithWhite:1.0 alpha:0.0].CGColor
+    ];
+    CGFloat locs[] = {0.0, 0.42, 1.0};
+    CGGradientRef grad = CGGradientCreateWithColors(cs, (__bridge CFArrayRef)colors, locs);
+    if (grad) {
+        CGContextDrawLinearGradient(ctx, grad, CGPointZero, CGPointMake(0, size.height), 0);
+        CGGradientRelease(grad);
+    }
+    CGColorSpaceRelease(cs);
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return img;
+}
+
+@end
+
+// MARK: - SpringBoard Unlock & Launch com.local.ipod
+
+static void LockPodUnlockAndOpenIPodApp(void) {
+    // 1. Unlock UI directly (user uses no passcode)
+    Class lsMgrCls = NSClassFromString(@"SBLockScreenManager");
+    if (lsMgrCls) {
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+        if ([lsMgrCls respondsToSelector:sharedSel]) {
+            id mgr = ((id (*)(id, SEL))objc_msgSend)(lsMgrCls, sharedSel);
+            SEL unlockSel = NSSelectorFromString(@"unlockUIFromSource:withOptions:");
+            if (mgr && [mgr respondsToSelector:unlockSel]) {
+                ((BOOL (*)(id, SEL, int, id))objc_msgSend)(mgr, unlockSel, 13, nil);
+            }
+        }
+    }
+
+    // 2. Launch com.local.ipod directly instead of landing on Home Screen
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        BOOL launched = NO;
+        UIApplication *springboardApp = [UIApplication sharedApplication];
+        SEL sbLaunchSel = NSSelectorFromString(@"launchApplicationWithIdentifier:suspended:");
+        if (springboardApp && [springboardApp respondsToSelector:sbLaunchSel]) {
+            launched = ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)(springboardApp, sbLaunchSel, @"com.local.ipod", NO);
+        }
+        if (!launched) {
+            Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+            SEL defaultWsSel = NSSelectorFromString(@"defaultWorkspace");
+            SEL openSel = NSSelectorFromString(@"openApplicationWithBundleID:");
+            if (wsClass && [wsClass respondsToSelector:defaultWsSel]) {
+                id ws = ((id (*)(id, SEL))objc_msgSend)(wsClass, defaultWsSel);
+                if (ws && [ws respondsToSelector:openSel]) {
+                    ((BOOL (*)(id, SEL, id))objc_msgSend)(ws, openSel, @"com.local.ipod");
+                }
+            }
+        }
+    });
+}
+
+// MARK: - SBDashBoardViewController Hooks (iOS 12)
+
+static const NSInteger kLockPodOverlayTag = 0x4C504F44;
+static IMP orig_dashViewDidLoad = NULL;
+static IMP orig_dashViewWillAppear = NULL;
+static IMP orig_dashViewDidDisappear = NULL;
+static IMP orig_dashViewDidLayoutSubviews = NULL;
+static IMP orig_dashSetInScreenOffMode = NULL;
+
+static LockPodLockScreenView *LockPodEnsureOverlayInDashBoard(UIViewController *dashVC) {
+    if (!dashVC || !dashVC.isViewLoaded) return nil;
+    SEL scrollSel = NSSelectorFromString(@"scrollView");
+    if ([dashVC respondsToSelector:scrollSel]) {
+        id sv = ((id (*)(id, SEL))objc_msgSend)(dashVC, scrollSel);
+        if ([sv isKindOfClass:[UIScrollView class]]) {
+            ((UIScrollView *)sv).scrollEnabled = NO;
+        }
+    }
+    UIView *hostView = dashVC.view;
+    LockPodLockScreenView *overlay = (LockPodLockScreenView *)[hostView viewWithTag:kLockPodOverlayTag];
+    if (!overlay || ![overlay isKindOfClass:[LockPodLockScreenView class]]) {
+        overlay = [[LockPodLockScreenView alloc] initWithFrame:hostView.bounds];
+        overlay.tag = kLockPodOverlayTag;
+        overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        overlay.onUnlockRequest = ^{
+            LockPodUnlockAndOpenIPodApp();
+        };
+        [hostView addSubview:overlay];
+    }
+    overlay.frame = hostView.bounds;
+    [hostView bringSubviewToFront:overlay];
+    return overlay;
+}
+
+static void hook_dashViewDidLoad(UIViewController *self, SEL _cmd) {
+    if (orig_dashViewDidLoad) {
+        ((void (*)(id, SEL))orig_dashViewDidLoad)(self, _cmd);
+    }
+    LockPodLockScreenView *overlay = LockPodEnsureOverlayInDashBoard(self);
+    [overlay activateOnLockScreen];
+}
+
+static void hook_dashViewWillAppear(UIViewController *self, SEL _cmd, BOOL animated) {
+    if (orig_dashViewWillAppear) {
+        ((void (*)(id, SEL, BOOL))orig_dashViewWillAppear)(self, _cmd, animated);
+    }
+    LockPodLockScreenView *overlay = LockPodEnsureOverlayInDashBoard(self);
+    [overlay activateOnLockScreen];
+}
+
+static void hook_dashViewDidDisappear(UIViewController *self, SEL _cmd, BOOL animated) {
+    if (orig_dashViewDidDisappear) {
+        ((void (*)(id, SEL, BOOL))orig_dashViewDidDisappear)(self, _cmd, animated);
+    }
+    LockPodLockScreenView *overlay = (LockPodLockScreenView *)[self.view viewWithTag:kLockPodOverlayTag];
+    if ([overlay isKindOfClass:[LockPodLockScreenView class]]) {
+        [overlay deactivateFromLockScreen];
+    }
+}
+
+static void hook_dashViewDidLayoutSubviews(UIViewController *self, SEL _cmd) {
+    if (orig_dashViewDidLayoutSubviews) {
+        ((void (*)(id, SEL))orig_dashViewDidLayoutSubviews)(self, _cmd);
+    }
+    UIView *overlay = [self.view viewWithTag:kLockPodOverlayTag];
+    if (overlay && self.view.subviews.lastObject != overlay) {
+        overlay.frame = self.view.bounds;
+        [self.view bringSubviewToFront:overlay];
+    }
+}
+
+static void hook_dashSetInScreenOffMode(UIViewController *self, SEL _cmd, BOOL offMode) {
+    if (orig_dashSetInScreenOffMode) {
+        ((void (*)(id, SEL, BOOL))orig_dashSetInScreenOffMode)(self, _cmd, offMode);
+    }
+    LockPodLockScreenView *overlay = (LockPodLockScreenView *)[self.view viewWithTag:kLockPodOverlayTag];
+    if (![overlay isKindOfClass:[LockPodLockScreenView class]]) return;
+    if (offMode) {
+        [overlay deactivateFromLockScreen];
+    } else {
+        [overlay activateOnLockScreen];
+    }
+}
+
+__attribute__((constructor))
+static void LockPodInit(void) {
+    @autoreleasepool {
+        Class dashCls = NSClassFromString(@"SBDashBoardViewController");
+        if (!dashCls) return;
+        LockPodHookMessage(dashCls, @selector(viewDidLoad), (IMP)hook_dashViewDidLoad, &orig_dashViewDidLoad);
+        LockPodHookMessage(dashCls, @selector(viewWillAppear:), (IMP)hook_dashViewWillAppear, &orig_dashViewWillAppear);
+        LockPodHookMessage(dashCls, @selector(viewDidDisappear:), (IMP)hook_dashViewDidDisappear, &orig_dashViewDidDisappear);
+        LockPodHookMessage(dashCls, @selector(viewDidLayoutSubviews), (IMP)hook_dashViewDidLayoutSubviews, &orig_dashViewDidLayoutSubviews);
+        SEL offModeSel = NSSelectorFromString(@"setInScreenOffMode:");
+        if (class_respondsToSelector(dashCls, offModeSel)) {
+            LockPodHookMessage(dashCls, offModeSel, (IMP)hook_dashSetInScreenOffMode, &orig_dashSetInScreenOffMode);
+        }
+    }
+}

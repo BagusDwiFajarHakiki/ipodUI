@@ -167,3 +167,41 @@ jobs:
         with:
           name: iPod-ipa
           path: iPod.ipa
+
+  build-tweak:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dpkg & ldid
+        run: brew install dpkg ldid
+
+      - name: Build LockPod SpringBoard Tweak (.dylib)
+        run: |
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          mkdir -p pkg/DEBIAN pkg/Library/MobileSubstrate/DynamicLibraries
+          cp LockPodTweak/DEBIAN/control pkg/DEBIAN/control
+          cp LockPodTweak/LockPod.plist pkg/Library/MobileSubstrate/DynamicLibraries/LockPod.plist
+
+          COMMON_FLAGS="-fobjc-arc -dynamiclib -O2 -Wall -Wno-unused-function -miphoneos-version-min=12.0 -isysroot $SDK -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore -framework AudioToolbox -framework SystemConfiguration -install_name /Library/MobileSubstrate/DynamicLibraries/LockPod.dylib"
+
+          xcrun --sdk iphoneos clang -arch arm64 $COMMON_FLAGS -o LockPod_arm64.dylib LockPodTweak/LockPod.m
+          if xcrun --sdk iphoneos clang -arch arm64e $COMMON_FLAGS -o LockPod_arm64e.dylib LockPodTweak/LockPod.m 2>/dev/null; then
+            lipo -create LockPod_arm64.dylib LockPod_arm64e.dylib -output pkg/Library/MobileSubstrate/DynamicLibraries/LockPod.dylib
+          else
+            cp LockPod_arm64.dylib pkg/Library/MobileSubstrate/DynamicLibraries/LockPod.dylib
+          fi
+
+          ldid -S pkg/Library/MobileSubstrate/DynamicLibraries/LockPod.dylib
+          chmod 0755 pkg/DEBIAN pkg/Library/MobileSubstrate/DynamicLibraries/LockPod.dylib
+          chmod 0644 pkg/DEBIAN/control pkg/Library/MobileSubstrate/DynamicLibraries/LockPod.plist
+
+      - name: Package LockPod DEB (iOS 12 Chimera/Sileo)
+        run: dpkg-deb --root-owner-group -Zgzip -b pkg LockPod.deb
+
+      - name: Upload DEB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LockPod-deb
+          path: LockPod.deb
