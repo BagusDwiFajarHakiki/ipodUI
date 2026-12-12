@@ -1815,6 +1815,18 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
     }
 
+    func clickWheelDidLongPressPlayPause() {
+        screenView.dismissBootOverlayImmediatelyIfNeeded()
+        syncAppearanceToLockPod()
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("com.local.ipod.lockScreenRequest" as CFString),
+            nil,
+            nil,
+            true
+        )
+    }
+
     func clickWheelDidPressPlayPause() {
         if isPlaying {
             togglePlayPause()
