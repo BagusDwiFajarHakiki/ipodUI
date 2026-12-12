@@ -861,7 +861,7 @@ final class IPodVideoLibrary {
             // Pass 3: fill remaining random-channel slots from shuffled discovery (prefer other channels first)
             if relatedSection.count < relatedTarget {
                 let discShuffled = discoveryItems.filter { !seenIds.contains($0.videoId) }.shuffled()
-                for item in discShuffled where !isFromFavoriteChannel($0) && !seenIds.contains(item.videoId) {
+                for item in discShuffled where !isFromFavoriteChannel(item) && !seenIds.contains(item.videoId) {
                     seenIds.insert(item.videoId)
                     relatedSection.append(item)
                     if relatedSection.count >= relatedTarget { break }
