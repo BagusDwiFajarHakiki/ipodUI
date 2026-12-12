@@ -1003,6 +1003,7 @@ static void LockPodCleanupTransitionWindow(void);
     // Big Center Clock (always shown on Lock Screen)
     UIView *_idleClockContainer;
     UIView *_clockGroupView;
+    UIView *_clockDigitsView;
     UILabel *_bigClockLabel;
     UILabel *_bigClockAccentLabel;
     CAShapeLayer *_bigClockMaskLayer;
@@ -1110,19 +1111,25 @@ static void LockPodCleanupTransitionWindow(void);
     _clockGroupView.translatesAutoresizingMaskIntoConstraints = NO;
     [_idleClockContainer addSubview:_clockGroupView];
 
+    _clockDigitsView = [[UIView alloc] init];
+    _clockDigitsView.userInteractionEnabled = NO;
+    _clockDigitsView.transform = CGAffineTransformMakeScale(0.92, 1.18);
+    _clockDigitsView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_clockGroupView addSubview:_clockDigitsView];
+
     _bigClockLabel = [[UILabel alloc] init];
-    _bigClockLabel.font = [UIFont monospacedDigitSystemFontOfSize:56.0 weight:UIFontWeightLight];
+    _bigClockLabel.font = [UIFont monospacedDigitSystemFontOfSize:62.0 weight:UIFontWeightMedium];
     _bigClockLabel.textAlignment = NSTextAlignmentCenter;
     _bigClockLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [_clockGroupView addSubview:_bigClockLabel];
+    [_clockDigitsView addSubview:_bigClockLabel];
 
     _bigClockAccentLabel = [[UILabel alloc] init];
-    _bigClockAccentLabel.font = [UIFont monospacedDigitSystemFontOfSize:56.0 weight:UIFontWeightLight];
+    _bigClockAccentLabel.font = [UIFont monospacedDigitSystemFontOfSize:62.0 weight:UIFontWeightMedium];
     _bigClockAccentLabel.textAlignment = NSTextAlignmentCenter;
     _bigClockAccentLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _bigClockMaskLayer = [CAShapeLayer layer];
     _bigClockAccentLabel.layer.mask = _bigClockMaskLayer;
-    [_clockGroupView addSubview:_bigClockAccentLabel];
+    [_clockDigitsView addSubview:_bigClockAccentLabel];
 
     _bigDateLabel = [[UILabel alloc] init];
     _bigDateLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
@@ -1135,8 +1142,8 @@ static void LockPodCleanupTransitionWindow(void);
     _clickWheel.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_clickWheel];
 
-    _screenTopConstraint = [_screenView.topAnchor constraintEqualToAnchor:self.topAnchor constant:12];
-    _wheelBottomConstraint = [_clickWheel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-50];
+    _screenTopConstraint = [_screenView.topAnchor constraintEqualToAnchor:self.topAnchor constant:14];
+    _wheelBottomConstraint = [_clickWheel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-48];
 
     NSLayoutConstraint *wifiW = [_wifiView.widthAnchor constraintEqualToConstant:14];
     wifiW.priority = UILayoutPriorityDefaultHigh;
@@ -1147,7 +1154,7 @@ static void LockPodCleanupTransitionWindow(void);
         _screenTopConstraint,
         [_screenView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
         [_screenView.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-14],
-        [_screenView.heightAnchor constraintEqualToAnchor:_screenView.widthAnchor multiplier:0.83],
+        [_screenView.heightAnchor constraintEqualToAnchor:_screenView.widthAnchor multiplier:(234.0 / 292.0)],
 
         [_ambientGlowImageView.topAnchor constraintEqualToAnchor:self.topAnchor],
         [_ambientGlowImageView.bottomAnchor constraintEqualToAnchor:self.bottomAnchor],
@@ -1191,15 +1198,20 @@ static void LockPodCleanupTransitionWindow(void);
         [_clockGroupView.trailingAnchor constraintEqualToAnchor:_idleClockContainer.trailingAnchor],
         [_clockGroupView.centerYAnchor constraintEqualToAnchor:_screenView.centerYAnchor],
 
-        [_bigClockLabel.topAnchor constraintEqualToAnchor:_clockGroupView.topAnchor],
-        [_bigClockLabel.centerXAnchor constraintEqualToAnchor:_clockGroupView.centerXAnchor],
+        [_clockDigitsView.topAnchor constraintEqualToAnchor:_clockGroupView.topAnchor],
+        [_clockDigitsView.centerXAnchor constraintEqualToAnchor:_clockGroupView.centerXAnchor],
+
+        [_bigClockLabel.topAnchor constraintEqualToAnchor:_clockDigitsView.topAnchor],
+        [_bigClockLabel.bottomAnchor constraintEqualToAnchor:_clockDigitsView.bottomAnchor],
+        [_bigClockLabel.leadingAnchor constraintEqualToAnchor:_clockDigitsView.leadingAnchor],
+        [_bigClockLabel.trailingAnchor constraintEqualToAnchor:_clockDigitsView.trailingAnchor],
 
         [_bigClockAccentLabel.topAnchor constraintEqualToAnchor:_bigClockLabel.topAnchor],
         [_bigClockAccentLabel.bottomAnchor constraintEqualToAnchor:_bigClockLabel.bottomAnchor],
         [_bigClockAccentLabel.leadingAnchor constraintEqualToAnchor:_bigClockLabel.leadingAnchor],
         [_bigClockAccentLabel.trailingAnchor constraintEqualToAnchor:_bigClockLabel.trailingAnchor],
 
-        [_bigDateLabel.topAnchor constraintEqualToAnchor:_bigClockLabel.bottomAnchor constant:-2],
+        [_bigDateLabel.topAnchor constraintEqualToAnchor:_clockDigitsView.bottomAnchor constant:4],
         [_bigDateLabel.centerXAnchor constraintEqualToAnchor:_clockGroupView.centerXAnchor],
         [_bigDateLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_clockGroupView.leadingAnchor constant:16],
         [_bigDateLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_clockGroupView.trailingAnchor constant:-16],
@@ -1233,9 +1245,19 @@ static void LockPodCleanupTransitionWindow(void);
     CGFloat h = self.bounds.size.height;
     if (w <= 1.0 || h <= 1.0) return;
 
-    // Exact match to IPodViewController constraints: screen top +12pt, clickWheel bottom -50pt
-    _screenTopConstraint.constant = 12.0;
-    _wheelBottomConstraint.constant = -50.0;
+    // Exact match to IPodViewController constraints: screen top +14pt, clickWheel bottom = -15% width (48pt on 320pt)
+    _screenTopConstraint.constant = 14.0;
+    _wheelBottomConstraint.constant = -(w * 0.15);
+
+    CGFloat lcdW = MAX(220.0, w - 28.0);
+    CGFloat targetClockPt = round(MIN(MAX(lcdW * 0.212, 58.0), 76.0));
+    if (fabs(_bigClockLabel.font.pointSize - targetClockPt) > 0.5) {
+        UIFont *clockFont = [UIFont monospacedDigitSystemFontOfSize:targetClockPt weight:UIFontWeightMedium];
+        _bigClockLabel.font = clockFont;
+        _bigClockAccentLabel.font = clockFont;
+        CGFloat targetDatePt = MIN(MAX(round(lcdW * 0.046 * 2.0) / 2.0, 13.5), 16.0);
+        _bigDateLabel.font = [UIFont systemFontOfSize:targetDatePt weight:UIFontWeightMedium];
+    }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];

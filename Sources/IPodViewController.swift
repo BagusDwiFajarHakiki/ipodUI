@@ -43,6 +43,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var activeVideoSearchQuery: String?
     private var activeRadioSearchQuery: String?
     private var portraitShellConstraints: [NSLayoutConstraint] = []
+    private var clickWheelBottomConstraint: NSLayoutConstraint!
     private let videoFullscreenOverlay = IPodVideoPlayerOverlayView()
     private var isLandscapeVideoFullscreen = false
     private var isVideoAudioOnlyMode = false
@@ -283,6 +284,12 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         bodyGradient.frame = view.bounds
+        if !isLandscapeVideoFullscreen, view.bounds.width > 1 {
+            let targetBottom = -(view.bounds.width * 0.15)
+            if abs(clickWheelBottomConstraint.constant - targetBottom) > 0.25 {
+                clickWheelBottomConstraint.constant = targetBottom
+            }
+        }
 
         let glowSize = ambientGlowImageView.bounds.size
         let screenFrameInGlow = screenView.convert(screenView.bounds, to: ambientGlowImageView)
@@ -335,11 +342,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         view.addSubview(videoFullscreenOverlay)
         setupVideoFullscreenCallbacks()
 
+        clickWheelBottomConstraint = clickWheel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -48)
+
         portraitShellConstraints = [
-            screenView.topAnchor.constraint(equalTo: view.topAnchor, constant: 12),
+            screenView.topAnchor.constraint(equalTo: view.topAnchor, constant: 14),
             screenView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 14),
             screenView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
-            screenView.heightAnchor.constraint(equalTo: screenView.widthAnchor, multiplier: 0.83),
+            screenView.heightAnchor.constraint(equalTo: screenView.widthAnchor, multiplier: 234.0 / 292.0),
 
             ambientGlowImageView.topAnchor.constraint(equalTo: view.topAnchor),
             ambientGlowImageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -356,7 +365,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             mirrorReflectionImageView.trailingAnchor.constraint(equalTo: mirrorContainerView.trailingAnchor),
             mirrorReflectionImageView.bottomAnchor.constraint(equalTo: mirrorContainerView.bottomAnchor),
 
-            clickWheel.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -50),
+            clickWheelBottomConstraint,
             clickWheel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             clickWheel.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.70),
             clickWheel.heightAnchor.constraint(equalTo: clickWheel.widthAnchor)
