@@ -1035,7 +1035,7 @@ static void LockPodCleanupTransitionWindow(void);
         _timeFormatter = [[NSDateFormatter alloc] init];
         _timeFormatter.dateFormat = @"HH:mm";
         _dateFormatter = [[NSDateFormatter alloc] init];
-        _dateFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"id_ID"];
+        _dateFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US"];
         _dateFormatter.dateFormat = @"EEEE, d MMMM";
 
         [self setupUI];
@@ -1113,18 +1113,18 @@ static void LockPodCleanupTransitionWindow(void);
 
     _clockDigitsView = [[UIView alloc] init];
     _clockDigitsView.userInteractionEnabled = NO;
-    _clockDigitsView.transform = CGAffineTransformMakeScale(0.92, 1.18);
+    _clockDigitsView.transform = CGAffineTransformMakeScale(1.04, 1.16);
     _clockDigitsView.translatesAutoresizingMaskIntoConstraints = NO;
     [_clockGroupView addSubview:_clockDigitsView];
 
     _bigClockLabel = [[UILabel alloc] init];
-    _bigClockLabel.font = [UIFont monospacedDigitSystemFontOfSize:62.0 weight:UIFontWeightMedium];
+    _bigClockLabel.font = [UIFont monospacedDigitSystemFontOfSize:64.0 weight:UIFontWeightMedium];
     _bigClockLabel.textAlignment = NSTextAlignmentCenter;
     _bigClockLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_clockDigitsView addSubview:_bigClockLabel];
 
     _bigClockAccentLabel = [[UILabel alloc] init];
-    _bigClockAccentLabel.font = [UIFont monospacedDigitSystemFontOfSize:62.0 weight:UIFontWeightMedium];
+    _bigClockAccentLabel.font = [UIFont monospacedDigitSystemFontOfSize:64.0 weight:UIFontWeightMedium];
     _bigClockAccentLabel.textAlignment = NSTextAlignmentCenter;
     _bigClockAccentLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _bigClockMaskLayer = [CAShapeLayer layer];
@@ -1250,7 +1250,7 @@ static void LockPodCleanupTransitionWindow(void);
     _wheelBottomConstraint.constant = -(w * 0.15);
 
     CGFloat lcdW = MAX(220.0, w - 28.0);
-    CGFloat targetClockPt = round(MIN(MAX(lcdW * 0.212, 58.0), 76.0));
+    CGFloat targetClockPt = round(MIN(MAX(lcdW * 0.220, 60.0), 78.0));
     if (fabs(_bigClockLabel.font.pointSize - targetClockPt) > 0.5) {
         UIFont *clockFont = [UIFont monospacedDigitSystemFontOfSize:targetClockPt weight:UIFontWeightMedium];
         _bigClockLabel.font = clockFont;

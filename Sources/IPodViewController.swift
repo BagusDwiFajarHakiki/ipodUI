@@ -759,7 +759,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private func presentVideoSearchPopup() {
         screenView.presentLCDTextInputModal(
             title: "Search Videos",
-            message: "Judul video atau nama channel",
+            message: "Video title or channel name",
             placeholder: "",
             confirmTitle: "Search",
             cancelTitle: "Cancel",
@@ -1062,7 +1062,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 showStreamingRefresh: true,
                 showTrailingRefresh: true,
                 searchQuery: activeVideoSearchQuery,
-                searchSubtitle: "Judul video atau channel",
+                searchSubtitle: "Video title or channel name",
                 refreshSubtitle: isSearching ? "Reload video results" : "Reload video recommendations",
                 emptyTitle: "No Videos",
                 emptySubtitle: "Tap Refresh or Search",
@@ -2206,7 +2206,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             }
 
         case .downloading:
-            primaryAction = IPodLCDModalAction(title: "Batalkan", style: .primary, iconKind: .cancelDownload) { [weak self] _ in
+            primaryAction = IPodLCDModalAction(title: "Cancel", style: .primary, iconKind: .cancelDownload) { [weak self] _ in
                 guard let self = self else { return }
                 self.screenView.setNowPlayingArtworkPressed(false, animated: true)
                 self.handleNowPlayingDownloadAction()
@@ -2217,11 +2217,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             }
 
         case .downloaded:
-            primaryAction = IPodLCDModalAction(title: "Hapus File", style: .primary, iconKind: .trash) { [weak self] _ in
+            primaryAction = IPodLCDModalAction(title: "Delete File", style: .primary, iconKind: .trash) { [weak self] _ in
                 guard let self = self else { return }
                 self.handleNowPlayingArtworkDeleteRequest(for: track)
             }
-            deleteAction = IPodLCDModalAction(title: "Hapus Lagu", style: .destructive, iconKind: .trash) { [weak self] _ in
+            deleteAction = IPodLCDModalAction(title: "Delete Song", style: .destructive, iconKind: .trash) { [weak self] _ in
                 guard let self = self else { return }
                 self.screenView.shatterNowPlayingArtwork(keepHiddenForTrackChange: true) {
                     _ = IPodStreamingLibrary.shared.removeStreamingTrack(track)
@@ -2276,11 +2276,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         haptic.impactOccurred()
 
         screenView.presentLCDConfirmModal(
-            title: "Mode Audio Only?",
-            message: "Putar audio saja agar hemat kuota & layar bisa mati?",
+            title: "Audio Only Mode?",
+            message: "Play audio only to save data & let screen turn off?",
             confirmTitle: "Audio Only",
             isDestructive: false,
-            cancelTitle: "Batal",
+            cancelTitle: "Cancel",
             showButtons: false,
             hintText: nil,
             onCancel: nil,
@@ -2297,9 +2297,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         screenView.presentLCDListPickerModal(
             title: "Audio Only Mode",
             message: nil,
-            items: ["Kembali ke Video", "Hapus Video"],
+            items: ["Back to Video", "Delete Video"],
             secondaryTitle: nil,
-            cancelTitle: "Batal",
+            cancelTitle: "Cancel",
             showButtons: false,
             hintText: nil,
             onCancel: nil,
@@ -2732,7 +2732,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     self.startAVPlayer(with: playbackURL, userAgent: playbackUA, track: updatedTrack, resumeFromSeconds: resumeFromSeconds)
                 case .failed(let reason):
                     self.screenView.setVideoBuffering(false)
-                    self.screenView.showStatusBanner("Video gagal: \(reason)")
+                    self.screenView.showStatusBanner("Video failed: \(reason)")
                     if self.currentQueue.count > 1 {
                         self.playNextTrack()
                     } else {
@@ -3936,8 +3936,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             animations: {
                 landscapeSnap?.alpha = 0.0
                 landscapeSnap?.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-                self.ambientGlowImageView.alpha = 1.0
-                self.mirrorContainerView.alpha = 1.0
+                self.applyGlowColors(self.currentGlowColor)
                 self.screenView.alpha = 1.0
                 self.clickWheel.alpha = 1.0
                 self.screenView.transform = .identity
@@ -4001,7 +4000,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     itemTrack.isEnabled = false
                 }
             }
-            screenView.showStatusBanner("Audio Only • Layar bisa mati")
+            screenView.showStatusBanner("Audio Only • Screen sleep on")
         } else {
             if let stream = currentVideoStream {
                 let targetQuality = activeVideoQuality ?? stream.defaultPortraitQuality

@@ -469,7 +469,7 @@ final class IPodVideoPlayerOverlayView: UIView, UIGestureRecognizerDelegate {
         let forward = x >= bounds.width * 0.5
         let delta: Double = forward ? 10.0 : -10.0
         onSeekBySeconds?(delta)
-        showDoubleTapFeedback(forward ? "+10 detik  »" : "«  -10 detik")
+        showDoubleTapFeedback(forward ? "+10 sec  »" : "«  -10 sec")
         if isHudVisible {
             scheduleHudAutoHide()
         }
