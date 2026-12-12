@@ -101,6 +101,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var liveEdgeLatency: TimeInterval = 10.0
     private var committingLandscapeSeekTarget: TimeInterval?
     private var committingLandscapeSeekDeadline: TimeInterval = 0
+    private var lastNowPlayingSyncTime: CFTimeInterval = 0
+    private weak var lastNowPlayingArtworkImage: UIImage?
+    private var cachedNowPlayingArtwork: MPMediaItemArtwork?
 
     override var prefersStatusBarHidden: Bool {
         return true
@@ -3342,13 +3345,14 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 let now = Date().timeIntervalSinceReferenceDate
                 if let previewTarget = self.pendingWheelSeekTarget {
                     self.screenView.updateProgress(elapsed: displayElapsed, duration: validDur, previewSeekTarget: previewTarget)
-                    self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
                 } else if let commitTarget = self.committingWheelSeekTarget, now < self.committingWheelSeekDeadline {
                     if abs(elapsed - commitTarget) < 1.5 {
                         self.committingWheelSeekTarget = nil
                         self.committingWheelSeekDeadline = 0
                         self.screenView.updateProgress(elapsed: displayElapsed, duration: validDur)
-                        self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
+                        if self.isPlaying {
+                            self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
+                        }
                     } else {
                         self.screenView.updateProgress(elapsed: commitTarget, duration: validDur)
                     }
@@ -3356,7 +3360,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     self.committingWheelSeekTarget = nil
                     self.committingWheelSeekDeadline = 0
                     self.screenView.updateProgress(elapsed: displayElapsed, duration: validDur)
-                    self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
+                    if self.isPlaying && (CACurrentMediaTime() - self.lastNowPlayingSyncTime >= 4.0) {
+                        self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
+                    }
                 }
                 if self.isLandscapeVideoFullscreen {
                     if self.isCurrentTrackLiveVideo(track, item: item) {
@@ -3446,7 +3452,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let totalDuration = (itemDur.isFinite && itemDur > 0) ? itemDur : track.duration
         let isActivelyPlaying: Bool
         if let activePlayer = player {
-            isActivelyPlaying = isPlaying && activePlayer.rate > 0.01 && activePlayer.timeControlStatus == .playing
+            isActivelyPlaying = isPlaying && activePlayer.rate > 0.01
         } else {
             isActivelyPlaying = false
         }
@@ -3461,8 +3467,18 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             MPNowPlayingInfoPropertyPlaybackQueueCount: max(1, currentQueue.count)
         ]
         if let art = track.artworkImage {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: art.size) { _ in art }
+            if lastNowPlayingArtworkImage !== art || cachedNowPlayingArtwork == nil {
+                lastNowPlayingArtworkImage = art
+                cachedNowPlayingArtwork = MPMediaItemArtwork(boundsSize: art.size) { _ in art }
+            }
+            if let mpArt = cachedNowPlayingArtwork {
+                info[MPMediaItemPropertyArtwork] = mpArt
+            }
+        } else {
+            lastNowPlayingArtworkImage = nil
+            cachedNowPlayingArtwork = nil
         }
+        lastNowPlayingSyncTime = CACurrentMediaTime()
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 

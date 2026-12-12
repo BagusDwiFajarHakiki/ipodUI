@@ -533,6 +533,69 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 }
 @end
 
+@interface LockPodLockIconView : UIView
+@property (nonatomic, strong) UIColor *iconColor;
+@end
+
+@implementation LockPodLockIconView {
+    CAShapeLayer *_shackleLayer;
+    CAShapeLayer *_bodyLayer;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor clearColor];
+        _iconColor = [UIColor whiteColor];
+
+        _shackleLayer = [CAShapeLayer layer];
+        _shackleLayer.fillColor = [UIColor clearColor].CGColor;
+        _shackleLayer.strokeColor = _iconColor.CGColor;
+        _shackleLayer.lineWidth = 1.35;
+        _shackleLayer.lineCap = kCALineCapRound;
+        [self.layer addSublayer:_shackleLayer];
+
+        _bodyLayer = [CAShapeLayer layer];
+        _bodyLayer.fillColor = _iconColor.CGColor;
+        [self.layer addSublayer:_bodyLayer];
+    }
+    return self;
+}
+
+- (void)setIconColor:(UIColor *)iconColor {
+    _iconColor = iconColor ?: [UIColor whiteColor];
+    _shackleLayer.strokeColor = _iconColor.CGColor;
+    _bodyLayer.fillColor = _iconColor.CGColor;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w <= 4.0 || h <= 4.0) return;
+
+    CGFloat bodyY = h * 0.44;
+    CGFloat bodyW = w - 1.6;
+    CGFloat bodyH = h - bodyY - 0.6;
+    CGRect bodyRect = CGRectMake((w - bodyW) * 0.5, bodyY, bodyW, bodyH);
+    _bodyLayer.frame = self.bounds;
+    _bodyLayer.path = [UIBezierPath bezierPathWithRoundedRect:bodyRect cornerRadius:1.4].CGPath;
+
+    CGFloat archR = (bodyW * 0.5) - 1.4;
+    if (archR < 1.5) archR = 1.5;
+    CGFloat cx = w * 0.5;
+    CGFloat cy = 1.0 + archR;
+    UIBezierPath *shackle = [UIBezierPath bezierPath];
+    [shackle moveToPoint:CGPointMake(cx - archR, bodyY + 0.4)];
+    [shackle addLineToPoint:CGPointMake(cx - archR, cy)];
+    [shackle addArcWithCenter:CGPointMake(cx, cy) radius:archR startAngle:M_PI endAngle:0.0 clockwise:YES];
+    [shackle addLineToPoint:CGPointMake(cx + archR, bodyY + 0.4)];
+    _shackleLayer.frame = self.bounds;
+    _shackleLayer.path = shackle.CGPath;
+}
+@end
+
 @interface LockPodCircularBatteryView : UIView
 - (void)applyColorsTrack:(UIColor *)trackColor ring:(UIColor *)ringColor text:(UIColor *)textColor;
 - (void)setBatteryLevel:(double)fraction animated:(BOOL)animated;
@@ -636,6 +699,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 @protocol LockPodWheelDelegate <NSObject>
 - (void)lockPodWheelDidUpdateUnlockProgress:(CGFloat)progress animated:(BOOL)animated;
 - (void)lockPodWheelDidCompleteUnlock;
+- (void)lockPodWheelDidPressCenter;
 - (void)lockPodWheelDidPressPlayPause;
 - (void)lockPodWheelDidPressNext;
 - (void)lockPodWheelDidPressPrevious;
@@ -765,12 +829,39 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     [self addSubview:_playPauseIconView];
 
     _centerButton = [[UIView alloc] init];
-    _centerButton.userInteractionEnabled = NO;
+    _centerButton.userInteractionEnabled = YES;
     [self addSubview:_centerButton];
+
+    UILongPressGestureRecognizer *centerPress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(handleCenterButtonPress:)];
+    centerPress.minimumPressDuration = 0.0;
+    [_centerButton addGestureRecognizer:centerPress];
 
     LockPodWheelGestureRecognizer *wheelGR = [[LockPodWheelGestureRecognizer alloc] init];
     wheelGR.wheelView = self;
     [self addGestureRecognizer:wheelGR];
+}
+
+- (void)handleCenterButtonPress:(UILongPressGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        [UIView animateWithDuration:0.08 delay:0.0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            self->_centerButton.transform = CGAffineTransformMakeScale(0.94, 0.94);
+        } completion:nil];
+    } else if (gr.state == UIGestureRecognizerStateEnded) {
+        [UIView animateWithDuration:0.12 delay:0.0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            self->_centerButton.transform = CGAffineTransformIdentity;
+        } completion:nil];
+        CGPoint p = [gr locationInView:_centerButton];
+        if (CGRectContainsPoint(CGRectInset(_centerButton.bounds, -6.0, -6.0), p)) {
+            UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+            [haptic impactOccurred];
+            AudioServicesPlaySystemSound(1104);
+            [self.delegate lockPodWheelDidPressCenter];
+        }
+    } else if (gr.state == UIGestureRecognizerStateCancelled || gr.state == UIGestureRecognizerStateFailed) {
+        [UIView animateWithDuration:0.12 delay:0.0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            self->_centerButton.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
 }
 
 - (UIImage *)makeNextIcon:(CGSize)size {
@@ -1016,8 +1107,10 @@ static void LockPodCleanupTransitionWindow(void);
     UILabel *_headerClockAccentLabel;
     CAShapeLayer *_headerClockMaskLayer;
     LockPodPlayStateView *_playStateView;
+    LockPodLockIconView *_lockIconView;
     LockPodWiFiView *_wifiView;
     LockPodCircularBatteryView *_batteryView;
+    UIView *_lcdStageView;
 
     // Idle Center Clock (when no music playing)
     UIView *_idleClockContainer;
@@ -1055,9 +1148,12 @@ static void LockPodCleanupTransitionWindow(void);
     BOOL _isAmbientGlowEnabled;
     BOOL _hasActiveMedia;
     BOOL _isMediaPlaying;
+    BOOL _isShowingNowPlayingPage;
+    NSUInteger _pageTransitionSeq;
     UIImage *_currentArtwork;
     NSString *_lastTrackKey;
     NSData *_lastArtworkData;
+    NSUInteger _mediaRefreshSeq;
     NSTimer *_tickTimer;
     NSDateFormatter *_timeFormatter;
     NSDateFormatter *_dateFormatter;
@@ -1164,6 +1260,10 @@ static void LockPodCleanupTransitionWindow(void);
     _batteryView.translatesAutoresizingMaskIntoConstraints = NO;
     [_headerBar addSubview:_batteryView];
 
+    _lockIconView = [[LockPodLockIconView alloc] init];
+    _lockIconView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_headerBar addSubview:_lockIconView];
+
     _playStateView = [[LockPodPlayStateView alloc] init];
     _playStateView.translatesAutoresizingMaskIntoConstraints = NO;
     [_headerBar addSubview:_playStateView];
@@ -1172,11 +1272,24 @@ static void LockPodCleanupTransitionWindow(void);
     _wifiView.translatesAutoresizingMaskIntoConstraints = NO;
     [_headerBar addSubview:_wifiView];
 
-    // Idle Center Clock Container (only visible when no active music)
+    _lcdStageView = [[UIView alloc] init];
+    _lcdStageView.clipsToBounds = YES;
+    _lcdStageView.userInteractionEnabled = NO;
+    _lcdStageView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_screenView insertSubview:_lcdStageView belowSubview:_headerBar];
+
+    // Now Playing Container (revealed via upward curtain on center click when music is active)
+    _nowPlayingContainer = [[UIView alloc] init];
+    _nowPlayingContainer.hidden = YES;
+    _nowPlayingContainer.userInteractionEnabled = NO;
+    _nowPlayingContainer.translatesAutoresizingMaskIntoConstraints = NO;
+    [_lcdStageView addSubview:_nowPlayingContainer];
+
+    // Idle Center Clock Container (always shown initially, acts as top curtain over Now Playing)
     _idleClockContainer = [[UIView alloc] init];
     _idleClockContainer.userInteractionEnabled = NO;
     _idleClockContainer.translatesAutoresizingMaskIntoConstraints = NO;
-    [_screenView addSubview:_idleClockContainer];
+    [_lcdStageView addSubview:_idleClockContainer];
 
     _bigClockLabel = [[UILabel alloc] init];
     _bigClockLabel.font = [UIFont monospacedDigitSystemFontOfSize:56.0 weight:UIFontWeightLight];
@@ -1197,13 +1310,6 @@ static void LockPodCleanupTransitionWindow(void);
     _bigDateLabel.textAlignment = NSTextAlignmentCenter;
     _bigDateLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_idleClockContainer addSubview:_bigDateLabel];
-
-    // Now Playing Container (visible when music is active — matching IPodScreenView Now Playing)
-    _nowPlayingContainer = [[UIView alloc] init];
-    _nowPlayingContainer.hidden = YES;
-    _nowPlayingContainer.userInteractionEnabled = NO;
-    _nowPlayingContainer.translatesAutoresizingMaskIntoConstraints = NO;
-    [_screenView addSubview:_nowPlayingContainer];
 
     _artworkImageView = [[UIImageView alloc] init];
     _artworkImageView.contentMode = UIViewContentModeScaleAspectFill;
@@ -1355,7 +1461,12 @@ static void LockPodCleanupTransitionWindow(void);
         [_batteryView.widthAnchor constraintEqualToConstant:15],
         [_batteryView.heightAnchor constraintEqualToConstant:15],
 
-        [_playStateView.trailingAnchor constraintEqualToAnchor:_batteryView.leadingAnchor constant:-6],
+        [_lockIconView.trailingAnchor constraintEqualToAnchor:_batteryView.leadingAnchor constant:-6],
+        [_lockIconView.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
+        [_lockIconView.widthAnchor constraintEqualToConstant:9],
+        [_lockIconView.heightAnchor constraintEqualToConstant:11],
+
+        [_playStateView.trailingAnchor constraintEqualToAnchor:_lockIconView.leadingAnchor constant:-5],
         [_playStateView.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
         [_playStateView.widthAnchor constraintEqualToConstant:9],
         [_playStateView.heightAnchor constraintEqualToConstant:11],
@@ -1367,11 +1478,17 @@ static void LockPodCleanupTransitionWindow(void);
         [_wifiView.heightAnchor constraintEqualToConstant:11],
         [_wifiView.leadingAnchor constraintGreaterThanOrEqualToAnchor:_headerClockLabel.trailingAnchor constant:4],
 
+        // Clipped LCD stage below header bar
+        [_lcdStageView.topAnchor constraintEqualToAnchor:_headerBar.bottomAnchor],
+        [_lcdStageView.leadingAnchor constraintEqualToAnchor:_screenView.leadingAnchor],
+        [_lcdStageView.trailingAnchor constraintEqualToAnchor:_screenView.trailingAnchor],
+        [_lcdStageView.bottomAnchor constraintEqualToAnchor:_screenView.bottomAnchor],
+
         // Idle Center Clock
-        [_idleClockContainer.topAnchor constraintEqualToAnchor:_headerBar.bottomAnchor],
-        [_idleClockContainer.leadingAnchor constraintEqualToAnchor:_screenView.leadingAnchor],
-        [_idleClockContainer.trailingAnchor constraintEqualToAnchor:_screenView.trailingAnchor],
-        [_idleClockContainer.bottomAnchor constraintEqualToAnchor:_screenView.bottomAnchor],
+        [_idleClockContainer.topAnchor constraintEqualToAnchor:_lcdStageView.topAnchor],
+        [_idleClockContainer.leadingAnchor constraintEqualToAnchor:_lcdStageView.leadingAnchor],
+        [_idleClockContainer.trailingAnchor constraintEqualToAnchor:_lcdStageView.trailingAnchor],
+        [_idleClockContainer.bottomAnchor constraintEqualToAnchor:_lcdStageView.bottomAnchor],
 
         [_bigClockLabel.centerXAnchor constraintEqualToAnchor:_idleClockContainer.centerXAnchor],
         [_bigClockLabel.centerYAnchor constraintEqualToAnchor:_idleClockContainer.centerYAnchor constant:-12],
@@ -1387,10 +1504,10 @@ static void LockPodCleanupTransitionWindow(void);
         [_bigDateLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_idleClockContainer.trailingAnchor constant:-16],
 
         // Now Playing (matching IPodScreenView)
-        [_nowPlayingContainer.topAnchor constraintEqualToAnchor:_headerBar.bottomAnchor],
-        [_nowPlayingContainer.leadingAnchor constraintEqualToAnchor:_screenView.leadingAnchor],
-        [_nowPlayingContainer.trailingAnchor constraintEqualToAnchor:_screenView.trailingAnchor],
-        [_nowPlayingContainer.bottomAnchor constraintEqualToAnchor:_screenView.bottomAnchor],
+        [_nowPlayingContainer.topAnchor constraintEqualToAnchor:_lcdStageView.topAnchor],
+        [_nowPlayingContainer.leadingAnchor constraintEqualToAnchor:_lcdStageView.leadingAnchor],
+        [_nowPlayingContainer.trailingAnchor constraintEqualToAnchor:_lcdStageView.trailingAnchor],
+        [_nowPlayingContainer.bottomAnchor constraintEqualToAnchor:_lcdStageView.bottomAnchor],
 
         [_artworkImageView.topAnchor constraintEqualToAnchor:_nowPlayingContainer.topAnchor constant:12],
         [_artworkImageView.leadingAnchor constraintEqualToAnchor:_nowPlayingContainer.leadingAnchor constant:18],
@@ -1514,9 +1631,11 @@ static void LockPodCleanupTransitionWindow(void);
 - (void)activateOnLockScreen {
     LockPodCleanupTransitionWindow();
     _isUnlocking = NO;
+    _isShowingNowPlayingPage = NO;
     _currentUnlockProgress = 0.0;
     [_clickWheel resetUnlockProgress];
     [self updateClockSweepMaskProgress:0.0 animated:NO];
+    [self syncActivePageAnimated:NO goingToNowPlaying:NO];
     LockPodSetSystemStatusBarHidden(YES);
     [self reloadThemeAndMedia];
     [self startClockTimer];
@@ -1589,6 +1708,8 @@ static void LockPodCleanupTransitionWindow(void);
     }
 
     _screenView.backgroundColor = LockPodScreenBg(_theme);
+    _idleClockContainer.backgroundColor = LockPodScreenBg(_theme);
+    _nowPlayingContainer.backgroundColor = LockPodScreenBg(_theme);
     UIColor *pri = LockPodPrimaryText(_theme);
     UIColor *sec = LockPodSecondaryText(_theme);
     UIColor *accent = LockPodHighlightTop(_theme);
@@ -1611,6 +1732,7 @@ static void LockPodCleanupTransitionWindow(void);
 
     UIColor *statusIcon = isObsidian ? [UIColor whiteColor] : pri;
     _playStateView.iconColor = statusIcon;
+    _lockIconView.iconColor = statusIcon;
     _wifiView.iconColor = statusIcon;
     UIColor *trackCol = isObsidian ? [UIColor colorWithWhite:1.0 alpha:0.24] : [pri colorWithAlphaComponent:0.20];
     [_batteryView applyColorsTrack:trackCol ring:statusIcon text:statusIcon];
@@ -1736,19 +1858,100 @@ static void LockPodCleanupTransitionWindow(void);
     return active;
 }
 
+- (void)syncActivePageAnimated:(BOOL)animated goingToNowPlaying:(BOOL)toNowPlaying {
+    BOOL showNP = (_hasActiveMedia && toNowPlaying);
+    _headerLeftLabel.text = [_headerDateFormatter stringFromDate:[NSDate date]];
+    NSUInteger pSeq = ++_pageTransitionSeq;
+
+    if (!animated) {
+        [_idleClockContainer.layer removeAllAnimations];
+        [_nowPlayingContainer.layer removeAllAnimations];
+        _idleClockContainer.transform = CGAffineTransformIdentity;
+        _nowPlayingContainer.transform = CGAffineTransformIdentity;
+        _idleClockContainer.hidden = showNP;
+        _nowPlayingContainer.hidden = !showNP;
+        _headerClockLabel.hidden = !showNP;
+        _headerClockAccentLabel.hidden = !showNP;
+        _headerClockLabel.alpha = showNP ? 1.0 : 0.0;
+        _headerClockAccentLabel.alpha = showNP ? 1.0 : 0.0;
+        [self setNeedsLayout];
+        return;
+    }
+
+    [_screenView layoutIfNeeded];
+    CGFloat stageH = (_lcdStageView.bounds.size.height > 1.0) ? _lcdStageView.bounds.size.height : 260.0;
+    if (_hasActiveMedia && _progressTrack.bounds.size.width > 1.0) {
+        [self updateClockAndProgress];
+    }
+
+    if (showNP) {
+        // Curtain UP: Clock lifts upward to reveal Now Playing underneath
+        [_lcdStageView insertSubview:_nowPlayingContainer belowSubview:_idleClockContainer];
+        _nowPlayingContainer.hidden = NO;
+        _nowPlayingContainer.transform = CGAffineTransformIdentity;
+        _idleClockContainer.hidden = NO;
+        _idleClockContainer.transform = CGAffineTransformIdentity;
+        _headerClockLabel.hidden = NO;
+        _headerClockAccentLabel.hidden = NO;
+        _headerClockLabel.alpha = 0.0;
+        _headerClockAccentLabel.alpha = 0.0;
+
+        __weak typeof(self) weakSelf = self;
+        [UIView animateWithDuration:0.34 delay:0.0 usingSpringWithDamping:0.92 initialSpringVelocity:0.35 options:(UIViewAnimationOptions)(UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction) animations:^{
+            LockPodLockScreenView *s = weakSelf;
+            if (!s) return;
+            s->_idleClockContainer.transform = CGAffineTransformMakeTranslation(0.0, -stageH);
+            s->_headerClockLabel.alpha = 1.0;
+            s->_headerClockAccentLabel.alpha = 1.0;
+        } completion:^(BOOL finished) {
+            LockPodLockScreenView *s = weakSelf;
+            if (!s || s->_pageTransitionSeq != pSeq) return;
+            s->_idleClockContainer.hidden = YES;
+            s->_idleClockContainer.transform = CGAffineTransformIdentity;
+            [s setNeedsLayout];
+        }];
+    } else {
+        // Curtain DOWN: Clock descends from the top over Now Playing
+        [_lcdStageView bringSubviewToFront:_idleClockContainer];
+        _nowPlayingContainer.hidden = NO;
+        _nowPlayingContainer.transform = CGAffineTransformIdentity;
+        _idleClockContainer.hidden = NO;
+        _idleClockContainer.transform = CGAffineTransformMakeTranslation(0.0, -stageH);
+
+        __weak typeof(self) weakSelf = self;
+        [UIView animateWithDuration:0.34 delay:0.0 usingSpringWithDamping:0.92 initialSpringVelocity:0.35 options:(UIViewAnimationOptions)(UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionAllowUserInteraction) animations:^{
+            LockPodLockScreenView *s = weakSelf;
+            if (!s) return;
+            s->_idleClockContainer.transform = CGAffineTransformIdentity;
+            s->_headerClockLabel.alpha = 0.0;
+            s->_headerClockAccentLabel.alpha = 0.0;
+        } completion:^(BOOL finished) {
+            LockPodLockScreenView *s = weakSelf;
+            if (!s || s->_pageTransitionSeq != pSeq) return;
+            s->_nowPlayingContainer.hidden = YES;
+            s->_headerClockLabel.hidden = YES;
+            s->_headerClockAccentLabel.hidden = YES;
+            s->_headerClockLabel.alpha = 1.0;
+            s->_headerClockAccentLabel.alpha = 1.0;
+            [s setNeedsLayout];
+        }];
+    }
+}
+
 - (void)applyMediaDisplayMode:(BOOL)hasMedia {
+    BOOL wasShowingNP = _isShowingNowPlayingPage;
     _hasActiveMedia = hasMedia;
+    _playStateView.hasActiveMedia = hasMedia;
     if (!hasMedia) {
         _lastTrackKey = nil;
         _lastArtworkData = nil;
+        if (wasShowingNP) {
+            _isShowingNowPlayingPage = NO;
+            [self syncActivePageAnimated:YES goingToNowPlaying:NO];
+            return;
+        }
     }
-    _idleClockContainer.hidden = hasMedia;
-    _nowPlayingContainer.hidden = !hasMedia;
-    _headerClockLabel.hidden = !hasMedia;
-    _headerClockAccentLabel.hidden = !hasMedia;
-    _playStateView.hasActiveMedia = hasMedia;
-    _headerLeftLabel.text = [_headerDateFormatter stringFromDate:[NSDate date]];
-    [self setNeedsLayout];
+    [self syncActivePageAnimated:NO goingToNowPlaying:_isShowingNowPlayingPage];
 }
 
 - (void)refreshNowPlayingMedia {
@@ -1758,19 +1961,13 @@ static void LockPodCleanupTransitionWindow(void);
     MRGetIsPlayingFn getPlaying = (MRGetIsPlayingFn)dlsym(mr, "MRMediaRemoteGetNowPlayingApplicationIsPlaying");
     if (!getInfo) return;
 
+    NSUInteger seq = ++_mediaRefreshSeq;
     __weak typeof(self) weakSelf = self;
-    if (getPlaying) {
-        getPlaying(dispatch_get_main_queue(), ^(Boolean isPlaying) {
-            LockPodLockScreenView *strongSelf = weakSelf;
-            if (!strongSelf) return;
-            strongSelf->_isMediaPlaying = (isPlaying != 0);
-            strongSelf->_playStateView.isPlayingState = strongSelf->_isMediaPlaying;
-        });
-    }
 
-    getInfo(dispatch_get_main_queue(), ^(CFDictionaryRef infoRef) {
+    void (^applyInfoWithPlayingState)(CFDictionaryRef, BOOL, BOOL) = ^(CFDictionaryRef infoRef, BOOL hasAuthoritativePlaying, BOOL isAuthoritativePlaying) {
         LockPodLockScreenView *strongSelf = weakSelf;
-        if (!strongSelf) return;
+        if (!strongSelf || strongSelf->_mediaRefreshSeq != seq) return;
+
         NSDictionary *info = (__bridge NSDictionary *)infoRef;
         NSString *title = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoTitle", @"kMRMediaRemoteNowPlayingInfoTitle")];
         if (!title || title.length == 0) {
@@ -1795,13 +1992,18 @@ static void LockPodCleanupTransitionWindow(void);
         BOOL isSameTrack = (strongSelf->_lastTrackKey != nil && [strongSelf->_lastTrackKey isEqualToString:trackKey]);
         strongSelf->_lastTrackKey = trackKey;
 
+        double rawRate = rateNum ? rateNum.doubleValue : 0.0;
+        BOOL effectivePlaying = hasAuthoritativePlaying ? isAuthoritativePlaying : (rawRate > 0.01);
+
         [strongSelf applyMediaDisplayMode:YES];
         strongSelf->_trackTitleLabel.text = title;
         strongSelf->_trackArtistLabel.text = artistText;
         strongSelf->_trackDuration = durNum ? durNum.doubleValue : 0.0;
         strongSelf->_trackBaseElapsed = elapsedNum ? elapsedNum.doubleValue : 0.0;
-        strongSelf->_trackPlaybackRate = rateNum ? rateNum.doubleValue : (strongSelf->_isMediaPlaying ? 1.0 : 0.0);
-        strongSelf->_trackTimestamp = ts;
+        strongSelf->_isMediaPlaying = effectivePlaying;
+        strongSelf->_playStateView.isPlayingState = effectivePlaying;
+        strongSelf->_trackPlaybackRate = effectivePlaying ? ((rawRate > 0.01) ? rawRate : 1.0) : 0.0;
+        strongSelf->_trackTimestamp = ts ?: [NSDate date];
 
         if (strongSelf->_trackDuration <= 0.0) {
             strongSelf->_trackIndexLabel.text = @"Live Radio";
@@ -1812,11 +2014,7 @@ static void LockPodCleanupTransitionWindow(void);
             strongSelf->_trackIndexLabel.text = @"";
         }
 
-        if (strongSelf->_trackPlaybackRate > 0.01) {
-            strongSelf->_isMediaPlaying = YES;
-            strongSelf->_playStateView.isPlayingState = YES;
-        }
-
+        BOOL artworkChanged = !isSameTrack;
         // Preserve existing artwork for the same track when MediaRemote omits artwork data on pause/stop deltas
         if ([artData isKindOfClass:[NSData class]] && artData.length > 0) {
             BOOL sameBytes = (isSameTrack && strongSelf->_lastArtworkData && [strongSelf->_lastArtworkData isEqualToData:artData]);
@@ -1827,12 +2025,14 @@ static void LockPodCleanupTransitionWindow(void);
                     strongSelf->_currentArtwork = artImg;
                     strongSelf->_artworkImageView.image = artImg;
                     strongSelf->_artworkReflectionImageView.image = artImg;
+                    artworkChanged = YES;
                 } else if (!isSameTrack || !strongSelf->_currentArtwork) {
                     strongSelf->_lastArtworkData = nil;
                     strongSelf->_currentArtwork = nil;
                     UIImage *defArt = [strongSelf makeDefaultArtwork];
                     strongSelf->_artworkImageView.image = defArt;
                     strongSelf->_artworkReflectionImageView.image = defArt;
+                    artworkChanged = YES;
                 }
             }
         } else if (!isSameTrack || (!strongSelf->_currentArtwork && !strongSelf->_artworkImageView.image)) {
@@ -1841,11 +2041,31 @@ static void LockPodCleanupTransitionWindow(void);
             UIImage *defArt = [strongSelf makeDefaultArtwork];
             strongSelf->_artworkImageView.image = defArt;
             strongSelf->_artworkReflectionImageView.image = defArt;
+            artworkChanged = YES;
         }
 
-        [strongSelf updateGlowAppearance];
+        if (artworkChanged) {
+            [strongSelf updateGlowAppearance];
+        }
         [strongSelf updateClockAndProgress];
-    });
+    };
+
+    if (getPlaying) {
+        getPlaying(dispatch_get_main_queue(), ^(Boolean isPlaying) {
+            LockPodLockScreenView *strongSelf = weakSelf;
+            if (!strongSelf || strongSelf->_mediaRefreshSeq != seq) return;
+            BOOL authPlaying = (isPlaying != 0);
+            strongSelf->_isMediaPlaying = authPlaying;
+            strongSelf->_playStateView.isPlayingState = authPlaying;
+            getInfo(dispatch_get_main_queue(), ^(CFDictionaryRef infoRef) {
+                applyInfoWithPlayingState(infoRef, YES, authPlaying);
+            });
+        });
+    } else {
+        getInfo(dispatch_get_main_queue(), ^(CFDictionaryRef infoRef) {
+            applyInfoWithPlayingState(infoRef, NO, NO);
+        });
+    }
 }
 
 // MARK: LockPodWheelDelegate
@@ -1861,6 +2081,13 @@ static void LockPodCleanupTransitionWindow(void);
     if (self.onUnlockRequest) {
         self.onUnlockRequest();
     }
+}
+
+- (void)lockPodWheelDidPressCenter {
+    LockPodResetIdleTimer();
+    if (!_hasActiveMedia) return;
+    _isShowingNowPlayingPage = !_isShowingNowPlayingPage;
+    [self syncActivePageAnimated:YES goingToNowPlaying:_isShowingNowPlayingPage];
 }
 
 - (void)lockPodWheelDidPressPlayPause {
