@@ -1109,6 +1109,7 @@ static void LockPodCleanupTransitionWindow(void);
     LockPodPlayStateView *_playStateView;
     LockPodLockIconView *_lockIconView;
     LockPodWiFiView *_wifiView;
+    UIStackView *_rightIconsStack;
     LockPodCircularBatteryView *_batteryView;
     UIView *_lcdStageView;
 
@@ -1262,15 +1263,20 @@ static void LockPodCleanupTransitionWindow(void);
 
     _lockIconView = [[LockPodLockIconView alloc] init];
     _lockIconView.translatesAutoresizingMaskIntoConstraints = NO;
-    [_headerBar addSubview:_lockIconView];
-
-    _playStateView = [[LockPodPlayStateView alloc] init];
-    _playStateView.translatesAutoresizingMaskIntoConstraints = NO;
-    [_headerBar addSubview:_playStateView];
 
     _wifiView = [[LockPodWiFiView alloc] init];
     _wifiView.translatesAutoresizingMaskIntoConstraints = NO;
-    [_headerBar addSubview:_wifiView];
+
+    _playStateView = [[LockPodPlayStateView alloc] init];
+    _playStateView.translatesAutoresizingMaskIntoConstraints = NO;
+
+    _rightIconsStack = [[UIStackView alloc] initWithArrangedSubviews:@[_lockIconView, _wifiView, _playStateView]];
+    _rightIconsStack.axis = UILayoutConstraintAxisHorizontal;
+    _rightIconsStack.alignment = UIStackViewAlignmentCenter;
+    _rightIconsStack.distribution = UIStackViewDistributionFill;
+    _rightIconsStack.spacing = 5.0;
+    _rightIconsStack.translatesAutoresizingMaskIntoConstraints = NO;
+    [_headerBar addSubview:_rightIconsStack];
 
     _lcdStageView = [[UIView alloc] init];
     _lcdStageView.clipsToBounds = YES;
@@ -1413,6 +1419,13 @@ static void LockPodCleanupTransitionWindow(void);
     _reflectionImageWidthConstraint = [_artworkReflectionImageView.widthAnchor constraintEqualToConstant:124];
     _reflectionImageHeightConstraint = [_artworkReflectionImageView.heightAnchor constraintEqualToConstant:124];
 
+    NSLayoutConstraint *lockW = [_lockIconView.widthAnchor constraintEqualToConstant:9];
+    lockW.priority = UILayoutPriorityDefaultHigh;
+    NSLayoutConstraint *wifiW = [_wifiView.widthAnchor constraintEqualToConstant:14];
+    wifiW.priority = UILayoutPriorityDefaultHigh;
+    NSLayoutConstraint *playW = [_playStateView.widthAnchor constraintEqualToConstant:9];
+    playW.priority = UILayoutPriorityDefaultHigh;
+
     [NSLayoutConstraint activateConstraints:@[
         _screenTopConstraint,
         [_screenView.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:14],
@@ -1461,22 +1474,16 @@ static void LockPodCleanupTransitionWindow(void);
         [_batteryView.widthAnchor constraintEqualToConstant:15],
         [_batteryView.heightAnchor constraintEqualToConstant:15],
 
-        [_lockIconView.trailingAnchor constraintEqualToAnchor:_batteryView.leadingAnchor constant:-6],
-        [_lockIconView.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
-        [_lockIconView.widthAnchor constraintEqualToConstant:9],
+        lockW,
         [_lockIconView.heightAnchor constraintEqualToConstant:11],
-
-        [_playStateView.trailingAnchor constraintEqualToAnchor:_lockIconView.leadingAnchor constant:-5],
-        [_playStateView.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
-        [_playStateView.widthAnchor constraintEqualToConstant:9],
-        [_playStateView.heightAnchor constraintEqualToConstant:11],
-        [_playStateView.leadingAnchor constraintGreaterThanOrEqualToAnchor:_headerClockLabel.trailingAnchor constant:4],
-
-        [_wifiView.trailingAnchor constraintEqualToAnchor:_playStateView.leadingAnchor constant:-5],
-        [_wifiView.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
-        [_wifiView.widthAnchor constraintEqualToConstant:14],
+        wifiW,
         [_wifiView.heightAnchor constraintEqualToConstant:11],
-        [_wifiView.leadingAnchor constraintGreaterThanOrEqualToAnchor:_headerClockLabel.trailingAnchor constant:4],
+        playW,
+        [_playStateView.heightAnchor constraintEqualToConstant:11],
+
+        [_rightIconsStack.trailingAnchor constraintEqualToAnchor:_batteryView.leadingAnchor constant:-6],
+        [_rightIconsStack.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
+        [_rightIconsStack.leadingAnchor constraintGreaterThanOrEqualToAnchor:_headerClockLabel.trailingAnchor constant:4],
 
         // Clipped LCD stage below header bar
         [_lcdStageView.topAnchor constraintEqualToAnchor:_headerBar.bottomAnchor],
@@ -1654,9 +1661,10 @@ static void LockPodCleanupTransitionWindow(void);
 - (void)startClockTimer {
     [_tickTimer invalidate];
     __weak typeof(self) weakSelf = self;
-    _tickTimer = [NSTimer scheduledTimerWithTimeInterval:0.5 repeats:YES block:^(NSTimer * _Nonnull timer) {
+    _tickTimer = [NSTimer timerWithTimeInterval:0.5 repeats:YES block:^(NSTimer * _Nonnull timer) {
         [weakSelf updateClockAndProgress];
     }];
+    [[NSRunLoop mainRunLoop] addTimer:_tickTimer forMode:NSRunLoopCommonModes];
     [self updateClockAndProgress];
 }
 
@@ -1810,7 +1818,11 @@ static void LockPodCleanupTransitionWindow(void);
             _progressFillWidthConstraint.constant = trackW * (CGFloat)MIN(MAX(elapsed / _trackDuration, 0.0), 1.0);
         }
     } else if (_hasActiveMedia) {
-        _elapsedLabel.text = @"0:00";
+        double elapsed = _trackBaseElapsed;
+        if (_isMediaPlaying && _trackPlaybackRate > 0.0 && _trackTimestamp) {
+            elapsed += [[NSDate date] timeIntervalSinceDate:_trackTimestamp] * _trackPlaybackRate;
+        }
+        _elapsedLabel.text = LockPodFormatDuration(MAX(0.0, elapsed));
         _remainingLabel.text = @"LIVE";
         _progressFillWidthConstraint.constant = _progressTrack.bounds.size.width;
     }
@@ -1993,7 +2005,7 @@ static void LockPodCleanupTransitionWindow(void);
         strongSelf->_lastTrackKey = trackKey;
 
         double rawRate = rateNum ? rateNum.doubleValue : 0.0;
-        BOOL effectivePlaying = hasAuthoritativePlaying ? isAuthoritativePlaying : (rawRate > 0.01);
+        BOOL effectivePlaying = (hasAuthoritativePlaying && isAuthoritativePlaying) || (rawRate > 0.01);
 
         [strongSelf applyMediaDisplayMode:YES];
         strongSelf->_trackTitleLabel.text = title;
@@ -2003,7 +2015,7 @@ static void LockPodCleanupTransitionWindow(void);
         strongSelf->_isMediaPlaying = effectivePlaying;
         strongSelf->_playStateView.isPlayingState = effectivePlaying;
         strongSelf->_trackPlaybackRate = effectivePlaying ? ((rawRate > 0.01) ? rawRate : 1.0) : 0.0;
-        strongSelf->_trackTimestamp = ts ?: [NSDate date];
+        strongSelf->_trackTimestamp = [ts isKindOfClass:[NSDate class]] ? ts : [NSDate date];
 
         if (strongSelf->_trackDuration <= 0.0) {
             strongSelf->_trackIndexLabel.text = @"Live Radio";
@@ -2098,8 +2110,12 @@ static void LockPodCleanupTransitionWindow(void);
     if (sendCmd) {
         sendCmd(2, NULL); // kMRTogglePlayPause
     }
+    __weak typeof(self) weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self refreshNowPlayingMedia];
+        [weakSelf refreshNowPlayingMedia];
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [weakSelf refreshNowPlayingMedia];
     });
 }
 

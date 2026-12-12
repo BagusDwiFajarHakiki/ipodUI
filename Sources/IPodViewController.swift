@@ -3360,7 +3360,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     self.committingWheelSeekTarget = nil
                     self.committingWheelSeekDeadline = 0
                     self.screenView.updateProgress(elapsed: displayElapsed, duration: validDur)
-                    if self.isPlaying && (CACurrentMediaTime() - self.lastNowPlayingSyncTime >= 4.0) {
+                    if self.isPlaying && (CACurrentMediaTime() - self.lastNowPlayingSyncTime >= 1.0) {
                         self.updateNowPlayingInfo(track: track, elapsed: displayElapsed)
                     }
                 }
