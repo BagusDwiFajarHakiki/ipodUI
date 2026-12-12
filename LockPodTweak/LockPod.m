@@ -506,9 +506,12 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 }
 
 - (void)updateVisibility {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     self.hidden = !_hasActiveMedia;
     _playLayer.hidden = !_isPlayingState;
     _pauseLayer.hidden = _isPlayingState;
+    [CATransaction commit];
 }
 @end
 
@@ -768,7 +771,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     CGContextAddLineToPoint(ctx, 11, h - 1);
     CGContextClosePath(ctx);
     CGContextFillPath(ctx);
-    CGContextFillRect(ctx, CGRectMake(20, 1, 2.5, h - 2));
+    CGContextFillRect(ctx, CGRectMake(20.5, 1, 2.8, h - 2));
     UIImage *img = [UIGraphicsGetImageFromCurrentImageContext() imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
     UIGraphicsEndImageContext();
     return img;
@@ -780,7 +783,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     if (!ctx) { UIGraphicsEndImageContext(); return nil; }
     CGContextSetFillColorWithColor(ctx, [UIColor whiteColor].CGColor);
     CGFloat h = size.height;
-    CGContextFillRect(ctx, CGRectMake(1.5, 1, 2.5, h - 2));
+    CGContextFillRect(ctx, CGRectMake(0.7, 1, 2.8, h - 2));
     CGContextMoveToPoint(ctx, 13, 1);
     CGContextAddLineToPoint(ctx, 4, h / 2);
     CGContextAddLineToPoint(ctx, 13, h - 1);
@@ -978,6 +981,9 @@ static void LockPodCleanupTransitionWindow(void);
 - (void)activateOnLockScreen;
 - (void)deactivateFromLockScreen;
 - (void)refreshNowPlayingMedia;
+- (void)prepareAppToLockCurtain;
+- (void)animateAppToLockCurtainWithCompletion:(void (^)(void))completion;
+- (void)revealOuterShellAfterCurtain;
 @end
 
 @implementation LockPodLockScreenView {
@@ -996,6 +1002,7 @@ static void LockPodCleanupTransitionWindow(void);
 
     // Big Center Clock (always shown on Lock Screen)
     UIView *_idleClockContainer;
+    UIView *_clockGroupView;
     UILabel *_bigClockLabel;
     UILabel *_bigClockAccentLabel;
     CAShapeLayer *_bigClockMaskLayer;
@@ -1013,7 +1020,6 @@ static void LockPodCleanupTransitionWindow(void);
     NSTimer *_tickTimer;
     NSDateFormatter *_timeFormatter;
     NSDateFormatter *_dateFormatter;
-    NSDateFormatter *_headerDateFormatter;
     CGFloat _currentUnlockProgress;
     BOOL _isUnlocking;
 }
@@ -1030,9 +1036,6 @@ static void LockPodCleanupTransitionWindow(void);
         _dateFormatter = [[NSDateFormatter alloc] init];
         _dateFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"id_ID"];
         _dateFormatter.dateFormat = @"EEEE, d MMMM";
-        _headerDateFormatter = [[NSDateFormatter alloc] init];
-        _headerDateFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"id_ID"];
-        _headerDateFormatter.dateFormat = @"EEE, d MMM";
 
         [self setupUI];
         [self registerNotifications];
@@ -1072,6 +1075,7 @@ static void LockPodCleanupTransitionWindow(void);
     [_headerBar.layer insertSublayer:_headerSubtleTint atIndex:0];
 
     _headerLeftLabel = [[UILabel alloc] init];
+    _headerLeftLabel.text = @"iPod";
     _headerLeftLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightBold];
     _headerLeftLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _headerLeftLabel.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1099,13 +1103,18 @@ static void LockPodCleanupTransitionWindow(void);
     _idleClockContainer = [[UIView alloc] init];
     _idleClockContainer.userInteractionEnabled = NO;
     _idleClockContainer.translatesAutoresizingMaskIntoConstraints = NO;
-    [_screenView addSubview:_idleClockContainer];
+    [_screenView insertSubview:_idleClockContainer belowSubview:_headerBar];
+
+    _clockGroupView = [[UIView alloc] init];
+    _clockGroupView.userInteractionEnabled = NO;
+    _clockGroupView.translatesAutoresizingMaskIntoConstraints = NO;
+    [_idleClockContainer addSubview:_clockGroupView];
 
     _bigClockLabel = [[UILabel alloc] init];
     _bigClockLabel.font = [UIFont monospacedDigitSystemFontOfSize:56.0 weight:UIFontWeightLight];
     _bigClockLabel.textAlignment = NSTextAlignmentCenter;
     _bigClockLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [_idleClockContainer addSubview:_bigClockLabel];
+    [_clockGroupView addSubview:_bigClockLabel];
 
     _bigClockAccentLabel = [[UILabel alloc] init];
     _bigClockAccentLabel.font = [UIFont monospacedDigitSystemFontOfSize:56.0 weight:UIFontWeightLight];
@@ -1113,13 +1122,13 @@ static void LockPodCleanupTransitionWindow(void);
     _bigClockAccentLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _bigClockMaskLayer = [CAShapeLayer layer];
     _bigClockAccentLabel.layer.mask = _bigClockMaskLayer;
-    [_idleClockContainer addSubview:_bigClockAccentLabel];
+    [_clockGroupView addSubview:_bigClockAccentLabel];
 
     _bigDateLabel = [[UILabel alloc] init];
     _bigDateLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
     _bigDateLabel.textAlignment = NSTextAlignmentCenter;
     _bigDateLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    [_idleClockContainer addSubview:_bigDateLabel];
+    [_clockGroupView addSubview:_bigDateLabel];
 
     _clickWheel = [[LockPodWheelView alloc] init];
     _clickWheel.delegate = self;
@@ -1172,24 +1181,29 @@ static void LockPodCleanupTransitionWindow(void);
         [_rightIconsStack.trailingAnchor constraintEqualToAnchor:_batteryView.leadingAnchor constant:-6],
         [_rightIconsStack.centerYAnchor constraintEqualToAnchor:_headerBar.centerYAnchor],
 
-        // Big Center Clock
+        // Big Center Clock (centered vertically against full _screenView ignoring headerBar)
         [_idleClockContainer.topAnchor constraintEqualToAnchor:_headerBar.bottomAnchor],
         [_idleClockContainer.leadingAnchor constraintEqualToAnchor:_screenView.leadingAnchor],
         [_idleClockContainer.trailingAnchor constraintEqualToAnchor:_screenView.trailingAnchor],
         [_idleClockContainer.bottomAnchor constraintEqualToAnchor:_screenView.bottomAnchor],
 
-        [_bigClockLabel.centerXAnchor constraintEqualToAnchor:_idleClockContainer.centerXAnchor],
-        [_bigClockLabel.centerYAnchor constraintEqualToAnchor:_idleClockContainer.centerYAnchor constant:-12],
+        [_clockGroupView.leadingAnchor constraintEqualToAnchor:_idleClockContainer.leadingAnchor],
+        [_clockGroupView.trailingAnchor constraintEqualToAnchor:_idleClockContainer.trailingAnchor],
+        [_clockGroupView.centerYAnchor constraintEqualToAnchor:_screenView.centerYAnchor],
+
+        [_bigClockLabel.topAnchor constraintEqualToAnchor:_clockGroupView.topAnchor],
+        [_bigClockLabel.centerXAnchor constraintEqualToAnchor:_clockGroupView.centerXAnchor],
 
         [_bigClockAccentLabel.topAnchor constraintEqualToAnchor:_bigClockLabel.topAnchor],
         [_bigClockAccentLabel.bottomAnchor constraintEqualToAnchor:_bigClockLabel.bottomAnchor],
         [_bigClockAccentLabel.leadingAnchor constraintEqualToAnchor:_bigClockLabel.leadingAnchor],
         [_bigClockAccentLabel.trailingAnchor constraintEqualToAnchor:_bigClockLabel.trailingAnchor],
 
-        [_bigDateLabel.topAnchor constraintEqualToAnchor:_bigClockLabel.bottomAnchor constant:4],
-        [_bigDateLabel.centerXAnchor constraintEqualToAnchor:_idleClockContainer.centerXAnchor],
-        [_bigDateLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_idleClockContainer.leadingAnchor constant:16],
-        [_bigDateLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_idleClockContainer.trailingAnchor constant:-16]
+        [_bigDateLabel.topAnchor constraintEqualToAnchor:_bigClockLabel.bottomAnchor constant:-2],
+        [_bigDateLabel.centerXAnchor constraintEqualToAnchor:_clockGroupView.centerXAnchor],
+        [_bigDateLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_clockGroupView.leadingAnchor constant:16],
+        [_bigDateLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_clockGroupView.trailingAnchor constant:-16],
+        [_bigDateLabel.bottomAnchor constraintEqualToAnchor:_clockGroupView.bottomAnchor]
     ]];
 }
 
@@ -1241,6 +1255,43 @@ static void LockPodCleanupTransitionWindow(void);
 
 - (UIView *)screenView {
     return _screenView;
+}
+
+- (void)prepareAppToLockCurtain {
+    [self layoutIfNeeded];
+    CGFloat lcdH = (_screenView.bounds.size.height > 1.0) ? _screenView.bounds.size.height : 280.0;
+    self.backgroundColor = [UIColor clearColor];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _bodyGradient.hidden = YES;
+    [CATransaction commit];
+    _ambientGlowImageView.hidden = YES;
+    _clickWheel.hidden = YES;
+    _screenView.backgroundColor = [UIColor clearColor];
+    _headerBar.backgroundColor = LockPodScreenBg(_theme);
+    _headerBar.transform = CGAffineTransformMakeTranslation(0.0, -lcdH);
+    _idleClockContainer.transform = CGAffineTransformMakeTranslation(0.0, -lcdH);
+}
+
+- (void)animateAppToLockCurtainWithCompletion:(void (^)(void))completion {
+    [UIView animateWithDuration:0.32 delay:0.0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+        self->_headerBar.transform = CGAffineTransformIdentity;
+        self->_idleClockContainer.transform = CGAffineTransformIdentity;
+    } completion:^(BOOL finished) {
+        if (completion) completion();
+    }];
+}
+
+- (void)revealOuterShellAfterCurtain {
+    self.backgroundColor = [UIColor blackColor];
+    _screenView.backgroundColor = LockPodScreenBg(_theme);
+    _headerBar.backgroundColor = [UIColor clearColor];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _bodyGradient.hidden = NO;
+    [CATransaction commit];
+    _ambientGlowImageView.hidden = NO;
+    _clickWheel.hidden = NO;
 }
 
 - (void)activateOnLockScreen {
@@ -1385,7 +1436,7 @@ static void LockPodCleanupTransitionWindow(void);
     _bigClockLabel.text = timeStr;
     _bigClockAccentLabel.text = timeStr;
     _bigDateLabel.text = [_dateFormatter stringFromDate:now];
-    _headerLeftLabel.text = [_headerDateFormatter stringFromDate:now];
+    _headerLeftLabel.text = @"iPod";
 }
 
 - (void)updateBatteryStatus {
@@ -1458,7 +1509,7 @@ static void LockPodCleanupTransitionWindow(void);
         NSNumber *rateNum = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoPlaybackRate", @"kMRMediaRemoteNowPlayingInfoPlaybackRate")];
         NSData *artData = info[LockPodMRKey("kMRMediaRemoteNowPlayingInfoArtworkData", @"kMRMediaRemoteNowPlayingInfoArtworkData")];
         double rawRate = rateNum ? rateNum.doubleValue : 0.0;
-        BOOL effectivePlaying = (hasAuthPlaying && authPlaying) || (rawRate > 0.01);
+        BOOL effectivePlaying = hasAuthPlaying ? authPlaying : (rawRate > 0.01);
 
         strongSelf->_playStateView.hasActiveMedia = YES;
         strongSelf->_playStateView.isPlayingState = effectivePlaying;
@@ -1486,7 +1537,6 @@ static void LockPodCleanupTransitionWindow(void);
             LockPodLockScreenView *strongSelf = weakSelf;
             if (!strongSelf || strongSelf->_mediaRefreshSeq != seq) return;
             BOOL authPlaying = (isPlaying != 0);
-            strongSelf->_playStateView.isPlayingState = authPlaying;
             getInfo(dispatch_get_main_queue(), ^(CFDictionaryRef infoRef) {
                 applyMediaStatus(infoRef, YES, authPlaying);
             });
@@ -1522,10 +1572,7 @@ static void LockPodCleanupTransitionWindow(void);
         sendCmd(2, NULL); // kMRTogglePlayPause
     }
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [weakSelf refreshNowPlayingMedia];
-    });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.28 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         [weakSelf refreshNowPlayingMedia];
     });
 }
@@ -1639,46 +1686,14 @@ static void LockPodLockFromAppRequest(void) {
     win.backgroundColor = [UIColor clearColor];
 
     LockPodLockScreenView *preview = [[LockPodLockScreenView alloc] initWithFrame:win.bounds];
-    [preview layoutIfNeeded];
-    CGRect lcdFrame = preview.screenView.frame;
-    if (CGRectIsEmpty(lcdFrame)) {
-        CGFloat lcdW = MAX(100.0, screenBounds.size.width - 28.0);
-        lcdFrame = CGRectMake(14.0, 12.0, lcdW, lcdW * 0.83);
-    }
-
-    preview.alpha = 0.0;
     [win addSubview:preview];
-
-    UIView *lcdClipContainer = [[UIView alloc] initWithFrame:lcdFrame];
-    lcdClipContainer.layer.cornerRadius = 8.0;
-    lcdClipContainer.clipsToBounds = YES;
-    lcdClipContainer.backgroundColor = [UIColor clearColor];
-    [win addSubview:lcdClipContainer];
-
-    UIView *lcd = preview.screenView;
-    [lcd removeFromSuperview];
-    lcd.translatesAutoresizingMaskIntoConstraints = YES;
-    lcd.frame = CGRectMake(0.0, -lcdFrame.size.height, lcdFrame.size.width, lcdFrame.size.height);
-    [lcdClipContainer addSubview:lcd];
-    [lcd setNeedsLayout];
-    [lcd layoutIfNeeded];
+    [preview prepareAppToLockCurtain];
 
     win.hidden = NO;
     gLockPodTransitionWindow = win;
 
-    [UIView animateWithDuration:0.32 delay:0.0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
-        lcd.frame = CGRectMake(0.0, 0.0, lcdFrame.size.width, lcdFrame.size.height);
-    } completion:^(BOOL finished) {
-        // Freeze the exact composited frame (app body/glow/wheel + closed clock LCD) above CoverSheet
-        UIView *screenFreeze = [[UIScreen mainScreen] snapshotViewAfterScreenUpdates:NO];
-        if (screenFreeze) {
-            screenFreeze.frame = win.bounds;
-            [win addSubview:screenFreeze];
-        } else {
-            preview.alpha = 1.0;
-            [win bringSubviewToFront:lcdClipContainer];
-        }
-
+    [preview animateAppToLockCurtainWithCompletion:^{
+        [preview revealOuterShellAfterCurtain];
         LockPodSetSystemStatusBarHidden(YES);
 
         [UIView performWithoutAnimation:^{
@@ -1710,16 +1725,12 @@ static void LockPodLockFromAppRequest(void) {
         // Keep display awake on Lock Screen clock; iOS auto-lock handles screen sleep naturally.
         LockPodResetIdleTimer();
 
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [UIView animateWithDuration:0.12 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-                win.alpha = 0.0;
-            } completion:^(BOOL done) {
-                gLockPodAnimatingToLock = NO;
-                if (gLockPodTransitionWindow == win) {
-                    gLockPodTransitionWindow.hidden = YES;
-                    gLockPodTransitionWindow = nil;
-                }
-            }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.34 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            gLockPodAnimatingToLock = NO;
+            if (gLockPodTransitionWindow == win) {
+                gLockPodTransitionWindow.hidden = YES;
+                gLockPodTransitionWindow = nil;
+            }
         });
     }];
 }
