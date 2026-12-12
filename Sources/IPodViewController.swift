@@ -2607,7 +2607,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         if isVideoTrack {
             IPodVideoLibrary.shared.resolvePlayableVideo(
                 for: track,
-                forceRefresh: isWatchdogRetry
+                forceRefresh: isWatchdogRetry,
+                preferAlternateClient: isWatchdogRetry
             ) { [weak self] result in
                 guard let self = self else { return }
                 guard self.currentQueue.indices.contains(self.currentTrackIndex),

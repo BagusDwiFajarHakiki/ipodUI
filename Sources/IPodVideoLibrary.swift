@@ -487,9 +487,15 @@ final class IPodVideoLibrary {
         var byKey: [String: (cid: String?, name: String, score: Double)] = [:]
 
         for entry in history {
-            let cleanName = entry.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !cleanName.isEmpty, cleanName.lowercased() != "youtube" else { continue }
-            let key = (entry.channelId?.isEmpty == false) ? entry.channelId! : cleanName.lowercased()
+            let trimmedName = entry.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isCleanName = !trimmedName.isEmpty
+                && trimmedName.lowercased() != "youtube"
+                && !isMetricsOrDateText(trimmedName)
+            let hasChannelId = (entry.channelId?.hasPrefix("UC") == true)
+            guard isCleanName || hasChannelId else { continue }
+
+            let resolvedName = isCleanName ? trimmedName : "YouTube"
+            let key = hasChannelId ? entry.channelId! : resolvedName.lowercased()
             let days = max(0.0, (now - entry.lastWatchedAt) / 86400.0)
             let entryScore = Double(entry.watchCount) * 3.0 + max(0.0, 2.5 - days * 0.25)
             if var existing = byKey[key] {
@@ -497,9 +503,12 @@ final class IPodVideoLibrary {
                 if existing.cid == nil, let cid = entry.channelId, !cid.isEmpty {
                     existing.cid = cid
                 }
+                if existing.name == "YouTube" && isCleanName {
+                    existing.name = resolvedName
+                }
                 byKey[key] = existing
             } else {
-                byKey[key] = (cid: entry.channelId, name: cleanName, score: entryScore)
+                byKey[key] = (cid: entry.channelId, name: resolvedName, score: entryScore)
             }
         }
 
@@ -867,15 +876,30 @@ final class IPodVideoLibrary {
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if error == nil, status == 200, let data = data,
                    let json = try? JSONSerialization.jsonObject(with: data) {
+                    let browseTitle = self.extractChannelTitleFromBrowseJSON(json)
+                    let safeChannelName: String?
+                    if let title = browseTitle, !self.isMetricsOrDateText(title) {
+                        safeChannelName = title
+                        self.healWatchHistoryChannelName(channelId: cid, cleanName: title)
+                    } else if !self.isMetricsOrDateText(channel.channelName) {
+                        safeChannelName = channel.channelName
+                    } else {
+                        safeChannelName = nil
+                    }
                     let parsed = self.parseVideoItems(
                         from: json,
-                        defaultChannelName: channel.channelName,
+                        defaultChannelName: safeChannelName,
                         defaultChannelId: cid
                     )
                     if !parsed.isEmpty {
                         completion(parsed, true)
                         return
                     }
+                }
+                guard !self.isMetricsOrDateText(channel.channelName),
+                      channel.channelName.lowercased() != "youtube" else {
+                    completion([], status == 200)
+                    return
                 }
                 self.performSearchRequest(query: channel.channelName) { items, ok200 in
                     let targetLower = channel.channelName.lowercased()
@@ -886,10 +910,54 @@ final class IPodVideoLibrary {
             return
         }
 
+        guard !isMetricsOrDateText(channel.channelName),
+              channel.channelName.lowercased() != "youtube" else {
+            completion([], false)
+            return
+        }
         performSearchRequest(query: channel.channelName) { items, ok200 in
             let targetLower = channel.channelName.lowercased()
             let filtered = items.filter { $0.channelName.lowercased() == targetLower }
             completion(filtered.isEmpty ? items : filtered, ok200)
+        }
+    }
+
+    private func extractChannelTitleFromBrowseJSON(_ json: Any) -> String? {
+        guard let root = json as? [String: Any] else { return nil }
+        if let meta = root["metadata"] as? [String: Any],
+           let cmr = meta["channelMetadataRenderer"] as? [String: Any],
+           let title = (cmr["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            return title
+        }
+        if let header = root["header"] as? [String: Any],
+           let phr = header["pageHeaderRenderer"] as? [String: Any],
+           let title = (phr["pageTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            return title
+        }
+        return nil
+    }
+
+    private func healWatchHistoryChannelName(channelId: String, cleanName: String) {
+        guard !channelId.isEmpty, !cleanName.isEmpty else { return }
+        var history = loadWatchHistory()
+        var changed = false
+        for i in history.indices where history[i].channelId == channelId {
+            if isMetricsOrDateText(history[i].channelName) || history[i].channelName.lowercased() == "youtube" {
+                history[i] = VideoWatchHistoryEntry(
+                    videoId: history[i].videoId,
+                    title: history[i].title,
+                    channelName: cleanName,
+                    channelId: history[i].channelId,
+                    watchCount: history[i].watchCount,
+                    lastWatchedAt: history[i].lastWatchedAt
+                )
+                changed = true
+            }
+        }
+        if changed {
+            saveWatchHistory(history)
         }
     }
 
@@ -993,17 +1061,30 @@ final class IPodVideoLibrary {
             return nil
         }
 
+        var bylineCandidates: [String] = []
         var rowTexts: [String] = []
         if let metaInner = lockupMeta["metadata"] as? [String: Any],
            let cmvm = metaInner["contentMetadataViewModel"] as? [String: Any],
            let rows = cmvm["metadataRows"] as? [[String: Any]] {
             for row in rows {
+                let rowExt = row["lockupContentMetadataRowExtension"] as? [String: Any]
+                let isBylineRow = (rowExt?["contentType"] as? String) == "METADATA_ROW_CONTENT_TYPE_BYLINE"
                 if let parts = row["metadataParts"] as? [[String: Any]] {
                     for part in parts {
                         if let textObj = part["text"] as? [String: Any],
                            let content = (textObj["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                            !content.isEmpty {
                             rowTexts.append(content)
+                            let hasChannelRun: Bool = {
+                                guard let runs = textObj["commandRuns"] as? [[String: Any]] else { return false }
+                                return runs.contains { run in
+                                    let str = "\(run)"
+                                    return str.contains("WEB_PAGE_TYPE_CHANNEL") || str.contains("/@")
+                                }
+                            }()
+                            if isBylineRow || hasChannelRun {
+                                bylineCandidates.append(content)
+                            }
                         }
                     }
                 }
@@ -1019,11 +1100,14 @@ final class IPodVideoLibrary {
                 avatarChannelCandidate = cleaned
             }
         }
-        let fallbackChan = defaultChannelName ?? avatarChannelCandidate ?? "YouTube"
-        var channelCandidates = rowTexts
-        if let av = avatarChannelCandidate {
+        let cleanDefault = defaultChannelName.flatMap { isMetricsOrDateText($0) ? nil : $0 }
+        let cleanAvatar = avatarChannelCandidate.flatMap { isMetricsOrDateText($0) ? nil : $0 }
+        let fallbackChan = cleanDefault ?? cleanAvatar ?? "YouTube"
+        var channelCandidates = bylineCandidates
+        if let av = cleanAvatar {
             channelCandidates.append(av)
         }
+        channelCandidates.append(contentsOf: rowTexts)
         let channelName = pickCleanChannelName(from: channelCandidates, fallback: fallbackChan)
         let extractedChannelId = extractBrowseId(from: lockupMeta) ?? defaultChannelId
 
@@ -1092,20 +1176,27 @@ final class IPodVideoLibrary {
     }
 
     private func isMetricsOrDateText(_ raw: String) -> Bool {
-        let normalized = raw.replacingOccurrences(of: "\u{00A0}", with: " ")
+        let normalized = raw
+            .replacingOccurrences(of: "\u{00A0}", with: " ")
+            .replacingOccurrences(of: "\u{202F}", with: " ")
+            .replacingOccurrences(of: "\u{2009}", with: " ")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if normalized.isEmpty { return true }
         let lower = normalized.lowercased()
         let bannedTokens = [
-            "ditonton", "x ditonton", "views", "view", "menonton", "watching",
+            "ditonton", "x ditonton", "kali ditonton", "penayangan", "tayangan",
+            "tidak ada penayangan", "no views", "views", "view", "menonton", "watching",
             "subscriber", "pelanggan", "yang lalu", "lalu", "ago", "streamed",
             "disiarkan", "premiered", "tayang perdana", "dijadwalkan"
         ]
         if bannedTokens.contains(where: { lower.contains($0) }) {
             return true
         }
-        // Compact view counts such as "1,7 jt", "450 rb", "12K", "3.4M"
-        if normalized.range(of: #"^\d+([.,]\d+)?\s*(rb|jt|m|k|b)?$"#, options: [.regularExpression, .caseInsensitive]) != nil {
+        // Compact view counts such as "1,7 jt", "450 rb", "1,2 ribu", "12K", "3.4M", or pure integers
+        if normalized.range(of: #"^\d+([.,]\d+)?\s*(rb|ribu|jt|juta|m|k|b|miliar)?(\s*x)?$"#, options: [.regularExpression, .caseInsensitive]) != nil {
             return true
         }
         return false
@@ -1113,7 +1204,9 @@ final class IPodVideoLibrary {
 
     private func pickCleanChannelName(from candidates: [String], fallback: String) -> String {
         for raw in candidates {
-            let parts = raw.replacingOccurrences(of: "\u{00A0}", with: " ")
+            let parts = raw
+                .replacingOccurrences(of: "\u{00A0}", with: " ")
+                .replacingOccurrences(of: "\u{202F}", with: " ")
                 .components(separatedBy: "•")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
@@ -1121,7 +1214,11 @@ final class IPodVideoLibrary {
                 return part
             }
         }
-        return fallback
+        let cleanFallback = fallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanFallback.isEmpty && !isMetricsOrDateText(cleanFallback) {
+            return cleanFallback
+        }
+        return "YouTube"
     }
 
     private func formatCompactPublishedTextIfRelativeTime(_ raw: String) -> String? {
@@ -1352,6 +1449,7 @@ final class IPodVideoLibrary {
     func resolvePlayableVideo(
         for track: IPodTrack,
         forceRefresh: Bool = false,
+        preferAlternateClient: Bool = false,
         completion: @escaping (IPodVideoResolutionResult) -> Void
     ) {
         let vid = Self.videoId(fromTrackId: track.id)
@@ -1362,14 +1460,20 @@ final class IPodVideoLibrary {
             return
         }
 
-        if !forceRefresh, let cached = cachedResolvedStream(for: track) {
+        if !forceRefresh && !preferAlternateClient, let cached = cachedResolvedStream(for: track) {
             DispatchQueue.main.async {
                 completion(.playable(cached))
             }
             return
         }
 
-        let attempts: [VideoAttempt] = [
+        let attempts: [VideoAttempt] = preferAlternateClient ? [
+            VideoAttempt(client: .androidVR, refreshAndroidVisitorData: true, omitVisitorData: false),
+            VideoAttempt(client: .androidVR, refreshAndroidVisitorData: true, omitVisitorData: false),
+            VideoAttempt(client: .android, refreshAndroidVisitorData: true, omitVisitorData: false),
+            VideoAttempt(client: .visionOS, refreshAndroidVisitorData: true, omitVisitorData: false),
+            VideoAttempt(client: .ios, refreshAndroidVisitorData: false, omitVisitorData: true)
+        ] : [
             VideoAttempt(client: .ios, refreshAndroidVisitorData: false, omitVisitorData: true),
             VideoAttempt(client: .visionOS, refreshAndroidVisitorData: true, omitVisitorData: false),
             VideoAttempt(client: .androidVR, refreshAndroidVisitorData: true, omitVisitorData: false),
@@ -1694,12 +1798,26 @@ final class IPodVideoLibrary {
                 return
             }
 
+            struct HLSAudioCandidate {
+                let groupId: String
+                let uri: URL
+                let rawLine: String
+                let isOriginal: Bool
+                let isDubbed: Bool
+            }
+
             let lines = body.components(separatedBy: .newlines)
-            var audioCandidates: [(groupId: String, uri: URL, rawLine: String)] = []
-            var bestVariantByHeight: [Int: (
+            var audioCandidates: [HLSAudioCandidate] = []
+            var bestAVCByHeight: [Int: (
                 width: Int,
                 bandwidth: Double,
-                isAVC: Bool,
+                streamInfLine: String,
+                variantURI: String,
+                audioGroupId: String?
+            )] = [:]
+            var bestAnyByHeight: [Int: (
+                width: Int,
+                bandwidth: Double,
                 streamInfLine: String,
                 variantURI: String,
                 audioGroupId: String?
@@ -1713,7 +1831,17 @@ final class IPodVideoLibrary {
                        let audioURL = URL(string: uriStr, relativeTo: url)?.absoluteURL {
                         let gid = Self.extractHLSAttribute("GROUP-ID", from: trimmed) ?? ""
                         let fixedLine = trimmed.replacingOccurrences(of: "URI=\"\(uriStr)\"", with: "URI=\"\(audioURL.absoluteString)\"")
-                        audioCandidates.append((gid, audioURL, fixedLine))
+                        let trackName = (Self.extractHLSAttribute("NAME", from: trimmed) ?? "").lowercased()
+                        let audioContentId = (Self.extractHLSAttribute("YT-EXT-AUDIO-CONTENT-ID", from: trimmed) ?? "").lowercased()
+                        let isDub = trackName.contains("dubbed") || trackName.contains("sulih") || audioContentId.hasSuffix(".3")
+                        let isOrig = !isDub && (trackName.contains("original") || trackName.contains("asli") || audioContentId.hasSuffix(".4"))
+                        audioCandidates.append(HLSAudioCandidate(
+                            groupId: gid,
+                            uri: audioURL,
+                            rawLine: fixedLine,
+                            isOriginal: isOrig,
+                            isDubbed: isDub
+                        ))
                     }
                     idx += 1
                     continue
@@ -1740,15 +1868,26 @@ final class IPodVideoLibrary {
                             let height = dims[1]
                             let bw = Double(Self.extractHLSRawToken("BANDWIDTH", from: trimmed) ?? "") ?? 0
                             let codecs = (Self.extractHLSAttribute("CODECS", from: trimmed) ?? "").lowercased()
-                            let isAVC = codecs.contains("avc1")
+                            let isAVC = codecs.isEmpty || codecs.contains("avc1") || codecs.contains("h264")
                             let audioGroup = Self.extractHLSAttribute("AUDIO", from: trimmed)
+                            let cleanInfLine = Self.stripSubtitleAttribute(from: trimmed)
 
-                            if let existing = bestVariantByHeight[height] {
-                                if (isAVC && !existing.isAVC) || (isAVC == existing.isAVC && bw > existing.bandwidth) {
-                                    bestVariantByHeight[height] = (width, bw, isAVC, trimmed, variantURI, audioGroup)
+                            if isAVC {
+                                if let existing = bestAVCByHeight[height] {
+                                    if bw > existing.bandwidth {
+                                        bestAVCByHeight[height] = (width, bw, cleanInfLine, variantURI, audioGroup)
+                                    }
+                                } else {
+                                    bestAVCByHeight[height] = (width, bw, cleanInfLine, variantURI, audioGroup)
+                                }
+                            }
+                            if let existing = bestAnyByHeight[height] {
+                                if (isAVC && !((Self.extractHLSAttribute("CODECS", from: existing.streamInfLine) ?? "").lowercased().contains("avc1")))
+                                    || bw > existing.bandwidth {
+                                    bestAnyByHeight[height] = (width, bw, cleanInfLine, variantURI, audioGroup)
                                 }
                             } else {
-                                bestVariantByHeight[height] = (width, bw, isAVC, trimmed, variantURI, audioGroup)
+                                bestAnyByHeight[height] = (width, bw, cleanInfLine, variantURI, audioGroup)
                             }
                         }
                     }
@@ -1758,11 +1897,57 @@ final class IPodVideoLibrary {
                 idx += 1
             }
 
+            let bestVariantByHeight = bestAVCByHeight.isEmpty ? bestAnyByHeight : bestAVCByHeight
+
             let preferredAudioURL = audioCandidates.sorted {
+                if $0.isOriginal != $1.isOriginal { return $0.isOriginal }
+                if $0.isDubbed != $1.isDubbed { return !$0.isDubbed }
                 let g0 = Int($0.groupId) ?? 0
                 let g1 = Int($1.groupId) ?? 0
                 return g0 > g1
             }.first?.uri
+
+            func selectOriginalAudioLines(forGroupIds groupIds: Set<String>) -> [String] {
+                var result: [String] = []
+                for gid in groupIds.sorted() {
+                    let groupTracks = audioCandidates.filter { $0.groupId == gid }
+                    guard !groupTracks.isEmpty else { continue }
+                    let origTracks = groupTracks.filter { $0.isOriginal }
+                    let chosenTracks: [HLSAudioCandidate]
+                    if !origTracks.isEmpty {
+                        chosenTracks = [origTracks[0]]
+                    } else {
+                        let nonDub = groupTracks.filter { !$0.isDubbed }
+                        chosenTracks = nonDub.isEmpty ? [groupTracks[0]] : [nonDub[0]]
+                    }
+                    for (idx, item) in chosenTracks.enumerated() {
+                        result.append(Self.forceAudioMediaDefault(item.rawLine, isDefault: idx == 0))
+                    }
+                }
+                return result
+            }
+
+            let sortedHeights = bestVariantByHeight.keys.filter { $0 <= 1080 }.sorted(by: >)
+            let heightsToUse = sortedHeights.isEmpty ? bestVariantByHeight.keys.sorted(by: >) : sortedHeights
+
+            var autoURL: URL = url
+            var autoManifestBody: String? = nil
+            if !heightsToUse.isEmpty {
+                var autoLines = ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS"]
+                let usedGroups = Set(heightsToUse.compactMap { bestVariantByHeight[$0]?.audioGroupId }.filter { !$0.isEmpty })
+                autoLines.append(contentsOf: selectOriginalAudioLines(forGroupIds: usedGroups))
+                for h in heightsToUse {
+                    if let info = bestVariantByHeight[h] {
+                        autoLines.append(info.streamInfLine)
+                        autoLines.append(info.variantURI)
+                    }
+                }
+                let joined = autoLines.joined(separator: "\n") + "\n"
+                autoManifestBody = joined
+                if let registered = IPodLocalHLSServer.shared.registerManifest(joined) {
+                    autoURL = registered
+                }
+            }
 
             var options: [IPodVideoQualityOption] = [
                 IPodVideoQualityOption(
@@ -1771,21 +1956,17 @@ final class IPodVideoLibrary {
                     height: 0,
                     maxSize: .zero,
                     peakBitRate: 0,
-                    directURL: url,
-                    userAgent: userAgent
+                    directURL: autoURL,
+                    userAgent: userAgent,
+                    hlsManifestBody: autoManifestBody
                 )
             ]
 
-            let sortedHeights = bestVariantByHeight.keys.filter { $0 <= 1080 }.sorted(by: >)
-            let heightsToUse = sortedHeights.isEmpty ? bestVariantByHeight.keys.sorted(by: >) : sortedHeights
             for h in heightsToUse {
                 if let info = bestVariantByHeight[h] {
                     var manifestLines = ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS"]
                     if let gid = info.audioGroupId, !gid.isEmpty {
-                        let matchingAudio = audioCandidates.filter { $0.groupId == gid }
-                        for audio in matchingAudio {
-                            manifestLines.append(audio.rawLine)
-                        }
+                        manifestLines.append(contentsOf: selectOriginalAudioLines(forGroupIds: [gid]))
                     }
                     manifestLines.append(info.streamInfLine)
                     manifestLines.append(info.variantURI)
@@ -1811,6 +1992,31 @@ final class IPodVideoLibrary {
                 completion(options, preferredAudioURL)
             }
         }.resume()
+    }
+
+    private static func stripSubtitleAttribute(from streamInfLine: String) -> String {
+        var s = streamInfLine
+        s = s.replacingOccurrences(of: #",\s*SUBTITLES="[^"]*""#, with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: #"SUBTITLES="[^"]*"\s*,"#, with: "", options: .regularExpression)
+        return s
+    }
+
+    private static func forceAudioMediaDefault(_ line: String, isDefault: Bool) -> String {
+        var s = line
+        let targetDefault = isDefault ? "DEFAULT=YES" : "DEFAULT=NO"
+        if s.range(of: #"DEFAULT=(YES|NO)"#, options: .regularExpression) != nil {
+            s = s.replacingOccurrences(of: #"DEFAULT=(YES|NO)"#, with: targetDefault, options: .regularExpression)
+        } else {
+            s += ",\(targetDefault)"
+        }
+        if isDefault {
+            if s.range(of: #"AUTOSELECT=(YES|NO)"#, options: .regularExpression) != nil {
+                s = s.replacingOccurrences(of: #"AUTOSELECT=(YES|NO)"#, with: "AUTOSELECT=YES", options: .regularExpression)
+            } else {
+                s += ",AUTOSELECT=YES"
+            }
+        }
+        return s
     }
 
     private static func defaultHLSFallbackOptions() -> [IPodVideoQualityOption] {

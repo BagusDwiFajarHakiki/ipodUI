@@ -1392,9 +1392,11 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             return
         }
         guard !actions.isEmpty else { return }
-        let next = (focusedActionIndex + steps % actions.count + actions.count) % actions.count
-        focusedActionIndex = next
-        styleActionButtons()
+        let next = min(max(0, focusedActionIndex + steps), actions.count - 1)
+        if next != focusedActionIndex {
+            focusedActionIndex = next
+            styleActionButtons()
+        }
     }
 
     func triggerFocusedAction() {
