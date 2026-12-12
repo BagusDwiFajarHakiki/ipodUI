@@ -83,6 +83,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var isShuffleActive = false
     private var isFetchingMoreRecommendations = false
     private var pendingPlayNextAfterRecommendations = false
+    private var shouldRecordCurrentVideoAsFavorite = true
 
     // Stream Watchdog Tweak state
     private var lastObservedElapsed: TimeInterval = -1
@@ -884,6 +885,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             }
             if shouldAdvanceOnArrival && self.currentQueue.indices.contains(self.currentTrackIndex + 1) {
                 self.currentTrackIndex += 1
+                self.shouldRecordCurrentVideoAsFavorite = false
                 self.playTrack(at: self.currentTrackIndex, transitionDirection: 1)
             }
         }
@@ -1379,8 +1381,14 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 activeIndex = offsetInPage
                 menuStack[menuStack.count - 1] = (.streamingSongs(pageIndex: targetPage), offsetInPage)
             } else if let top = menuStack.last, case .videos = top.node,
-                      currentQueue.indices.contains(currentTrackIndex),
-                      let matchedVideoIdx = IPodVideoLibrary.shared.displayTracks.firstIndex(where: { $0.id == currentQueue[currentTrackIndex].id }) {
+                      currentQueue.indices.contains(currentTrackIndex) {
+                let currentTrack = currentQueue[currentTrackIndex]
+                let prevSelectedItem = menuStack.last?.selectedIndex ?? 1
+                let preferredCatalogIdx = max(0, prevSelectedItem - 1) + 1
+                let matchedVideoIdx = IPodVideoLibrary.shared.ensureVideoTrackInCatalog(
+                    currentTrack,
+                    preferredIndex: preferredCatalogIdx
+                )
                 activeIndex = matchedVideoIdx + 1
                 menuStack[menuStack.count - 1].selectedIndex = activeIndex
             } else if let top = menuStack.last, case .radio = top.node,
@@ -1902,6 +1910,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
 
         watchdogRecoveriesForCurrentTrack = 0
+        shouldRecordCurrentVideoAsFavorite = true
         playTrack(at: currentTrackIndex, transitionDirection: 0)
         openNowPlayingScreen(animateFromCoverFlow: wasCoverFlow)
         if useRelatedOrder {
@@ -2633,7 +2642,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 IPodStreamingLibrary.shared.recordStreamingListen(track: track)
                 IPodStreamingLibrary.shared.ensureArtworkLoaded(for: track)
             } else if isVideoTrack {
-                IPodVideoLibrary.shared.recordVideoWatch(track: track)
+                IPodVideoLibrary.shared.recordVideoWatch(track: track, recordAsFavorite: shouldRecordCurrentVideoAsFavorite)
                 IPodVideoLibrary.shared.ensureArtworkLoaded(for: track)
             }
         }
@@ -3278,6 +3287,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     private func switchToTrack(at targetIndex: Int, transitionDirection: Int, afterPlay: (() -> Void)? = nil) {
         guard currentQueue.indices.contains(targetIndex) else { return }
+        shouldRecordCurrentVideoAsFavorite = false
         currentTrackIndex = targetIndex
         trackChangeSequenceToken &+= 1
         let seq = trackChangeSequenceToken

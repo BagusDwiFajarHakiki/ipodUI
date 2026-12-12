@@ -292,6 +292,7 @@ final class IPodVideoLibrary {
     private var artworkByVideoId: [String: UIImage] = [:]
     private var inFlightArtworkIds = Set<String>()
     private var resolvedStreamCache: [String: (stream: IPodResolvedVideoStream, resolvedAt: Date)] = [:]
+    private var cachedVideoItemsById: [String: IPodVideoItem] = [:]
     private let cacheLock = NSLock()
     private let androidVisitorDataLock = NSLock()
     private var androidVisitorData: String?
@@ -363,7 +364,11 @@ final class IPodVideoLibrary {
     func videoItem(forTrackId trackId: String) -> IPodVideoItem? {
         let vid = Self.videoId(fromTrackId: trackId)
         if let f = homeFeedVideos.first(where: { $0.videoId == vid }) { return f }
-        return searchResults.first(where: { $0.videoId == vid })
+        if let s = searchResults.first(where: { $0.videoId == vid }) { return s }
+        cacheLock.lock()
+        let cached = cachedVideoItemsById[vid]
+        cacheLock.unlock()
+        return cached
     }
 
     func cachedArtwork(for videoId: String) -> UIImage? {
@@ -442,12 +447,13 @@ final class IPodVideoLibrary {
     }
 
     // MARK: - Watch History & Channel-First Home Recommendations
-    func recordVideoWatch(track: IPodTrack) {
+    func recordVideoWatch(track: IPodTrack, recordAsFavorite: Bool = true) {
         guard Self.isVideoTrackId(track.id) else { return }
         let vid = Self.videoId(fromTrackId: track.id)
         guard !vid.isEmpty else { return }
 
         markVideoWatched(vid)
+        guard recordAsFavorite else { return }
         undismissVideo(vid)
 
         let matchedChannelId = videoItem(forTrackId: track.id)?.channelId
@@ -914,6 +920,64 @@ final class IPodVideoLibrary {
             result.append(item)
         }
         return result
+    }
+
+    func ensureVideoTrackInCatalog(_ track: IPodTrack, preferredIndex: Int) -> Int {
+        let vid = Self.videoId(fromTrackId: track.id)
+        guard !vid.isEmpty else { return 0 }
+
+        var activeList = isSearchingCatalog ? searchResults : homeFeedVideos
+        if let existingIdx = activeList.firstIndex(where: { $0.videoId == vid }) {
+            if let art = track.artworkImage {
+                cacheLock.lock()
+                if artworkByVideoId[vid] == nil {
+                    artworkByVideoId[vid] = art
+                }
+                cacheLock.unlock()
+            }
+            if cachedArtwork(for: vid) == nil {
+                ensureArtworkLoaded(for: track)
+            }
+            return existingIdx
+        }
+
+        cacheLock.lock()
+        let cachedMeta = cachedVideoItemsById[vid]
+        cacheLock.unlock()
+
+        let insertedItem = cachedMeta ?? IPodVideoItem(
+            videoId: vid,
+            title: track.title,
+            channelName: track.artist,
+            channelId: nil,
+            duration: track.duration,
+            thumbnailURL: "https://i.ytimg.com/vi/\(vid)/hqdefault.jpg",
+            publishedTimeText: nil
+        )
+        let maxCap = isSearchingCatalog ? max(activeList.count + 1, 40) : feedTargetCount
+        let clampedTarget = activeList.count >= maxCap ? max(0, maxCap - 1) : activeList.count
+        let insertIdx = min(max(0, preferredIndex), clampedTarget)
+        activeList.insert(insertedItem, at: insertIdx)
+        if activeList.count > maxCap {
+            activeList.removeLast()
+        }
+        if isSearchingCatalog {
+            searchResults = activeList
+        } else {
+            homeFeedVideos = activeList
+        }
+
+        if let art = track.artworkImage {
+            cacheLock.lock()
+            if artworkByVideoId[vid] == nil {
+                artworkByVideoId[vid] = art
+            }
+            cacheLock.unlock()
+        }
+        if cachedArtwork(for: vid) == nil {
+            loadArtworksAsync(for: [insertedItem])
+        }
+        return insertIdx
     }
 
     func fetchRelatedRecommendations(
@@ -2483,6 +2547,9 @@ final class IPodVideoLibrary {
     }
 
     private func makeTrack(from item: IPodVideoItem) -> IPodTrack {
+        cacheLock.lock()
+        cachedVideoItemsById[item.videoId] = item
+        cacheLock.unlock()
         return IPodTrack(
             id: "ytvideo_\(item.videoId)",
             title: item.title,
