@@ -1242,7 +1242,10 @@ static void LockPodCleanupTransitionWindow(void);
     UIView *_clockGroupView;
     UIView *_clockDigitsView;
     UILabel *_bigClockLabel;
+    UILabel *_bigMinuteLabel;
+    UIView *_clockAccentMaskHost;
     UILabel *_bigClockAccentLabel;
+    UILabel *_bigMinuteAccentLabel;
     CAShapeLayer *_bigClockMaskLayer;
     UILabel *_bigDateLabel;
 
@@ -1250,6 +1253,10 @@ static void LockPodCleanupTransitionWindow(void);
     NSLayoutConstraint *_screenTopConstraint;
     NSLayoutConstraint *_wheelBottomConstraint;
     NSLayoutConstraint *_clockGroupCenterYConstraint;
+    NSLayoutConstraint *_portraitClockBottomConstraint;
+    NSLayoutConstraint *_minuteTopConstraint;
+    NSLayoutConstraint *_landscapeMinuteBottomConstraint;
+    NSLayoutConstraint *_dateTopConstraint;
 
     LockPodTheme _theme;
     BOOL _isAmbientGlowEnabled;
@@ -1258,7 +1265,8 @@ static void LockPodCleanupTransitionWindow(void);
     NSUInteger _mediaRefreshSeq;
     NSTimer *_tickTimer;
     NSDateFormatter *_timeFormatter;
-    NSDateFormatter *_stackedClockFormatter;
+    NSDateFormatter *_hourFormatter;
+    NSDateFormatter *_minuteFormatter;
     NSDateFormatter *_dateFormatter;
     NSDateFormatter *_shortDateFormatter;
     CMMotionManager *_motionManager;
@@ -1279,8 +1287,10 @@ static void LockPodCleanupTransitionWindow(void);
 
         _timeFormatter = [[NSDateFormatter alloc] init];
         _timeFormatter.dateFormat = @"HH:mm";
-        _stackedClockFormatter = [[NSDateFormatter alloc] init];
-        _stackedClockFormatter.dateFormat = @"HH\nmm";
+        _hourFormatter = [[NSDateFormatter alloc] init];
+        _hourFormatter.dateFormat = @"HH";
+        _minuteFormatter = [[NSDateFormatter alloc] init];
+        _minuteFormatter.dateFormat = @"mm";
         _dateFormatter = [[NSDateFormatter alloc] init];
         _dateFormatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US"];
         _dateFormatter.dateFormat = @"EEEE, d MMMM";
@@ -1365,11 +1375,13 @@ static void LockPodCleanupTransitionWindow(void);
 
     _clockGroupView = [[UIView alloc] init];
     _clockGroupView.userInteractionEnabled = NO;
+    _clockGroupView.clipsToBounds = NO;
     _clockGroupView.translatesAutoresizingMaskIntoConstraints = NO;
     [_idleClockContainer addSubview:_clockGroupView];
 
     _clockDigitsView = [[UIView alloc] init];
     _clockDigitsView.userInteractionEnabled = NO;
+    _clockDigitsView.clipsToBounds = NO;
     _clockDigitsView.transform = CGAffineTransformMakeScale(1.04, 1.16);
     _clockDigitsView.translatesAutoresizingMaskIntoConstraints = NO;
     [_clockGroupView addSubview:_clockDigitsView];
@@ -1377,16 +1389,40 @@ static void LockPodCleanupTransitionWindow(void);
     _bigClockLabel = [[UILabel alloc] init];
     _bigClockLabel.font = [UIFont monospacedDigitSystemFontOfSize:64.0 weight:UIFontWeightMedium];
     _bigClockLabel.textAlignment = NSTextAlignmentCenter;
+    _bigClockLabel.clipsToBounds = NO;
     _bigClockLabel.translatesAutoresizingMaskIntoConstraints = NO;
     [_clockDigitsView addSubview:_bigClockLabel];
+
+    _bigMinuteLabel = [[UILabel alloc] init];
+    _bigMinuteLabel.font = [UIFont monospacedDigitSystemFontOfSize:64.0 weight:UIFontWeightSemibold];
+    _bigMinuteLabel.textAlignment = NSTextAlignmentCenter;
+    _bigMinuteLabel.clipsToBounds = NO;
+    _bigMinuteLabel.hidden = YES;
+    _bigMinuteLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_clockDigitsView addSubview:_bigMinuteLabel];
+
+    _clockAccentMaskHost = [[UIView alloc] init];
+    _clockAccentMaskHost.userInteractionEnabled = NO;
+    _clockAccentMaskHost.clipsToBounds = NO;
+    _clockAccentMaskHost.translatesAutoresizingMaskIntoConstraints = NO;
+    _bigClockMaskLayer = [CAShapeLayer layer];
+    _clockAccentMaskHost.layer.mask = _bigClockMaskLayer;
+    [_clockDigitsView addSubview:_clockAccentMaskHost];
 
     _bigClockAccentLabel = [[UILabel alloc] init];
     _bigClockAccentLabel.font = [UIFont monospacedDigitSystemFontOfSize:64.0 weight:UIFontWeightMedium];
     _bigClockAccentLabel.textAlignment = NSTextAlignmentCenter;
+    _bigClockAccentLabel.clipsToBounds = NO;
     _bigClockAccentLabel.translatesAutoresizingMaskIntoConstraints = NO;
-    _bigClockMaskLayer = [CAShapeLayer layer];
-    _bigClockAccentLabel.layer.mask = _bigClockMaskLayer;
-    [_clockDigitsView addSubview:_bigClockAccentLabel];
+    [_clockAccentMaskHost addSubview:_bigClockAccentLabel];
+
+    _bigMinuteAccentLabel = [[UILabel alloc] init];
+    _bigMinuteAccentLabel.font = [UIFont monospacedDigitSystemFontOfSize:64.0 weight:UIFontWeightSemibold];
+    _bigMinuteAccentLabel.textAlignment = NSTextAlignmentCenter;
+    _bigMinuteAccentLabel.clipsToBounds = NO;
+    _bigMinuteAccentLabel.hidden = YES;
+    _bigMinuteAccentLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    [_clockAccentMaskHost addSubview:_bigMinuteAccentLabel];
 
     _bigDateLabel = [[UILabel alloc] init];
     _bigDateLabel.font = [UIFont systemFontOfSize:13.5 weight:UIFontWeightMedium];
@@ -1402,6 +1438,10 @@ static void LockPodCleanupTransitionWindow(void);
     _screenTopConstraint = [_screenView.topAnchor constraintEqualToAnchor:self.topAnchor constant:14];
     _wheelBottomConstraint = [_clickWheel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-48];
     _clockGroupCenterYConstraint = [_clockGroupView.centerYAnchor constraintEqualToAnchor:_screenView.centerYAnchor constant:0];
+    _portraitClockBottomConstraint = [_bigClockLabel.bottomAnchor constraintEqualToAnchor:_clockDigitsView.bottomAnchor];
+    _minuteTopConstraint = [_bigMinuteLabel.topAnchor constraintEqualToAnchor:_bigClockLabel.bottomAnchor constant:-16];
+    _landscapeMinuteBottomConstraint = [_bigMinuteLabel.bottomAnchor constraintEqualToAnchor:_clockDigitsView.bottomAnchor];
+    _dateTopConstraint = [_bigDateLabel.topAnchor constraintEqualToAnchor:_clockDigitsView.bottomAnchor constant:4];
 
     NSLayoutConstraint *wifiW = [_wifiView.widthAnchor constraintEqualToConstant:14];
     wifiW.priority = UILayoutPriorityDefaultHigh;
@@ -1463,16 +1503,31 @@ static void LockPodCleanupTransitionWindow(void);
         [_clockDigitsView.trailingAnchor constraintLessThanOrEqualToAnchor:_clockGroupView.trailingAnchor],
 
         [_bigClockLabel.topAnchor constraintEqualToAnchor:_clockDigitsView.topAnchor],
-        [_bigClockLabel.bottomAnchor constraintEqualToAnchor:_clockDigitsView.bottomAnchor],
-        [_bigClockLabel.leadingAnchor constraintEqualToAnchor:_clockDigitsView.leadingAnchor],
-        [_bigClockLabel.trailingAnchor constraintEqualToAnchor:_clockDigitsView.trailingAnchor],
+        _portraitClockBottomConstraint,
+        [_bigClockLabel.centerXAnchor constraintEqualToAnchor:_clockDigitsView.centerXAnchor],
+        [_bigClockLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_clockDigitsView.leadingAnchor],
+        [_bigClockLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_clockDigitsView.trailingAnchor],
+
+        [_bigMinuteLabel.centerXAnchor constraintEqualToAnchor:_clockDigitsView.centerXAnchor],
+        [_bigMinuteLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_clockDigitsView.leadingAnchor],
+        [_bigMinuteLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_clockDigitsView.trailingAnchor],
+
+        [_clockAccentMaskHost.topAnchor constraintEqualToAnchor:_clockDigitsView.topAnchor],
+        [_clockAccentMaskHost.bottomAnchor constraintEqualToAnchor:_clockDigitsView.bottomAnchor],
+        [_clockAccentMaskHost.leadingAnchor constraintEqualToAnchor:_clockDigitsView.leadingAnchor],
+        [_clockAccentMaskHost.trailingAnchor constraintEqualToAnchor:_clockDigitsView.trailingAnchor],
 
         [_bigClockAccentLabel.topAnchor constraintEqualToAnchor:_bigClockLabel.topAnchor],
         [_bigClockAccentLabel.bottomAnchor constraintEqualToAnchor:_bigClockLabel.bottomAnchor],
         [_bigClockAccentLabel.leadingAnchor constraintEqualToAnchor:_bigClockLabel.leadingAnchor],
         [_bigClockAccentLabel.trailingAnchor constraintEqualToAnchor:_bigClockLabel.trailingAnchor],
 
-        [_bigDateLabel.topAnchor constraintEqualToAnchor:_clockDigitsView.bottomAnchor constant:4],
+        [_bigMinuteAccentLabel.topAnchor constraintEqualToAnchor:_bigMinuteLabel.topAnchor],
+        [_bigMinuteAccentLabel.bottomAnchor constraintEqualToAnchor:_bigMinuteLabel.bottomAnchor],
+        [_bigMinuteAccentLabel.leadingAnchor constraintEqualToAnchor:_bigMinuteLabel.leadingAnchor],
+        [_bigMinuteAccentLabel.trailingAnchor constraintEqualToAnchor:_bigMinuteLabel.trailingAnchor],
+
+        _dateTopConstraint,
         [_bigDateLabel.centerXAnchor constraintEqualToAnchor:_clockGroupView.centerXAnchor],
         [_bigDateLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_clockGroupView.leadingAnchor],
         [_bigDateLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_clockGroupView.trailingAnchor],
@@ -1710,20 +1765,22 @@ static void LockPodCleanupTransitionWindow(void);
 
 - (void)applyClockOrientationLayoutAnimated:(BOOL)animated {
     BOOL isLandscapeClock = (fabs(_clockOrientationAngle) > 0.1);
-    CGFloat targetCenterY = isLandscapeClock ? 14.0 : 0.0;
+    CGFloat targetCenterY = 0.0;
     CGFloat fitScale = 1.0;
     if (isLandscapeClock && _screenView.bounds.size.height > 60.0) {
         CGFloat clockVisualW = _clockDigitsView.bounds.size.width * 1.06;
         CGFloat dateVisualW = _bigDateLabel.bounds.size.width;
         CGFloat contentW = MAX(clockVisualW, dateVisualW);
-        CGFloat usableVertical = MAX(100.0, (_screenView.bounds.size.height - 28.0) - 16.0);
-        if (contentW > usableVertical && contentW > 1.0) {
-            fitScale = MIN(fitScale, MAX(0.76, usableVertical / contentW));
+        // Rotated clock width runs along chassis Y centered at lcdH/2; keep symmetric margin clear of 28pt headerBar
+        CGFloat usableAlongY = MAX(100.0, _screenView.bounds.size.height - 68.0);
+        if (contentW > usableAlongY && contentW > 1.0) {
+            fitScale = MIN(fitScale, MAX(0.76, usableAlongY / contentW));
         }
-        CGFloat contentH = _clockGroupView.bounds.size.height * 1.08;
-        CGFloat usableHoriz = MAX(140.0, _screenView.bounds.size.width - 16.0);
-        if (contentH > usableHoriz && contentH > 1.0) {
-            fitScale = MIN(fitScale, MAX(0.76, usableHoriz / contentH));
+        // Rotated clock height runs along chassis X (lcdW)
+        CGFloat contentH = _clockGroupView.bounds.size.height * 1.06;
+        CGFloat usableAlongX = MAX(140.0, _screenView.bounds.size.width - 20.0);
+        if (contentH > usableAlongX && contentH > 1.0) {
+            fitScale = MIN(fitScale, MAX(0.76, usableAlongX / contentH));
         }
     }
     CGAffineTransform targetTransform = CGAffineTransformScale(CGAffineTransformMakeRotation(_clockOrientationAngle), fitScale, fitScale);
@@ -1820,7 +1877,9 @@ static void LockPodCleanupTransitionWindow(void);
 
     _headerLeftLabel.textColor = pri;
     _bigClockLabel.textColor = pri;
+    _bigMinuteLabel.textColor = pri;
     _bigClockAccentLabel.textColor = accent;
+    _bigMinuteAccentLabel.textColor = accent;
     _bigDateLabel.textColor = sec;
 
     UIColor *statusIcon = isObsidian ? [UIColor whiteColor] : pri;
@@ -1848,9 +1907,9 @@ static void LockPodCleanupTransitionWindow(void);
     CGFloat clamped = MIN(MAX(progress, 0.0), 1.0);
     _currentUnlockProgress = clamped;
 
-    CGRect bounds = _bigClockAccentLabel.bounds;
+    CGRect bounds = _clockAccentMaskHost.bounds;
     _bigClockMaskLayer.frame = bounds;
-    CGRect targetRect = CGRectMake(0, 0, bounds.size.width * clamped, bounds.size.height);
+    CGRect targetRect = CGRectMake(0, -12, bounds.size.width * clamped, bounds.size.height + 24);
     CGPathRef targetPath = [UIBezierPath bezierPathWithRect:targetRect].CGPath;
     if (animated) {
         CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"path"];
@@ -1877,34 +1936,48 @@ static void LockPodCleanupTransitionWindow(void);
 
     if (isLandscapeClock) {
         CGFloat usableV = (_screenView.bounds.size.height > 60.0) ? MAX(120.0, _screenView.bounds.size.height - 28.0 - 16.0) : 206.0;
-        CGFloat landscapePt = round(MIN(MAX(usableV * 0.34, 62.0), 84.0));
+        CGFloat landscapePt = round(MIN(MAX(usableV * 0.35, 62.0), 86.0));
         UIFont *stackedFont = [UIFont monospacedDigitSystemFontOfSize:landscapePt weight:UIFontWeightSemibold];
-        CGFloat lineH = round(landscapePt * 0.84);
-        NSMutableParagraphStyle *pStyle = [[NSMutableParagraphStyle alloc] init];
-        pStyle.alignment = NSTextAlignmentCenter;
-        pStyle.maximumLineHeight = lineH;
-        pStyle.minimumLineHeight = lineH;
-        pStyle.lineSpacing = 0.0;
+        NSString *hourStr = [_hourFormatter stringFromDate:now];
+        NSString *minStr = [_minuteFormatter stringFromDate:now];
 
-        NSString *stackedStr = [_stackedClockFormatter stringFromDate:now];
-        NSDictionary *attrs = @{
-            NSFontAttributeName: stackedFont,
-            NSParagraphStyleAttributeName: pStyle
-        };
-        NSAttributedString *attrStr = [[NSAttributedString alloc] initWithString:stackedStr attributes:attrs];
-        _bigClockLabel.numberOfLines = 2;
-        _bigClockAccentLabel.numberOfLines = 2;
+        _portraitClockBottomConstraint.active = NO;
+        _minuteTopConstraint.constant = -round(landscapePt * 0.25);
+        _minuteTopConstraint.active = YES;
+        _landscapeMinuteBottomConstraint.active = YES;
+
+        _bigMinuteLabel.hidden = NO;
+        _bigMinuteAccentLabel.hidden = NO;
+        _bigClockLabel.numberOfLines = 1;
+        _bigClockAccentLabel.numberOfLines = 1;
+        _bigClockLabel.attributedText = nil;
+        _bigClockAccentLabel.attributedText = nil;
+
         _bigClockLabel.font = stackedFont;
         _bigClockAccentLabel.font = stackedFont;
-        _bigClockLabel.attributedText = attrStr;
-        _bigClockAccentLabel.attributedText = attrStr;
-        _clockDigitsView.transform = CGAffineTransformMakeScale(1.06, 1.08);
+        _bigMinuteLabel.font = stackedFont;
+        _bigMinuteAccentLabel.font = stackedFont;
+
+        _bigClockLabel.text = hourStr;
+        _bigClockAccentLabel.text = hourStr;
+        _bigMinuteLabel.text = minStr;
+        _bigMinuteAccentLabel.text = minStr;
+
+        _clockDigitsView.transform = CGAffineTransformMakeScale(1.06, 1.06);
+        _dateTopConstraint.constant = -round(landscapePt * 0.06);
         _bigDateLabel.font = [UIFont systemFontOfSize:MIN(MAX(targetDatePt, 13.5), 15.5) weight:UIFontWeightMedium];
         _bigDateLabel.text = [_shortDateFormatter stringFromDate:now];
     } else {
         CGFloat portraitPt = round(MIN(MAX(lcdW * 0.220, 60.0), 78.0));
         UIFont *portraitFont = [UIFont monospacedDigitSystemFontOfSize:portraitPt weight:UIFontWeightMedium];
         NSString *timeStr = [_timeFormatter stringFromDate:now];
+
+        _minuteTopConstraint.active = NO;
+        _landscapeMinuteBottomConstraint.active = NO;
+        _portraitClockBottomConstraint.active = YES;
+
+        _bigMinuteLabel.hidden = YES;
+        _bigMinuteAccentLabel.hidden = YES;
         _bigClockLabel.numberOfLines = 1;
         _bigClockAccentLabel.numberOfLines = 1;
         _bigClockLabel.attributedText = nil;
@@ -1913,7 +1986,9 @@ static void LockPodCleanupTransitionWindow(void);
         _bigClockAccentLabel.font = portraitFont;
         _bigClockLabel.text = timeStr;
         _bigClockAccentLabel.text = timeStr;
+
         _clockDigitsView.transform = CGAffineTransformMakeScale(1.04, 1.16);
+        _dateTopConstraint.constant = 4.0;
         _bigDateLabel.font = [UIFont systemFontOfSize:targetDatePt weight:UIFontWeightMedium];
         _bigDateLabel.text = [_dateFormatter stringFromDate:now];
     }
@@ -2263,7 +2338,8 @@ static void LockPodLockFromAppRequest(void) {
     }];
 }
 
-static BOOL LockPodIsIPodFrontmost(NSString *targetBID) {
+static BOOL LockPodIsBundleIDFrontmost(NSString *targetBID) {
+    if (!targetBID || targetBID.length == 0) return NO;
     UIApplication *springboardApp = [UIApplication sharedApplication];
     SEL frontAppSel = NSSelectorFromString(@"_accessibilityFrontMostApplication");
     if (springboardApp && [springboardApp respondsToSelector:frontAppSel]) {
@@ -2271,7 +2347,10 @@ static BOOL LockPodIsIPodFrontmost(NSString *targetBID) {
         SEL bidSel = NSSelectorFromString(@"bundleIdentifier");
         if (frontApp && [frontApp respondsToSelector:bidSel]) {
             NSString *bid = ((NSString *(*)(id, SEL))objc_msgSend)(frontApp, bidSel);
-            if ([bid isEqualToString:targetBID] || [bid isEqualToString:@"com.local.ipod"]) {
+            if ([bid isEqualToString:targetBID]) {
+                return YES;
+            }
+            if ([targetBID hasPrefix:@"com.local.ipod"] && [bid isEqualToString:@"com.local.ipod"]) {
                 return YES;
             }
         }
@@ -2279,9 +2358,13 @@ static BOOL LockPodIsIPodFrontmost(NSString *targetBID) {
     return NO;
 }
 
+static BOOL LockPodIsIPodFrontmost(NSString *targetBID) {
+    return LockPodIsBundleIDFrontmost(targetBID ?: @"com.local.ipod");
+}
+
 static void LockPodLaunchBundleIdentifierNow(NSString *targetBID) {
     if (!targetBID || targetBID.length == 0) return;
-    if (LockPodIsIPodFrontmost(targetBID)) return;
+    if (LockPodIsBundleIDFrontmost(targetBID)) return;
 
     UIApplication *springboardApp = [UIApplication sharedApplication];
     BOOL activated = NO;
@@ -2388,8 +2471,15 @@ static void LockPodUnlockAndOpenCamera(LockPodLockScreenView *overlay) {
         [UIView performWithoutAnimation:^{
             LockPodLaunchBundleIdentifierNow(@"com.apple.camera");
         }];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (!LockPodIsBundleIDFrontmost(@"com.apple.camera")) {
+                [UIView performWithoutAnimation:^{
+                    LockPodLaunchBundleIdentifierNow(@"com.apple.camera");
+                }];
+            }
+        });
 
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.24 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
             UIWindow *win = gLockPodTransitionWindow;
             if (!win) return;
             [UIView animateWithDuration:0.22 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
@@ -2566,7 +2656,8 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockCurtain);
         } else {
             gPendingAppReadyCurtainBlock = ^{
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.02 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockCurtain);
+                // Give SpringBoard app-launch workspace zoom (~0.26s) time to settle behind gLockPodTransitionWindow before lifting the LCD curtain
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockCurtain);
             };
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.80 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockCurtain);
         }

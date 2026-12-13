@@ -300,7 +300,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         if launchedFromLockPod && !didNotifyLockPodReady {
             didNotifyLockPodReady = true
             view.layoutIfNeeded()
-            postAppReadyToLockPod()
+            DispatchQueue.main.async { [weak self] in
+                self?.postAppReadyToLockPod()
+            }
         }
         guard !hasStartedLaunchBoot else { return }
         hasStartedLaunchBoot = true
@@ -1862,6 +1864,15 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     func clickWheelDidLongPressPlayPause() {
         screenView.dismissBootOverlayImmediatelyIfNeeded()
+        if currentQueue.indices.contains(currentTrackIndex),
+           IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id) {
+            syncLandscapeVideoModeToLockPod(isLandscapeVideoFullscreen)
+            if !isVideoAudioOnlyMode {
+                enterAudioOnlyForScreenLock()
+            }
+        } else {
+            syncLandscapeVideoModeToLockPod(false)
+        }
         syncAppearanceToLockPod()
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
@@ -4194,17 +4205,20 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let wasPlaying = isPlaying
 
         if isVideoAudioOnlyMode {
-            screenView.portraitVideoLayer.player = nil
-            videoFullscreenOverlay.playerLayer.player = nil
+            attachVideoPlayer(nil, toLandscape: false)
             screenView.setVideoBuffering(false)
 
-            // If HLS audio-only stream exists, switch directly to audio-only playlist (saves data, zero 59s limit)
-            if let stream = currentVideoStream,
-               let audioURL = stream.audioOnlyURL,
-               currentPlayerURL != audioURL {
+            if let item = player?.currentItem {
+                for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video {
+                    itemTrack.isEnabled = false
+                }
+                item.preferredMaximumResolution = CGSize(width: 1, height: 1)
+            } else if let stream = currentVideoStream {
+                let fallbackURL = stream.audioOnlyURL ?? stream.url
+                let fallbackUA = stream.audioOnlyUserAgent ?? stream.userAgent
                 startAVPlayer(
-                    with: audioURL,
-                    userAgent: stream.audioOnlyUserAgent ?? stream.userAgent,
+                    with: fallbackURL,
+                    userAgent: fallbackUA,
                     track: track,
                     resumeFromSeconds: resumeSec
                 )
@@ -4213,38 +4227,34 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     isPlaying = false
                     screenView.updatePlayState(isPlaying: false)
                 }
-            } else if let item = player?.currentItem {
-                // Progressive stream fallback: disable video track decoding & detach layer so screen can sleep without breaking past 59s
-                for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video {
-                    itemTrack.isEnabled = false
-                }
             }
             screenView.showStatusBanner("Audio Only • Screen sleep on")
         } else {
-            if let stream = currentVideoStream {
+            if let item = player?.currentItem {
+                for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video {
+                    itemTrack.isEnabled = true
+                }
+                if let stream = currentVideoStream {
+                    let targetQuality = activeVideoQuality ?? stream.defaultPortraitQuality
+                    if targetQuality.resolvedPlaybackURL() == nil || targetQuality.id == "auto" {
+                        item.preferredMaximumResolution = targetQuality.maxSize
+                    } else {
+                        item.preferredMaximumResolution = .zero
+                    }
+                } else {
+                    item.preferredMaximumResolution = .zero
+                }
+                item.preferredPeakBitRate = 0
+                attachVideoPlayer(player, toLandscape: isLandscapeVideoFullscreen)
+            } else if let stream = currentVideoStream {
                 let targetQuality = activeVideoQuality ?? stream.defaultPortraitQuality
                 let targetURL = targetQuality.resolvedPlaybackURL() ?? stream.url
                 let targetUA = targetQuality.userAgent ?? stream.userAgent
-                if currentPlayerURL != targetURL {
-                    startAVPlayer(with: targetURL, userAgent: targetUA, track: track, resumeFromSeconds: resumeSec)
-                    if !wasPlaying {
-                        player?.pause()
-                        isPlaying = false
-                        screenView.updatePlayState(isPlaying: false)
-                    }
-                } else {
-                    if let item = player?.currentItem {
-                        for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video {
-                            itemTrack.isEnabled = true
-                        }
-                        if targetQuality.resolvedPlaybackURL() == nil || targetQuality.id == "auto" {
-                            item.preferredMaximumResolution = targetQuality.maxSize
-                        } else {
-                            item.preferredMaximumResolution = .zero
-                        }
-                        item.preferredPeakBitRate = 0
-                    }
-                    self.attachVideoPlayer(self.player, toLandscape: self.isLandscapeVideoFullscreen)
+                startAVPlayer(with: targetURL, userAgent: targetUA, track: track, resumeFromSeconds: resumeSec)
+                if !wasPlaying {
+                    player?.pause()
+                    isPlaying = false
+                    screenView.updatePlayState(isPlaying: false)
                 }
             } else {
                 attachVideoPlayer(player, toLandscape: isLandscapeVideoFullscreen)
