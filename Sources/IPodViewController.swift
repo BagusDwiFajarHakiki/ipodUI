@@ -72,6 +72,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var didNotifyLockPodReady = false
     private var didAutoEnterAudioOnlyForScreenLock = false
     private var pendingLockScreenAudioOnlyWorkItem: DispatchWorkItem?
+    private var screenLockBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private weak static var activeLockPodObserverTarget: IPodViewController?
     private static var hasRegisteredLockPodUnlockObserver = false
 
@@ -1055,11 +1056,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let isVideoDisplayAwake: Bool
         if currentQueue.indices.contains(currentTrackIndex),
            IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id) {
-            isVideoDisplayAwake = ((isNowPlayingActive || isLandscapeVideoFullscreen) && !isVideoAudioOnlyMode)
+            isVideoDisplayAwake = ((isNowPlayingActive || isLandscapeVideoFullscreen) && !isVideoAudioOnlyMode && !didAutoEnterAudioOnlyForScreenLock)
         } else {
             isVideoDisplayAwake = false
         }
-        let keepAwake = (isNowPlayingActive && (nowPlayingBarMode == .lyrics)) || isVideoDisplayAwake
+        let keepAwake = (isNowPlayingActive && (nowPlayingBarMode == .lyrics) && !didAutoEnterAudioOnlyForScreenLock) || isVideoDisplayAwake
         if UIApplication.shared.isIdleTimerDisabled != keepAwake {
             UIApplication.shared.isIdleTimerDisabled = keepAwake
         }
@@ -1882,15 +1883,15 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
            IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id) {
             syncLandscapeVideoModeToLockPod(isLandscapeVideoFullscreen)
             if !isVideoAudioOnlyMode {
+                beginShortScreenLockBackgroundTask()
+                screenView.freezePortraitVideoFrameForLockTransition()
+                enterAudioOnlyForScreenLock(updateVisualUIImmediately: false)
                 let work = DispatchWorkItem { [weak self] in
                     guard let self = self else { return }
                     self.pendingLockScreenAudioOnlyWorkItem = nil
-                    if !self.isVideoAudioOnlyMode {
-                        self.enterAudioOnlyForScreenLock()
-                    }
+                    self.finalizeAudioOnlyVisualBehindCurtainIfNeeded()
                 }
                 pendingLockScreenAudioOnlyWorkItem = work
-                // Switch silently right after LockPod's 0.32s curtain has covered the LCD
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
             }
         } else {
@@ -2897,6 +2898,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
         let avPlayer = AVPlayer(playerItem: item)
         avPlayer.automaticallyWaitsToMinimizeStalling = true
+        avPlayer.preventsDisplaySleepDuringVideoPlayback = false
         avPlayer.volume = sleepVolumeScale
         currentPlayerURL = url
         player = avPlayer
@@ -3622,21 +3624,50 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         )
     }
 
+    private func beginShortScreenLockBackgroundTask() {
+        if screenLockBackgroundTask != .invalid {
+            return
+        }
+        screenLockBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "LockPodAudioOnly") { [weak self] in
+            self?.endShortScreenLockBackgroundTask()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.endShortScreenLockBackgroundTask()
+        }
+    }
+
+    private func endShortScreenLockBackgroundTask() {
+        guard screenLockBackgroundTask != .invalid else { return }
+        let taskId = screenLockBackgroundTask
+        screenLockBackgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(taskId)
+    }
+
+    private func ensureAudioKeepsPlayingDuringLockTransition() {
+        guard isPlaying, let p = player else { return }
+        if p.rate == 0 {
+            p.play()
+        }
+    }
+
     private func handleWillUnlockFromLockPod() {
         pendingLockScreenAudioOnlyWorkItem?.cancel()
         pendingLockScreenAudioOnlyWorkItem = nil
+        endShortScreenLockBackgroundTask()
         restoreVideoFromScreenLockAudioOnlyIfNeeded()
     }
 
     @objc private func handleAppWillEnterForegroundForVideo() {
         pendingLockScreenAudioOnlyWorkItem?.cancel()
         pendingLockScreenAudioOnlyWorkItem = nil
+        endShortScreenLockBackgroundTask()
         restoreVideoFromScreenLockAudioOnlyIfNeeded()
     }
 
     @objc private func handleAppDidBecomeActiveForLockPod() {
         pendingLockScreenAudioOnlyWorkItem?.cancel()
         pendingLockScreenAudioOnlyWorkItem = nil
+        endShortScreenLockBackgroundTask()
         restoreVideoFromScreenLockAudioOnlyIfNeeded()
         if !isLandscapeVideoFullscreen {
             syncLandscapeVideoModeToLockPod(false)
@@ -3652,17 +3683,44 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             syncLandscapeVideoModeToLockPod(false)
             return
         }
+        beginShortScreenLockBackgroundTask()
         let wasLandscape = isLandscapeVideoFullscreen
         syncLandscapeVideoModeToLockPod(wasLandscape)
-        guard !isVideoAudioOnlyMode else { return }
-        enterAudioOnlyForScreenLock()
+        if !isVideoAudioOnlyMode {
+            enterAudioOnlyForScreenLock(updateVisualUIImmediately: true)
+        } else if didAutoEnterAudioOnlyForScreenLock {
+            finalizeAudioOnlyVisualBehindCurtainIfNeeded()
+        }
+        ensureAudioKeepsPlayingDuringLockTransition()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+            self?.ensureAudioKeepsPlayingDuringLockTransition()
+        }
     }
 
-    private func enterAudioOnlyForScreenLock() {
+    private func finalizeAudioOnlyVisualBehindCurtainIfNeeded() {
+        screenView.clearFrozenPortraitVideoFrame()
+        guard didAutoEnterAudioOnlyForScreenLock,
+              isVideoAudioOnlyMode,
+              currentQueue.indices.contains(currentTrackIndex),
+              IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id) else {
+            return
+        }
+        screenView.updateVideoPresentationState(
+            isVideo: true,
+            audioOnly: true,
+            qualityLabel: activeVideoQuality?.label ?? "360p"
+        )
+        screenView.setVideoBuffering(false)
+        updateIdleTimerForLyrics()
+        ensureAudioKeepsPlayingDuringLockTransition()
+    }
+
+    private func enterAudioOnlyForScreenLock(updateVisualUIImmediately: Bool = true) {
         guard currentQueue.indices.contains(currentTrackIndex),
               IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id) else {
             return
         }
+        let wasPlaying = isPlaying
         if isLandscapeVideoFullscreen {
             landscapeTransitionToken += 1
             activeLandscapeTransitionSnap?.removeFromSuperview()
@@ -3685,35 +3743,42 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
         didAutoEnterAudioOnlyForScreenLock = true
         isVideoAudioOnlyMode = true
+        player?.preventsDisplaySleepDuringVideoPlayback = false
+        UIApplication.shared.isIdleTimerDisabled = false
         attachVideoPlayer(nil, toLandscape: false)
         if let item = player?.currentItem {
-            for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video {
-                itemTrack.isEnabled = false
-            }
             item.preferredMaximumResolution = CGSize(width: 1, height: 1)
         }
-        screenView.updateVideoPresentationState(
-            isVideo: true,
-            audioOnly: true,
-            qualityLabel: activeVideoQuality?.label ?? "360p"
-        )
-        screenView.setVideoBuffering(false)
+        if updateVisualUIImmediately {
+            screenView.clearFrozenPortraitVideoFrame()
+            screenView.updateVideoPresentationState(
+                isVideo: true,
+                audioOnly: true,
+                qualityLabel: activeVideoQuality?.label ?? "360p"
+            )
+            screenView.setVideoBuffering(false)
+        }
         updateIdleTimerForLyrics()
+        if wasPlaying {
+            ensureAudioKeepsPlayingDuringLockTransition()
+        }
     }
 
     private func restoreVideoFromScreenLockAudioOnlyIfNeeded() {
+        screenView.clearFrozenPortraitVideoFrame()
         guard didAutoEnterAudioOnlyForScreenLock else { return }
         didAutoEnterAudioOnlyForScreenLock = false
         guard currentQueue.indices.contains(currentTrackIndex),
               IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id),
               isVideoAudioOnlyMode else {
+            updateIdleTimerForLyrics()
             return
         }
         isVideoAudioOnlyMode = false
         let track = currentQueue[currentTrackIndex]
         let hasVideoTrack = player?.currentItem?.tracks.contains(where: { $0.assetTrack?.mediaType == .video }) ?? false
         if hasVideoTrack, let item = player?.currentItem {
-            for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video {
+            for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video && !itemTrack.isEnabled {
                 itemTrack.isEnabled = true
             }
             if let stream = currentVideoStream {
@@ -4329,13 +4394,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let wasPlaying = isPlaying
 
         if isVideoAudioOnlyMode {
+            player?.preventsDisplaySleepDuringVideoPlayback = false
             attachVideoPlayer(nil, toLandscape: false)
             screenView.setVideoBuffering(false)
 
             if let item = player?.currentItem {
-                for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video {
-                    itemTrack.isEnabled = false
-                }
                 item.preferredMaximumResolution = CGSize(width: 1, height: 1)
             } else if let stream = currentVideoStream {
                 let fallbackURL = stream.audioOnlyURL ?? stream.url
@@ -4356,7 +4419,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         } else {
             let hasVideoTrack = player?.currentItem?.tracks.contains(where: { $0.assetTrack?.mediaType == .video }) ?? false
             if hasVideoTrack, let item = player?.currentItem {
-                for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video {
+                for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video && !itemTrack.isEnabled {
                     itemTrack.isEnabled = true
                 }
                 if let stream = currentVideoStream {

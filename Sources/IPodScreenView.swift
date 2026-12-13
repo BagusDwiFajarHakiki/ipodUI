@@ -2642,6 +2642,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let downloadStatusButton = IPodDownloadStatusButton()
     private var isCurrentTrackStreaming = false
     private let portraitVideoContainer = UIView()
+    private var lockFreezeSnapshotView: UIView?
     private let videoPosterImageView = UIImageView()
     let portraitVideoLayer = AVPlayerLayer()
     private let audioOnlyIconView = UIImageView()
@@ -5095,7 +5096,30 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
     }
 
+    func freezePortraitVideoFrameForLockTransition() {
+        clearFrozenPortraitVideoFrame()
+        guard !portraitVideoContainer.isHidden,
+              portraitVideoContainer.bounds.width > 1,
+              portraitVideoContainer.bounds.height > 1 else {
+            return
+        }
+        if let snap = portraitVideoContainer.snapshotView(afterScreenUpdates: false) {
+            snap.frame = portraitVideoContainer.bounds
+            snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            portraitVideoContainer.addSubview(snap)
+            lockFreezeSnapshotView = snap
+        }
+    }
+
+    func clearFrozenPortraitVideoFrame() {
+        lockFreezeSnapshotView?.removeFromSuperview()
+        lockFreezeSnapshotView = nil
+    }
+
     func updateVideoPresentationState(isVideo: Bool, audioOnly: Bool, qualityLabel: String? = nil) {
+        if !audioOnly || !isVideo {
+            clearFrozenPortraitVideoFrame()
+        }
         isVideoTrackActive = isVideo
         isVideoAudioOnlyActive = audioOnly
         if let q = qualityLabel, !q.isEmpty {
