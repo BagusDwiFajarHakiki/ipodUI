@@ -162,7 +162,9 @@ static void (^gPendingAppReadyCurtainBlock)(void) = nil;
 // 0 = holding after lock request, 1 = released (keep screen on), 2 = continuous hold (turn screen off)
 static NSInteger gAppLockHoldDecision = 0;
 static BOOL gAppLockCurtainFinished = NO;
-static void (^gAppLockCommitBlock)(BOOL turnOffScreen) = nil;
+static BOOL gAppLockDidCommit = NO;
+static NSUInteger gAppLockSessionToken = 0;
+static UIWindow *gAppLockPendingWindow = nil;
 
 static BOOL LockPodIsSystemOrientationLocked(void) {
     Class mgrCls = NSClassFromString(@"SBOrientationLockManager");
@@ -2466,6 +2468,63 @@ static void LockPodCleanupTransitionWindow(void) {
     }
 }
 
+static void LockPodExecuteAppLockCommit(BOOL turnOffScreen, NSUInteger sessionToken) {
+    if (gAppLockDidCommit || sessionToken != gAppLockSessionToken) return;
+    gAppLockDidCommit = YES;
+    UIWindow *targetWin = gAppLockPendingWindow;
+    gAppLockPendingWindow = nil;
+
+    @try {
+        LockPodSetSystemStatusBarHidden(YES);
+        Class lsMgrCls = NSClassFromString(@"SBLockScreenManager");
+        Class csMgrCls = NSClassFromString(@"SBCoverSheetPresentationManager");
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+
+        [UIView performWithoutAnimation:^{
+            if (lsMgrCls && [lsMgrCls respondsToSelector:sharedSel]) {
+                id lsMgr = ((id (*)(id, SEL))objc_msgSend)(lsMgrCls, sharedSel);
+                SEL lockSel = NSSelectorFromString(@"lockUIFromSource:withOptions:");
+                if (lsMgr && [lsMgr respondsToSelector:lockSel]) {
+                    NSDictionary *opts = @{
+                        @"SBUILockOptionsUseScreenOffModeKey": @NO,
+                        @"SBUILockOptionsAnimateLockScreenActivationKey": @NO,
+                        @"SBUILockOptionsLockAutomaticallyKey": @NO
+                    };
+                    ((BOOL (*)(id, SEL, int, id))objc_msgSend)(lsMgr, lockSel, 13, opts);
+                }
+            }
+
+            if (csMgrCls && [csMgrCls respondsToSelector:sharedSel]) {
+                id csMgr = ((id (*)(id, SEL))objc_msgSend)(csMgrCls, sharedSel);
+                SEL isPresSel = NSSelectorFromString(@"isPresented");
+                SEL setPresSel = NSSelectorFromString(@"setCoverSheetPresented:animated:withCompletion:");
+                BOOL isPres = (csMgr && [csMgr respondsToSelector:isPresSel]) ? ((BOOL (*)(id, SEL))objc_msgSend)(csMgr, isPresSel) : NO;
+                if (!isPres && csMgr && [csMgr respondsToSelector:setPresSel]) {
+                    ((void (*)(id, SEL, BOOL, BOOL, void (^)(void)))objc_msgSend)(csMgr, setPresSel, YES, NO, nil);
+                }
+            }
+        }];
+
+        if (turnOffScreen) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                LockPodTurnOffScreen();
+            });
+        } else {
+            LockPodResetIdleTimer();
+        }
+    } @catch (NSException * __unused ex) {
+    }
+
+    NSTimeInterval cleanupDelay = turnOffScreen ? 0.42 : 0.34;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(cleanupDelay * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        gLockPodAnimatingToLock = NO;
+        if (targetWin && gLockPodTransitionWindow == targetWin) {
+            gLockPodTransitionWindow.hidden = YES;
+            gLockPodTransitionWindow = nil;
+        }
+    });
+}
+
 static void LockPodLockFromAppRequest(void) {
     if (gLockPodAnimatingToLock) return;
 
@@ -2481,9 +2540,12 @@ static void LockPodLockFromAppRequest(void) {
     }
 
     gLockPodAnimatingToLock = YES;
+    gAppLockSessionToken += 1;
+    NSUInteger activeToken = gAppLockSessionToken;
     gAppLockHoldDecision = 0;
     gAppLockCurtainFinished = NO;
-    gAppLockCommitBlock = nil;
+    gAppLockDidCommit = NO;
+    gAppLockPendingWindow = nil;
     LockPodCleanupTransitionWindow();
 
     CGRect screenBounds = [UIScreen mainScreen].bounds;
@@ -2500,69 +2562,23 @@ static void LockPodLockFromAppRequest(void) {
 
     win.hidden = NO;
     gLockPodTransitionWindow = win;
-
-    __block BOOL didCommitLock = NO;
-    gAppLockCommitBlock = ^(BOOL turnOffScreen) {
-        if (didCommitLock) return;
-        didCommitLock = YES;
-        gAppLockCommitBlock = nil;
-
-        LockPodSetSystemStatusBarHidden(YES);
-        [UIView performWithoutAnimation:^{
-            if (lsMgrCls && [lsMgrCls respondsToSelector:sharedSel]) {
-                id lsMgr = ((id (*)(id, SEL))objc_msgSend)(lsMgrCls, sharedSel);
-                SEL lockSel = NSSelectorFromString(@"lockUIFromSource:withOptions:");
-                if (lsMgr && [lsMgr respondsToSelector:lockSel]) {
-                    NSDictionary *opts = @{
-                        @"SBUILockOptionsUseScreenOffModeKey": @(turnOffScreen),
-                        @"SBUILockOptionsAnimateLockScreenActivationKey": @NO,
-                        @"SBUILockOptionsLockAutomaticallyKey": @(turnOffScreen)
-                    };
-                    ((BOOL (*)(id, SEL, int, id))objc_msgSend)(lsMgr, lockSel, 13, opts);
-                }
-            }
-
-            Class csMgrCls = NSClassFromString(@"SBCoverSheetPresentationManager");
-            if (csMgrCls && [csMgrCls respondsToSelector:sharedSel]) {
-                id csMgr = ((id (*)(id, SEL))objc_msgSend)(csMgrCls, sharedSel);
-                SEL isPresSel = NSSelectorFromString(@"isPresented");
-                SEL setPresSel = NSSelectorFromString(@"setCoverSheetPresented:animated:withCompletion:");
-                BOOL isPres = (csMgr && [csMgr respondsToSelector:isPresSel]) ? ((BOOL (*)(id, SEL))objc_msgSend)(csMgr, isPresSel) : NO;
-                if (!isPres && csMgr && [csMgr respondsToSelector:setPresSel]) {
-                    ((void (*)(id, SEL, BOOL, BOOL, void (^)(void)))objc_msgSend)(csMgr, setPresSel, YES, NO, nil);
-                }
-            }
-        }];
-
-        if (turnOffScreen) {
-            LockPodTurnOffScreen();
-        } else {
-            LockPodResetIdleTimer();
-        }
-
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.34 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            gLockPodAnimatingToLock = NO;
-            if (gLockPodTransitionWindow == win) {
-                gLockPodTransitionWindow.hidden = YES;
-                gLockPodTransitionWindow = nil;
-            }
-        });
-    };
+    gAppLockPendingWindow = win;
 
     [preview animateAppToLockCurtainWithCompletion:^{
+        if (activeToken != gAppLockSessionToken) return;
         [preview revealOuterShellAfterCurtain];
         LockPodSetSystemStatusBarHidden(YES);
         gAppLockCurtainFinished = YES;
 
         if (gAppLockHoldDecision == 2) {
-            if (gAppLockCommitBlock) gAppLockCommitBlock(YES);
+            LockPodExecuteAppLockCommit(YES, activeToken);
         } else if (gAppLockHoldDecision == 1) {
-            if (gAppLockCommitBlock) gAppLockCommitBlock(NO);
+            LockPodExecuteAppLockCommit(NO, activeToken);
         } else {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                if (gLockPodTransitionWindow == win && gAppLockCommitBlock) {
+                if (activeToken == gAppLockSessionToken && !gAppLockDidCommit) {
                     gAppLockHoldDecision = 1;
-                    gAppLockCommitBlock(NO);
+                    LockPodExecuteAppLockCommit(NO, activeToken);
                 }
             });
         }
@@ -3131,8 +3147,8 @@ static void LockPodDarwinThemeChangedCallback(CFNotificationCenterRef center, vo
             if (gAppLockHoldDecision == 0) {
                 gAppLockHoldDecision = 1;
             }
-            if (gAppLockCurtainFinished && gAppLockCommitBlock) {
-                gAppLockCommitBlock(gAppLockHoldDecision == 2);
+            if (gAppLockCurtainFinished && !gAppLockDidCommit) {
+                LockPodExecuteAppLockCommit(gAppLockHoldDecision == 2, gAppLockSessionToken);
             }
         });
         return;
@@ -3140,8 +3156,8 @@ static void LockPodDarwinThemeChangedCallback(CFNotificationCenterRef center, vo
     if ([notifName isEqualToString:@"com.local.ipod.lockScreenTurnOff"]) {
         dispatch_async(dispatch_get_main_queue(), ^{
             gAppLockHoldDecision = 2;
-            if (gAppLockCurtainFinished && gAppLockCommitBlock) {
-                gAppLockCommitBlock(YES);
+            if (gAppLockCurtainFinished && !gAppLockDidCommit) {
+                LockPodExecuteAppLockCommit(YES, gAppLockSessionToken);
             }
         });
         return;
