@@ -10,6 +10,8 @@ protocol ClickWheelDelegate: AnyObject {
     func clickWheelDidLongPressSelect()
     func clickWheelDidPressPlayPause()
     func clickWheelDidLongPressPlayPause()
+    func clickWheelDidReleasePlayPauseAfterLockHold()
+    func clickWheelDidContinueHoldPlayPauseToScreenOff()
     func clickWheelDidPressNext()
     func clickWheelDidPressPrevious()
 }
@@ -52,6 +54,8 @@ class ClickWheelView: UIView {
     private var pendingHoldZone: WheelHoldZone = .none
     private var didTriggerZoneLongPress = false
     private var zoneHoldStartPoint: CGPoint = .zero
+    private var isHoldingPlayPauseAfterLock = false
+    private var playPauseScreenOffTimer: Timer?
 
     private var lastAngle: CGFloat?
     private var accumulatedAngle: CGFloat = 0
@@ -593,6 +597,11 @@ class ClickWheelView: UIView {
         pendingHoldZone = .none
     }
 
+    private func cancelPlayPauseScreenOffTimer() {
+        playPauseScreenOffTimer?.invalidate()
+        playPauseScreenOffTimer = nil
+    }
+
     @objc private func handleZoneHoldFired() {
         let firedZone = pendingHoldZone
         guard firedZone != .none, !didScrollDuringTouch else {
@@ -611,6 +620,17 @@ class ClickWheelView: UIView {
             delegate?.clickWheelDidLongPressMenu()
         case .playPause:
             delegate?.clickWheelDidLongPressPlayPause()
+            cancelPlayPauseScreenOffTimer()
+            isHoldingPlayPauseAfterLock = true
+            playPauseScreenOffTimer = Timer.scheduledTimer(withTimeInterval: 0.72, repeats: false) { [weak self] _ in
+                guard let self = self, self.isHoldingPlayPauseAfterLock else { return }
+                self.cancelPlayPauseScreenOffTimer()
+                self.isHoldingPlayPauseAfterLock = false
+                let offHaptic = UIImpactFeedbackGenerator(style: .medium)
+                offHaptic.impactOccurred()
+                self.playClickSound()
+                self.delegate?.clickWheelDidContinueHoldPlayPauseToScreenOff()
+            }
         case .none:
             break
         }
@@ -622,6 +642,8 @@ class ClickWheelView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         cancelZoneHoldTimer()
+        cancelPlayPauseScreenOffTimer()
+        isHoldingPlayPauseAfterLock = false
         didTriggerZoneLongPress = false
         guard let touch = touches.first else { return }
         let pt = touch.location(in: self)
@@ -649,8 +671,18 @@ class ClickWheelView: UIView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first, let prevAngle = lastAngle else { return }
+        guard let touch = touches.first else { return }
         let pt = touch.location(in: self)
+        if isHoldingPlayPauseAfterLock {
+            let movedDist = hypot(pt.x - zoneHoldStartPoint.x, pt.y - zoneHoldStartPoint.y)
+            if movedDist > 20.0 || !isPoint(pt, inVerticalZone: .playPause) {
+                cancelPlayPauseScreenOffTimer()
+                isHoldingPlayPauseAfterLock = false
+                delegate?.clickWheelDidReleasePlayPauseAfterLockHold()
+            }
+            return
+        }
+        guard let prevAngle = lastAngle else { return }
         if pendingHoldZone != .none {
             let movedDist = hypot(pt.x - zoneHoldStartPoint.x, pt.y - zoneHoldStartPoint.y)
             if movedDist > 16.0 || !isPoint(pt, inVerticalZone: pendingHoldZone) {
@@ -677,6 +709,13 @@ class ClickWheelView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if isHoldingPlayPauseAfterLock {
+            cancelPlayPauseScreenOffTimer()
+            isHoldingPlayPauseAfterLock = false
+            delegate?.clickWheelDidReleasePlayPauseAfterLockHold()
+        } else {
+            cancelPlayPauseScreenOffTimer()
+        }
         let didScroll = didScrollDuringTouch
         let didLongPress = didTriggerZoneLongPress
         cancelZoneHoldTimer()
@@ -717,6 +756,13 @@ class ClickWheelView: UIView {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        if isHoldingPlayPauseAfterLock {
+            cancelPlayPauseScreenOffTimer()
+            isHoldingPlayPauseAfterLock = false
+            delegate?.clickWheelDidReleasePlayPauseAfterLockHold()
+        } else {
+            cancelPlayPauseScreenOffTimer()
+        }
         let didScroll = didScrollDuringTouch
         cancelZoneHoldTimer()
         didTriggerZoneLongPress = false

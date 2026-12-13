@@ -92,6 +92,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var isFetchingMoreRecommendations = false
     private var pendingPlayNextAfterRecommendations = false
     private var shouldRecordCurrentVideoAsFavorite = true
+    private var currentVideoSessionTrack: IPodTrack?
+    private var currentVideoSessionIsFavoriteSeed = true
+    private var currentVideoAccumulatedWatchSeconds: TimeInterval = 0
+    private var currentVideoKnownDuration: TimeInterval = 0
+    private var currentVideoLastWatchTickAt: CFTimeInterval = 0
+    private var currentVideoDidRewind = false
+    private var currentVideoDidBeginPlayback = false
 
     // Stream Watchdog Tweak state
     private var lastObservedElapsed: TimeInterval = -1
@@ -1104,6 +1111,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 screenView.showCoverFlowNoInternet(title: baseTitle, isVideoMode: true, transitionDirection: transitionDirection)
                 return
             }
+            if !isSearching && !tracks.isEmpty {
+                IPodVideoLibrary.shared.recordCurrentFeedImpressionsIfNeeded()
+            }
             screenView.showSongsCoverFlow(
                 title: baseTitle,
                 tracks: tracks,
@@ -1517,8 +1527,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 menuStack[menuStack.count - 1].selectedIndex = prevIndex
             }
             renderTopMenu(restoreIndex: prevIndex, transitionDirection: -1)
-        } else if let top = menuStack.last, case .root = top.node {
-            pushMenu(.settings)
         }
     }
 
@@ -1623,7 +1631,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             case .playlistSongPicker:
                 return
 
-            case .root, .music, .settings:
+            case .root:
+                let haptic = UIImpactFeedbackGenerator(style: .medium)
+                haptic.impactOccurred()
+                pushMenu(.settings)
+                return
+
+            case .music, .settings:
                 return
             }
         }
@@ -1884,15 +1898,20 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             syncLandscapeVideoModeToLockPod(isLandscapeVideoFullscreen)
             if !isVideoAudioOnlyMode {
                 beginShortScreenLockBackgroundTask()
+                player?.preventsDisplaySleepDuringVideoPlayback = false
+                UIApplication.shared.isIdleTimerDisabled = false
                 screenView.freezePortraitVideoFrameForLockTransition()
-                enterAudioOnlyForScreenLock(updateVisualUIImmediately: false)
                 let work = DispatchWorkItem { [weak self] in
                     guard let self = self else { return }
                     self.pendingLockScreenAudioOnlyWorkItem = nil
-                    self.finalizeAudioOnlyVisualBehindCurtainIfNeeded()
+                    if !self.didAutoEnterAudioOnlyForScreenLock && !self.isVideoAudioOnlyMode {
+                        self.enterAudioOnlyForScreenLock(updateVisualUIImmediately: true)
+                    } else {
+                        self.finalizeAudioOnlyVisualBehindCurtainIfNeeded()
+                    }
                 }
                 pendingLockScreenAudioOnlyWorkItem = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.25, execute: work)
             }
         } else {
             syncLandscapeVideoModeToLockPod(false)
@@ -1901,6 +1920,26 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("com.local.ipod.lockScreenRequest" as CFString),
+            nil,
+            nil,
+            true
+        )
+    }
+
+    func clickWheelDidReleasePlayPauseAfterLockHold() {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("com.local.ipod.lockScreenPlayPauseReleased" as CFString),
+            nil,
+            nil,
+            true
+        )
+    }
+
+    func clickWheelDidContinueHoldPlayPauseToScreenOff() {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("com.local.ipod.lockScreenTurnOff" as CFString),
             nil,
             nil,
             true
@@ -2332,6 +2371,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             onConfirm: { [weak self] in
                 self?.screenView.shatterCenteredCoverFlowArtwork {
                     guard let self = self else { return }
+                    if self.currentVideoSessionTrack?.id == videoTrack.id {
+                        self.clearTrackedVideoSession()
+                    }
                     _ = IPodVideoLibrary.shared.removeVideoTrack(videoTrack)
                     self.removeTracksFromQueue { $0.id == videoTrack.id }
                     self.screenView.removeCenteredCoverFlowStreamingAfterDelete(updatedTracks: IPodVideoLibrary.shared.displayTracks)
@@ -2734,11 +2776,15 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 prefetchLyricsIfNeeded(for: track)
             }
             if track.id.hasPrefix("innertube_") {
+                finalizeVideoSessionEngagement(didReachEnd: false, allowQuickSkip: true)
                 IPodStreamingLibrary.shared.recordStreamingListen(track: track)
                 IPodStreamingLibrary.shared.ensureArtworkLoaded(for: track)
             } else if isVideoTrack {
+                beginTrackingVideoSession(for: track, isFavoriteSeed: shouldRecordCurrentVideoAsFavorite)
                 IPodVideoLibrary.shared.recordVideoWatch(track: track, recordAsFavorite: shouldRecordCurrentVideoAsFavorite)
                 IPodVideoLibrary.shared.ensureArtworkLoaded(for: track)
+            } else {
+                finalizeVideoSessionEngagement(didReachEnd: false, allowQuickSkip: true)
             }
         }
 
@@ -2800,6 +2846,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     }
                     self.startAVPlayer(with: playbackURL, userAgent: playbackUA, track: updatedTrack, resumeFromSeconds: resumeFromSeconds)
                 case .failed(let reason):
+                    self.clearTrackedVideoSession()
                     self.screenView.setVideoBuffering(false)
                     self.screenView.showStatusBanner("Video failed: \(reason)")
                     if self.currentQueue.count > 1 {
@@ -2971,6 +3018,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             object: item,
             queue: .main
         ) { [weak self] _ in
+            self?.finalizeVideoSessionEngagement(didReachEnd: true, allowQuickSkip: false)
             self?.playNextTrack()
         }
 
@@ -3062,6 +3110,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let totalDur = CMTimeGetSeconds(item.duration)
 
         if totalDur.isFinite && totalDur > 5.0 && safeSec >= totalDur - 2.5 {
+            finalizeVideoSessionEngagement(didReachEnd: true, allowQuickSkip: false)
             playNextTrack()
             return
         }
@@ -3101,7 +3150,82 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             return
         }
 
+        clearTrackedVideoSession()
         playNextTrack()
+    }
+
+    private func beginTrackingVideoSession(for track: IPodTrack, isFavoriteSeed: Bool) {
+        if currentVideoSessionTrack?.id != track.id {
+            finalizeVideoSessionEngagement(didReachEnd: false, allowQuickSkip: true)
+        } else if currentVideoSessionTrack != nil {
+            return
+        }
+        currentVideoSessionTrack = track
+        currentVideoSessionIsFavoriteSeed = isFavoriteSeed
+        currentVideoAccumulatedWatchSeconds = 0
+        currentVideoKnownDuration = track.duration
+        currentVideoLastWatchTickAt = 0
+        currentVideoDidRewind = false
+        currentVideoDidBeginPlayback = false
+    }
+
+    private func clearTrackedVideoSession() {
+        currentVideoSessionTrack = nil
+        currentVideoAccumulatedWatchSeconds = 0
+        currentVideoKnownDuration = 0
+        currentVideoLastWatchTickAt = 0
+        currentVideoDidRewind = false
+        currentVideoDidBeginPlayback = false
+    }
+
+    private func finalizeVideoSessionEngagement(didReachEnd: Bool, allowQuickSkip: Bool) {
+        guard let track = currentVideoSessionTrack, IPodVideoLibrary.isVideoTrackId(track.id) else {
+            clearTrackedVideoSession()
+            return
+        }
+        var watched = currentVideoAccumulatedWatchSeconds
+        let itemDur = (currentQueue.indices.contains(currentTrackIndex) && currentQueue[currentTrackIndex].id == track.id)
+            ? (player?.currentItem.map { CMTimeGetSeconds($0.duration) } ?? 0)
+            : 0
+        let validItemDur = (itemDur.isFinite && itemDur > 0) ? itemDur : 0
+        let duration = max(max(currentVideoKnownDuration, track.duration), validItemDur)
+        if didReachEnd && duration > 0 {
+            watched = max(watched, duration * 0.85)
+        }
+        let didRewind = currentVideoDidRewind
+        let didBegin = currentVideoDidBeginPlayback
+        let isFavSeed = currentVideoSessionIsFavoriteSeed
+
+        clearTrackedVideoSession()
+
+        if didReachEnd {
+            IPodVideoLibrary.shared.recordVideoEngagement(
+                track: track,
+                watchedSeconds: watched,
+                duration: duration,
+                didReachEnd: true,
+                didRewind: didRewind,
+                isExplicitFavoriteSeed: isFavSeed
+            )
+            return
+        }
+
+        if allowQuickSkip && didBegin {
+            let isQuickSkip = watched < 20.0 && (duration <= 0 ? watched < 12.0 : (watched / duration) < 0.15)
+            if isQuickSkip {
+                IPodVideoLibrary.shared.recordVideoQuickSkip(track: track, watchedSeconds: watched, duration: duration)
+                return
+            }
+        }
+
+        IPodVideoLibrary.shared.recordVideoEngagement(
+            track: track,
+            watchedSeconds: watched,
+            duration: duration,
+            didReachEnd: false,
+            didRewind: didRewind,
+            isExplicitFavoriteSeed: isFavSeed
+        )
     }
 
     private func enterWheelTimerMode() {
@@ -3251,6 +3375,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let baseSec = pendingWheelSeekTarget ?? liveElapsed
         let maxTarget = max(0.0, validDur - 0.5)
         let targetSec = min(max(0.0, baseSec + delta), maxTarget)
+        if IPodVideoLibrary.isVideoTrackId(track.id), delta <= -2.0, currentVideoSessionTrack?.id == track.id {
+            currentVideoDidRewind = true
+        }
 
         pendingWheelSeekTarget = targetSec
         screenView.updateProgress(elapsed: liveElapsed, duration: validDur, previewSeekTarget: targetSec)
@@ -3352,6 +3479,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
            (currentQueue[currentTrackIndex].id.hasPrefix("innertube_") || IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id)) {
             let active = currentQueue[currentTrackIndex]
             let isVideo = IPodVideoLibrary.isVideoTrackId(active.id)
+            if isVideo {
+                finalizeVideoSessionEngagement(didReachEnd: false, allowQuickSkip: true)
+            }
             screenView.showStatusBanner(isVideo ? "Finding next video..." : "Finding next track...")
             appendRecommendations(for: active, replaceUpcoming: currentQueue.count == 1, playNextOnArrival: true)
             return
@@ -3381,6 +3511,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     private func switchToTrack(at targetIndex: Int, transitionDirection: Int, afterPlay: (() -> Void)? = nil) {
         guard currentQueue.indices.contains(targetIndex) else { return }
+        if targetIndex != currentTrackIndex || currentVideoSessionTrack?.id != currentQueue[targetIndex].id {
+            finalizeVideoSessionEngagement(didReachEnd: false, allowQuickSkip: true)
+        }
         shouldRecordCurrentVideoAsFavorite = false
         currentTrackIndex = targetIndex
         trackChangeSequenceToken &+= 1
@@ -3494,6 +3627,20 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                         self.committingLandscapeSeekTarget = nil
                         self.committingLandscapeSeekDeadline = 0
                         self.videoFullscreenOverlay.updateProgress(elapsed: displayElapsed, duration: validDur)
+                    }
+                }
+                if IPodVideoLibrary.isVideoTrackId(track.id) && self.currentVideoSessionTrack?.id == track.id {
+                    self.currentVideoKnownDuration = validDur
+                    if self.isPlaying && player.rate > 0.01 {
+                        self.currentVideoDidBeginPlayback = true
+                        let tickNow = CACurrentMediaTime()
+                        if self.currentVideoLastWatchTickAt > 0 {
+                            let delta = min(1.5, max(0.0, tickNow - self.currentVideoLastWatchTickAt))
+                            self.currentVideoAccumulatedWatchSeconds += delta
+                        }
+                        self.currentVideoLastWatchTickAt = tickNow
+                    } else {
+                        self.currentVideoLastWatchTickAt = 0
                     }
                 }
                 if IPodVideoLibrary.isVideoTrackId(track.id) && !self.isVideoAudioOnlyMode {
@@ -3654,7 +3801,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         pendingLockScreenAudioOnlyWorkItem?.cancel()
         pendingLockScreenAudioOnlyWorkItem = nil
         endShortScreenLockBackgroundTask()
-        restoreVideoFromScreenLockAudioOnlyIfNeeded()
+        if UIApplication.shared.applicationState == .active {
+            restoreVideoFromScreenLockAudioOnlyIfNeeded()
+        } else {
+            prepareVideoAudioOnlyVisualForUnlock()
+        }
     }
 
     @objc private func handleAppWillEnterForegroundForVideo() {
@@ -3669,10 +3820,26 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         pendingLockScreenAudioOnlyWorkItem = nil
         endShortScreenLockBackgroundTask()
         restoreVideoFromScreenLockAudioOnlyIfNeeded()
+        ensureActiveVideoSurfaceBoundIfNeeded()
+        ensureAudioKeepsPlayingDuringLockTransition()
         if !isLandscapeVideoFullscreen {
             syncLandscapeVideoModeToLockPod(false)
         }
         postAppReadyToLockPod()
+    }
+
+    private func prepareVideoAudioOnlyVisualForUnlock() {
+        screenView.clearFrozenPortraitVideoFrame()
+        guard didAutoEnterAudioOnlyForScreenLock,
+              currentQueue.indices.contains(currentTrackIndex),
+              IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id) else {
+            return
+        }
+        screenView.updateVideoPresentationState(
+            isVideo: true,
+            audioOnly: false,
+            qualityLabel: activeVideoQuality?.label ?? "360p"
+        )
     }
 
     @objc private func handleAppDidEnterBackgroundForVideo() {
@@ -3745,10 +3912,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         isVideoAudioOnlyMode = true
         player?.preventsDisplaySleepDuringVideoPlayback = false
         UIApplication.shared.isIdleTimerDisabled = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         attachVideoPlayer(nil, toLandscape: false)
-        if let item = player?.currentItem {
-            item.preferredMaximumResolution = CGSize(width: 1, height: 1)
-        }
+        CATransaction.commit()
         if updateVisualUIImmediately {
             screenView.clearFrozenPortraitVideoFrame()
             screenView.updateVideoPresentationState(
@@ -3776,28 +3943,21 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
         isVideoAudioOnlyMode = false
         let track = currentQueue[currentTrackIndex]
+        screenView.updateVideoPresentationState(
+            isVideo: true,
+            audioOnly: false,
+            qualityLabel: activeVideoQuality?.label ?? "360p"
+        )
         let hasVideoTrack = player?.currentItem?.tracks.contains(where: { $0.assetTrack?.mediaType == .video }) ?? false
-        if hasVideoTrack, let item = player?.currentItem {
-            for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video && !itemTrack.isEnabled {
-                itemTrack.isEnabled = true
+        if hasVideoTrack || player != nil {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self,
+                      !self.isVideoAudioOnlyMode,
+                      self.currentQueue.indices.contains(self.currentTrackIndex),
+                      IPodVideoLibrary.isVideoTrackId(self.currentQueue[self.currentTrackIndex].id) else { return }
+                self.attachVideoPlayer(self.player, toLandscape: self.isLandscapeVideoFullscreen)
+                self.ensureAudioKeepsPlayingDuringLockTransition()
             }
-            if let stream = currentVideoStream {
-                let targetQuality = activeVideoQuality ?? stream.defaultPortraitQuality
-                if targetQuality.resolvedPlaybackURL() == nil || targetQuality.id == "auto" {
-                    item.preferredMaximumResolution = targetQuality.maxSize
-                } else {
-                    item.preferredMaximumResolution = .zero
-                }
-            } else {
-                item.preferredMaximumResolution = .zero
-            }
-            item.preferredPeakBitRate = 0
-            screenView.updateVideoPresentationState(
-                isVideo: true,
-                audioOnly: false,
-                qualityLabel: activeVideoQuality?.label ?? "360p"
-            )
-            attachVideoPlayer(player, toLandscape: isLandscapeVideoFullscreen)
         } else if let stream = currentVideoStream {
             let isLiveVideo = isCurrentTrackLiveVideo(track, item: player?.currentItem)
             let rawSec = player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
@@ -3806,26 +3966,18 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             let targetQuality = activeVideoQuality ?? stream.defaultPortraitQuality
             let targetURL = targetQuality.resolvedPlaybackURL() ?? stream.url
             let targetUA = targetQuality.userAgent ?? stream.userAgent
-            screenView.updateVideoPresentationState(
-                isVideo: true,
-                audioOnly: false,
-                qualityLabel: targetQuality.label
-            )
             startAVPlayer(with: targetURL, userAgent: targetUA, track: track, resumeFromSeconds: resumeSec)
             if !wasPlaying {
                 player?.pause()
                 isPlaying = false
                 screenView.updatePlayState(isPlaying: false)
             }
-        } else {
-            screenView.updateVideoPresentationState(
-                isVideo: true,
-                audioOnly: false,
-                qualityLabel: activeVideoQuality?.label ?? "360p"
-            )
-            attachVideoPlayer(player, toLandscape: isLandscapeVideoFullscreen)
         }
         updateIdleTimerForLyrics()
+        ensureAudioKeepsPlayingDuringLockTransition()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+            self?.ensureAudioKeepsPlayingDuringLockTransition()
+        }
     }
 
     private func syncAppearanceToLockPod() {
@@ -4041,6 +4193,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let rawCurrent = CMTimeGetSeconds(player.currentTime())
         let baseSec = (rawCurrent.isFinite && rawCurrent >= 0) ? rawCurrent : max(0.0, lastObservedElapsed)
         let targetSec = min(max(0.0, baseSec + delta), max(0.0, validDur - 0.5))
+        if delta <= -2.0, currentVideoSessionTrack?.id == track.id {
+            currentVideoDidRewind = true
+        }
 
         resetWatchdogState()
         lastObservedElapsed = targetSec
@@ -4116,6 +4271,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let clamped = min(max(fraction, 0.0), 1.0)
         let targetSec = min(max(0.0, validDur * clamped), max(0.0, validDur - 0.5))
         guard commit else { return }
+        let currentPos = CMTimeGetSeconds(player.currentTime())
+        if currentPos.isFinite && (currentPos - targetSec) >= 2.0 && currentVideoSessionTrack?.id == track.id {
+            currentVideoDidRewind = true
+        }
 
         resetWatchdogState()
         lastObservedElapsed = targetSec

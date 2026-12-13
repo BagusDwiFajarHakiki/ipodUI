@@ -274,6 +274,10 @@ final class IPodVideoLibrary {
     private let watchedVideoIdsDefaultsKey = "ipod_watched_video_ids_v1"
     private let dismissedVideoIdsDefaultsKey = "ipod_dismissed_video_ids_v1"
     private let suppressedChannelsDefaultsKey = "ipod_suppressed_video_channels_v1"
+    private let recentSearchesDefaultsKey = "ipod_video_recent_searches_v1"
+    private let impressionStatsDefaultsKey = "ipod_video_impressions_v1"
+    private let skippedVideoIdsDefaultsKey = "ipod_video_skipped_ids_v1"
+    private let channelSignalsDefaultsKey = "ipod_video_channel_signals_v1"
     private let favoriteFeedLimit = 15
     private let relatedFeedLimit = 20
     private var feedTargetCount: Int { favoriteFeedLimit + relatedFeedLimit }
@@ -294,21 +298,105 @@ final class IPodVideoLibrary {
     private var resolvedStreamCache: [String: (stream: IPodResolvedVideoStream, resolvedAt: Date)] = [:]
     private var cachedVideoItemsById: [String: IPodVideoItem] = [:]
     private let cacheLock = NSLock()
+    private let signalLock = NSLock()
+    private var sessionSignals: [SessionVideoSignal] = []
+    private var impressionRecordedForCurrentSnapshot = false
     private let androidVisitorDataLock = NSLock()
     private var androidVisitorData: String?
 
     private struct VideoWatchHistoryEntry: Codable {
         let videoId: String
         let title: String
-        let channelName: String
+        var channelName: String
         var channelId: String?
         var watchCount: Int
         var lastWatchedAt: TimeInterval
+        var totalWatchedSeconds: TimeInterval = 0
+        var bestCompletionRatio: Double = 0
+        var positiveCompletionCount: Int = 0
+        var skipCount: Int = 0
+        var rewindCount: Int = 0
+
+        enum CodingKeys: String, CodingKey {
+            case videoId, title, channelName, channelId, watchCount, lastWatchedAt
+            case totalWatchedSeconds, bestCompletionRatio, positiveCompletionCount, skipCount, rewindCount
+        }
+
+        init(
+            videoId: String,
+            title: String,
+            channelName: String,
+            channelId: String?,
+            watchCount: Int,
+            lastWatchedAt: TimeInterval,
+            totalWatchedSeconds: TimeInterval = 0,
+            bestCompletionRatio: Double = 0,
+            positiveCompletionCount: Int = 0,
+            skipCount: Int = 0,
+            rewindCount: Int = 0
+        ) {
+            self.videoId = videoId
+            self.title = title
+            self.channelName = channelName
+            self.channelId = channelId
+            self.watchCount = watchCount
+            self.lastWatchedAt = lastWatchedAt
+            self.totalWatchedSeconds = totalWatchedSeconds
+            self.bestCompletionRatio = bestCompletionRatio
+            self.positiveCompletionCount = positiveCompletionCount
+            self.skipCount = skipCount
+            self.rewindCount = rewindCount
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            videoId = try c.decode(String.self, forKey: .videoId)
+            title = try c.decode(String.self, forKey: .title)
+            channelName = try c.decode(String.self, forKey: .channelName)
+            channelId = try c.decodeIfPresent(String.self, forKey: .channelId)
+            watchCount = try c.decode(Int.self, forKey: .watchCount)
+            lastWatchedAt = try c.decode(TimeInterval.self, forKey: .lastWatchedAt)
+            totalWatchedSeconds = try c.decodeIfPresent(TimeInterval.self, forKey: .totalWatchedSeconds) ?? 0
+            bestCompletionRatio = try c.decodeIfPresent(Double.self, forKey: .bestCompletionRatio) ?? 0
+            positiveCompletionCount = try c.decodeIfPresent(Int.self, forKey: .positiveCompletionCount) ?? 0
+            skipCount = try c.decodeIfPresent(Int.self, forKey: .skipCount) ?? 0
+            rewindCount = try c.decodeIfPresent(Int.self, forKey: .rewindCount) ?? 0
+        }
     }
 
     private struct SuppressedChannelEntry: Codable {
         let channelId: String?
         let channelNameKey: String
+    }
+
+    private struct VideoSearchQueryEntry: Codable {
+        let query: String
+        var searchedAt: TimeInterval
+    }
+
+    private struct VideoImpressionEntry: Codable {
+        var shownCount: Int
+        var lastShownAt: TimeInterval
+    }
+
+    private struct ChannelSignalEntry: Codable {
+        var channelId: String?
+        var channelNameKey: String
+        var channelName: String
+        var watchSeconds: TimeInterval
+        var completions: Int
+        var skips: Int
+        var rewinds: Int
+        var lastInteractedAt: TimeInterval
+    }
+
+    private struct SessionVideoSignal {
+        let videoId: String
+        let title: String
+        let channelId: String?
+        let channelName: String
+        let weight: Double
+        let timestamp: TimeInterval
     }
 
     private lazy var session: URLSession = {
@@ -446,20 +534,26 @@ final class IPodVideoLibrary {
         }
     }
 
-    // MARK: - Watch History & Channel-First Home Recommendations
+    // MARK: - Watch History, Implicit Engagement & Ranking Signals
     func recordVideoWatch(track: IPodTrack, recordAsFavorite: Bool = true) {
         guard Self.isVideoTrackId(track.id) else { return }
         let vid = Self.videoId(fromTrackId: track.id)
         guard !vid.isEmpty else { return }
 
-        markVideoWatched(vid)
+        signalLock.lock()
+        defer { signalLock.unlock() }
+
+        markVideoWatchedUnlocked(vid)
+        clearImpressionUnlocked(vid)
+
         guard recordAsFavorite else { return }
-        undismissVideo(vid)
+        undismissVideoUnlocked(vid)
+        unskipVideoUnlocked(vid)
 
         let matchedChannelId = videoItem(forTrackId: track.id)?.channelId
-        unsuppressChannel(channelId: matchedChannelId, channelName: track.artist)
+        unsuppressChannelUnlocked(channelId: matchedChannelId, channelName: track.artist)
 
-        var history = loadWatchHistory()
+        var history = loadWatchHistoryUnlocked()
         let now = Date().timeIntervalSince1970
         if let idx = history.firstIndex(where: { $0.videoId == vid }) {
             history[idx].watchCount += 1
@@ -481,14 +575,203 @@ final class IPodVideoLibrary {
             history.sort { $0.lastWatchedAt > $1.lastWatchedAt }
             history = Array(history.prefix(40))
         }
-        saveWatchHistory(history)
+        saveWatchHistoryUnlocked(history)
+    }
+
+    func recordVideoEngagement(
+        track: IPodTrack,
+        watchedSeconds: TimeInterval,
+        duration: TimeInterval,
+        didReachEnd: Bool,
+        didRewind: Bool,
+        isExplicitFavoriteSeed: Bool
+    ) {
+        guard Self.isVideoTrackId(track.id) else { return }
+        let vid = Self.videoId(fromTrackId: track.id)
+        guard !vid.isEmpty else { return }
+
+        let safeWatched = max(0, watchedSeconds)
+        let ratio = duration > 0 ? min(1.0, safeWatched / duration) : (didReachEnd ? 1.0 : 0.0)
+        let isPositiveCompletion = didReachEnd || ratio >= 0.60 || (duration <= 0 && safeWatched >= 90)
+        let isMeaningfulWatch = isPositiveCompletion || didRewind || safeWatched >= 25.0 || ratio >= 0.30
+        guard isMeaningfulWatch || safeWatched >= 3.0 else { return }
+
+        signalLock.lock()
+        defer { signalLock.unlock() }
+
+        let matchedItem = videoItem(forTrackId: track.id)
+        let matchedChannelId = matchedItem?.channelId
+        let now = Date().timeIntervalSince1970
+
+        clearImpressionUnlocked(vid)
+        if isMeaningfulWatch {
+            unskipVideoUnlocked(vid)
+            undismissVideoUnlocked(vid)
+            unsuppressChannelUnlocked(channelId: matchedChannelId, channelName: track.artist)
+        }
+
+        // Real-time session weight: strong positive if completed/rewound, modest positive if watched partially.
+        var sessionWeight = 0.0
+        if isPositiveCompletion {
+            sessionWeight = didRewind ? 2.4 : 2.0
+        } else if didRewind || ratio >= 0.35 || safeWatched >= 45.0 {
+            sessionWeight = 1.2
+        } else if safeWatched >= 15.0 {
+            sessionWeight = 0.55
+        }
+        if sessionWeight > 0 {
+            pushSessionSignalUnlocked(SessionVideoSignal(
+                videoId: vid,
+                title: track.title,
+                channelId: matchedChannelId,
+                channelName: track.artist,
+                weight: sessionWeight,
+                timestamp: now
+            ))
+        }
+
+        updateChannelSignalUnlocked(
+            channelId: matchedChannelId,
+            channelName: track.artist,
+            watchDelta: safeWatched,
+            completionsDelta: isPositiveCompletion ? 1 : 0,
+            skipsDelta: 0,
+            rewindsDelta: didRewind ? 1 : 0,
+            now: now
+        )
+
+        var history = loadWatchHistoryUnlocked()
+        if let idx = history.firstIndex(where: { $0.videoId == vid }) {
+            history[idx].totalWatchedSeconds += safeWatched
+            history[idx].bestCompletionRatio = max(history[idx].bestCompletionRatio, ratio)
+            if isPositiveCompletion {
+                history[idx].positiveCompletionCount += 1
+            }
+            if didRewind {
+                history[idx].rewindCount += 1
+            }
+            history[idx].lastWatchedAt = max(history[idx].lastWatchedAt, now)
+            if let cid = matchedChannelId, !cid.isEmpty {
+                history[idx].channelId = cid
+            }
+            saveWatchHistoryUnlocked(history)
+        } else if isExplicitFavoriteSeed || isPositiveCompletion || safeWatched >= 45.0 {
+            history.append(VideoWatchHistoryEntry(
+                videoId: vid,
+                title: track.title,
+                channelName: track.artist,
+                channelId: matchedChannelId,
+                watchCount: 1,
+                lastWatchedAt: now,
+                totalWatchedSeconds: safeWatched,
+                bestCompletionRatio: ratio,
+                positiveCompletionCount: isPositiveCompletion ? 1 : 0,
+                skipCount: 0,
+                rewindCount: didRewind ? 1 : 0
+            ))
+            if history.count > 40 {
+                history.sort { $0.lastWatchedAt > $1.lastWatchedAt }
+                history = Array(history.prefix(40))
+            }
+            saveWatchHistoryUnlocked(history)
+        }
+    }
+
+    func recordVideoQuickSkip(track: IPodTrack, watchedSeconds: TimeInterval, duration: TimeInterval) {
+        guard Self.isVideoTrackId(track.id) else { return }
+        let vid = Self.videoId(fromTrackId: track.id)
+        guard !vid.isEmpty else { return }
+
+        let safeWatched = max(0, watchedSeconds)
+        let ratio = duration > 0 ? (safeWatched / duration) : 0.0
+        let isQuickSkip = safeWatched < 20.0 && (duration <= 0 ? safeWatched < 12.0 : ratio < 0.15)
+        guard isQuickSkip else { return }
+
+        signalLock.lock()
+        defer { signalLock.unlock() }
+
+        let matchedChannelId = videoItem(forTrackId: track.id)?.channelId
+        let now = Date().timeIntervalSince1970
+
+        markVideoSkippedUnlocked(vid)
+        pushSessionSignalUnlocked(SessionVideoSignal(
+            videoId: vid,
+            title: track.title,
+            channelId: matchedChannelId,
+            channelName: track.artist,
+            weight: -1.6,
+            timestamp: now
+        ))
+
+        updateChannelSignalUnlocked(
+            channelId: matchedChannelId,
+            channelName: track.artist,
+            watchDelta: 0,
+            completionsDelta: 0,
+            skipsDelta: 1,
+            rewindsDelta: 0,
+            now: now
+        )
+
+        var history = loadWatchHistoryUnlocked()
+        if let idx = history.firstIndex(where: { $0.videoId == vid }) {
+            history[idx].skipCount += 1
+            saveWatchHistoryUnlocked(history)
+        }
+    }
+
+    func recordVideoSearchQuery(_ query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2 else { return }
+
+        signalLock.lock()
+        defer { signalLock.unlock() }
+
+        let now = Date().timeIntervalSince1970
+        var list = loadRecentSearchQueriesUnlocked()
+        let key = trimmed.lowercased()
+        list.removeAll { $0.query.lowercased() == key }
+        list.insert(VideoSearchQueryEntry(query: trimmed, searchedAt: now), at: 0)
+        if list.count > 10 {
+            list = Array(list.prefix(10))
+        }
+        saveRecentSearchQueriesUnlocked(list)
+    }
+
+    func recordCurrentFeedImpressionsIfNeeded(maxCount: Int = 24) {
+        signalLock.lock()
+        defer { signalLock.unlock() }
+        guard !impressionRecordedForCurrentSnapshot, !isSearchingCatalog, !homeFeedVideos.isEmpty else { return }
+        impressionRecordedForCurrentSnapshot = true
+
+        let now = Date().timeIntervalSince1970
+        var stats = loadImpressionStatsUnlocked()
+        for item in homeFeedVideos.prefix(maxCount) {
+            var entry = stats[item.videoId] ?? VideoImpressionEntry(shownCount: 0, lastShownAt: now)
+            entry.shownCount = min(20, entry.shownCount + 1)
+            entry.lastShownAt = now
+            stats[item.videoId] = entry
+        }
+        if stats.count > 400 {
+            let sortedKeys = stats.sorted { $0.value.lastShownAt > $1.value.lastShownAt }.prefix(320)
+            stats = Dictionary(uniqueKeysWithValues: sortedKeys.map { ($0.key, $0.value) })
+        }
+        saveImpressionStatsUnlocked(stats)
+    }
+
+    private func pushSessionSignalUnlocked(_ signal: SessionVideoSignal) {
+        sessionSignals.removeAll { $0.videoId == signal.videoId }
+        sessionSignals.insert(signal, at: 0)
+        if sessionSignals.count > 10 {
+            sessionSignals = Array(sessionSignals.prefix(10))
+        }
     }
 
     private func loadWatchedVideoIds() -> [String] {
         return UserDefaults.standard.stringArray(forKey: watchedVideoIdsDefaultsKey) ?? []
     }
 
-    private func markVideoWatched(_ videoId: String) {
+    private func markVideoWatchedUnlocked(_ videoId: String) {
         guard !videoId.isEmpty else { return }
         var ids = loadWatchedVideoIds()
         ids.removeAll { $0 == videoId }
@@ -514,7 +797,7 @@ final class IPodVideoLibrary {
         UserDefaults.standard.set(ids, forKey: dismissedVideoIdsDefaultsKey)
     }
 
-    private func undismissVideo(_ videoId: String) {
+    private func undismissVideoUnlocked(_ videoId: String) {
         guard !videoId.isEmpty else { return }
         var ids = loadDismissedVideoIds()
         let before = ids.count
@@ -522,6 +805,162 @@ final class IPodVideoLibrary {
         if ids.count != before {
             UserDefaults.standard.set(ids, forKey: dismissedVideoIdsDefaultsKey)
         }
+    }
+
+    private func loadSkippedVideoIdsUnlocked() -> [String] {
+        return UserDefaults.standard.stringArray(forKey: skippedVideoIdsDefaultsKey) ?? []
+    }
+
+    private func markVideoSkippedUnlocked(_ videoId: String) {
+        guard !videoId.isEmpty else { return }
+        var ids = loadSkippedVideoIdsUnlocked()
+        ids.removeAll { $0 == videoId }
+        ids.insert(videoId, at: 0)
+        if ids.count > 150 {
+            ids = Array(ids.prefix(150))
+        }
+        UserDefaults.standard.set(ids, forKey: skippedVideoIdsDefaultsKey)
+    }
+
+    private func unskipVideoUnlocked(_ videoId: String) {
+        guard !videoId.isEmpty else { return }
+        var ids = loadSkippedVideoIdsUnlocked()
+        let before = ids.count
+        ids.removeAll { $0 == videoId }
+        if ids.count != before {
+            UserDefaults.standard.set(ids, forKey: skippedVideoIdsDefaultsKey)
+        }
+    }
+
+    private func loadRecentSearchQueriesUnlocked() -> [VideoSearchQueryEntry] {
+        guard let data = UserDefaults.standard.data(forKey: recentSearchesDefaultsKey),
+              let list = try? JSONDecoder().decode([VideoSearchQueryEntry].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    private func saveRecentSearchQueriesUnlocked(_ list: [VideoSearchQueryEntry]) {
+        if let data = try? JSONEncoder().encode(list) {
+            UserDefaults.standard.set(data, forKey: recentSearchesDefaultsKey)
+        }
+    }
+
+    private func loadImpressionStatsUnlocked() -> [String: VideoImpressionEntry] {
+        guard let data = UserDefaults.standard.data(forKey: impressionStatsDefaultsKey),
+              let dict = try? JSONDecoder().decode([String: VideoImpressionEntry].self, from: data) else {
+            return [:]
+        }
+        return dict
+    }
+
+    private func saveImpressionStatsUnlocked(_ dict: [String: VideoImpressionEntry]) {
+        if let data = try? JSONEncoder().encode(dict) {
+            UserDefaults.standard.set(data, forKey: impressionStatsDefaultsKey)
+        }
+    }
+
+    private func clearImpressionUnlocked(_ videoId: String) {
+        guard !videoId.isEmpty else { return }
+        var stats = loadImpressionStatsUnlocked()
+        if stats.removeValue(forKey: videoId) != nil {
+            saveImpressionStatsUnlocked(stats)
+        }
+    }
+
+    private func canonicalChannelKey(channelId: String?, channelName: String) -> (key: String, cleanId: String?, cleanName: String)? {
+        let trimmed = channelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isCleanName = !trimmed.isEmpty && trimmed.lowercased() != "youtube" && !isMetricsOrDateText(trimmed)
+        let cleanCid = (channelId?.hasPrefix("UC") == true) ? channelId : nil
+        guard isCleanName || cleanCid != nil else { return nil }
+        let resolvedName = isCleanName ? trimmed : "YouTube"
+        let key = cleanCid ?? resolvedName.lowercased()
+        return (key: key, cleanId: cleanCid, cleanName: resolvedName)
+    }
+
+    private func loadChannelSignalsUnlocked() -> [String: ChannelSignalEntry] {
+        guard let data = UserDefaults.standard.data(forKey: channelSignalsDefaultsKey),
+              let dict = try? JSONDecoder().decode([String: ChannelSignalEntry].self, from: data) else {
+            return [:]
+        }
+        return dict
+    }
+
+    private func saveChannelSignalsUnlocked(_ dict: [String: ChannelSignalEntry]) {
+        if let data = try? JSONEncoder().encode(dict) {
+            UserDefaults.standard.set(data, forKey: channelSignalsDefaultsKey)
+        }
+    }
+
+    private func updateChannelSignalUnlocked(
+        channelId: String?,
+        channelName: String,
+        watchDelta: TimeInterval,
+        completionsDelta: Int,
+        skipsDelta: Int,
+        rewindsDelta: Int,
+        now: TimeInterval
+    ) {
+        guard let info = canonicalChannelKey(channelId: channelId, channelName: channelName) else { return }
+        var dict = loadChannelSignalsUnlocked()
+        let nameKey = info.cleanName.lowercased()
+        var existingKey = info.key
+        if dict[existingKey] == nil && info.cleanId != nil && nameKey != "youtube" && dict[nameKey] != nil {
+            if let legacy = dict.removeValue(forKey: nameKey) {
+                dict[existingKey] = legacy
+            }
+        }
+        var entry = dict[existingKey] ?? ChannelSignalEntry(
+            channelId: info.cleanId,
+            channelNameKey: nameKey,
+            channelName: info.cleanName,
+            watchSeconds: 0,
+            completions: 0,
+            skips: 0,
+            rewinds: 0,
+            lastInteractedAt: now
+        )
+        if entry.channelId == nil, let cid = info.cleanId {
+            entry.channelId = cid
+        }
+        if entry.channelName == "YouTube" && info.cleanName != "YouTube" {
+            entry.channelName = info.cleanName
+            entry.channelNameKey = info.cleanName.lowercased()
+        }
+        entry.watchSeconds = min(72000, entry.watchSeconds + max(0, watchDelta))
+        entry.completions += max(0, completionsDelta)
+        entry.skips += max(0, skipsDelta)
+        entry.rewinds += max(0, rewindsDelta)
+        entry.lastInteractedAt = now
+        dict[existingKey] = entry
+
+        if dict.count > 120 {
+            let trimmed = dict.sorted { $0.value.lastInteractedAt > $1.value.lastInteractedAt }.prefix(100)
+            dict = Dictionary(uniqueKeysWithValues: trimmed.map { ($0.key, $0.value) })
+        }
+        saveChannelSignalsUnlocked(dict)
+    }
+
+    private func channelAffinityScore(
+        channelId: String?,
+        channelName: String,
+        channelSignals: [String: ChannelSignalEntry]
+    ) -> Double {
+        let cleanCid = (channelId?.hasPrefix("UC") == true) ? channelId : nil
+        let nameKey = channelName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var matched: ChannelSignalEntry?
+        if let cid = cleanCid {
+            matched = channelSignals[cid]
+        }
+        if matched == nil && !nameKey.isEmpty && nameKey != "youtube" {
+            matched = channelSignals[nameKey] ?? channelSignals.values.first { $0.channelNameKey == nameKey }
+        }
+        guard let sig = matched else { return 0 }
+        let minutesBoost = min(4.8, log1p(sig.watchSeconds / 60.0) * 1.1)
+        let completionBoost = Double(sig.completions) * 0.9
+        let rewindBoost = Double(sig.rewinds) * 0.45
+        let skipPenalty = Double(sig.skips) * 1.35
+        return minutesBoost + completionBoost + rewindBoost - skipPenalty
     }
 
     private func loadSuppressedChannels() -> [SuppressedChannelEntry] {
@@ -561,7 +1000,7 @@ final class IPodVideoLibrary {
         saveSuppressedChannels(list)
     }
 
-    private func unsuppressChannel(channelId: String?, channelName: String) {
+    private func unsuppressChannelUnlocked(channelId: String?, channelName: String) {
         let trimmed = channelName.trimmingCharacters(in: .whitespacesAndNewlines)
         let nameKey = trimmed.lowercased()
         let cleanCid = (channelId?.hasPrefix("UC") == true) ? channelId : nil
@@ -601,9 +1040,23 @@ final class IPodVideoLibrary {
         let score: Double
     }
 
+    private func engagementScore(for entry: VideoWatchHistoryEntry, now: TimeInterval) -> Double {
+        let days = max(0.0, (now - entry.lastWatchedAt) / 86400.0)
+        let recency = max(0.0, 2.5 - days * 0.25)
+        let watchMinutes = min(3.5, log1p(entry.totalWatchedSeconds / 60.0) * 0.9)
+        let completionBoost = entry.bestCompletionRatio * 2.2 + Double(entry.positiveCompletionCount) * 1.4
+        let rewindBoost = Double(entry.rewindCount) * 0.6
+        let skipPenalty = Double(entry.skipCount) * 1.8
+        return Double(entry.watchCount) * 2.0 + recency + watchMinutes + completionBoost + rewindBoost - skipPenalty
+    }
+
     private func topFavoriteChannels(maxCount: Int) -> [FavoriteChannelSeed] {
-        let history = loadWatchHistory()
-        guard !history.isEmpty else { return [] }
+        signalLock.lock()
+        let history = loadWatchHistoryUnlocked()
+        let channelSignals = loadChannelSignalsUnlocked()
+        signalLock.unlock()
+
+        guard !history.isEmpty || !channelSignals.isEmpty else { return [] }
         let suppressed = loadSuppressedChannels()
         let now = Date().timeIntervalSince1970
         var byKey: [String: (cid: String?, name: String, score: Double)] = [:]
@@ -612,32 +1065,43 @@ final class IPodVideoLibrary {
             if matchesSuppressedChannel(channelId: entry.channelId, channelName: entry.channelName, suppressed: suppressed) {
                 continue
             }
-            let trimmedName = entry.channelName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let isCleanName = !trimmedName.isEmpty
-                && trimmedName.lowercased() != "youtube"
-                && !isMetricsOrDateText(trimmedName)
-            let hasChannelId = (entry.channelId?.hasPrefix("UC") == true)
-            guard isCleanName || hasChannelId else { continue }
-
-            let resolvedName = isCleanName ? trimmedName : "YouTube"
-            let key = hasChannelId ? entry.channelId! : resolvedName.lowercased()
-            let days = max(0.0, (now - entry.lastWatchedAt) / 86400.0)
-            let entryScore = Double(entry.watchCount) * 3.0 + max(0.0, 2.5 - days * 0.25)
-            if var existing = byKey[key] {
+            guard let info = canonicalChannelKey(channelId: entry.channelId, channelName: entry.channelName) else { continue }
+            let entryScore = engagementScore(for: entry, now: now)
+            if var existing = byKey[info.key] {
                 existing.score += entryScore
-                if existing.cid == nil, let cid = entry.channelId, !cid.isEmpty {
+                if existing.cid == nil, let cid = info.cleanId {
                     existing.cid = cid
                 }
-                if existing.name == "YouTube" && isCleanName {
-                    existing.name = resolvedName
+                if existing.name == "YouTube" && info.cleanName != "YouTube" {
+                    existing.name = info.cleanName
                 }
-                byKey[key] = existing
+                byKey[info.key] = existing
             } else {
-                byKey[key] = (cid: entry.channelId, name: resolvedName, score: entryScore)
+                byKey[info.key] = (cid: info.cleanId, name: info.cleanName, score: entryScore)
+            }
+        }
+
+        for (key, sig) in channelSignals {
+            if matchesSuppressedChannel(channelId: sig.channelId, channelName: sig.channelName, suppressed: suppressed) {
+                continue
+            }
+            let days = max(0.0, (now - sig.lastInteractedAt) / 86400.0)
+            let sigBonus = min(4.5, log1p(sig.watchSeconds / 60.0) * 1.0)
+                + Double(sig.completions) * 1.1
+                + Double(sig.rewinds) * 0.4
+                - Double(sig.skips) * 1.4
+                + max(0.0, 1.5 - days * 0.2)
+            guard sigBonus > 0.2 else { continue }
+            if var existing = byKey[key] {
+                existing.score += sigBonus
+                byKey[key] = existing
+            } else if sig.completions > 0 || sig.watchSeconds >= 60 {
+                byKey[key] = (cid: sig.channelId, name: sig.channelName, score: sigBonus)
             }
         }
 
         let sorted = byKey.values
+            .filter { $0.score > 0.1 }
             .sorted { $0.score > $1.score }
             .prefix(maxCount)
             .map { FavoriteChannelSeed(channelId: $0.cid, channelName: $0.name, score: $0.score) }
@@ -645,26 +1109,27 @@ final class IPodVideoLibrary {
     }
 
     private func topWatchSeeds(maxCount: Int) -> [VideoWatchHistoryEntry] {
-        let history = loadWatchHistory()
+        signalLock.lock()
+        let history = loadWatchHistoryUnlocked()
+        let skipped = Set(loadSkippedVideoIdsUnlocked())
+        signalLock.unlock()
+
         guard !history.isEmpty else { return [] }
         let dismissed = Set(loadDismissedVideoIds())
         let suppressed = loadSuppressedChannels()
         let now = Date().timeIntervalSince1970
         let eligible = history.filter { entry in
             !dismissed.contains(entry.videoId)
+                && !skipped.contains(entry.videoId)
                 && !matchesSuppressedChannel(channelId: entry.channelId, channelName: entry.channelName, suppressed: suppressed)
         }
         let ranked = eligible.sorted { lhs, rhs in
-            let lhsDays = max(0.0, (now - lhs.lastWatchedAt) / 86400.0)
-            let rhsDays = max(0.0, (now - rhs.lastWatchedAt) / 86400.0)
-            let lhsScore = Double(lhs.watchCount) * 3.0 + max(0.0, 2.5 - lhsDays * 0.25)
-            let rhsScore = Double(rhs.watchCount) * 3.0 + max(0.0, 2.5 - rhsDays * 0.25)
-            return lhsScore > rhsScore
+            return engagementScore(for: lhs, now: now) > engagementScore(for: rhs, now: now)
         }
         return Array(ranked.prefix(maxCount))
     }
 
-    private func loadWatchHistory() -> [VideoWatchHistoryEntry] {
+    private func loadWatchHistoryUnlocked() -> [VideoWatchHistoryEntry] {
         guard let data = UserDefaults.standard.data(forKey: watchHistoryDefaultsKey),
               let list = try? JSONDecoder().decode([VideoWatchHistoryEntry].self, from: data) else {
             return []
@@ -672,22 +1137,202 @@ final class IPodVideoLibrary {
         return list
     }
 
-    private func saveWatchHistory(_ list: [VideoWatchHistoryEntry]) {
+    private func saveWatchHistoryUnlocked(_ list: [VideoWatchHistoryEntry]) {
         if let data = try? JSONEncoder().encode(list) {
             UserDefaults.standard.set(data, forKey: watchHistoryDefaultsKey)
         }
     }
 
+    private static let topicStopwords: Set<String> = [
+        "yang", "dan", "ini", "itu", "untuk", "dari", "dengan", "pada", "adalah", "atau", "ke", "di", "saat", "lagi",
+        "the", "and", "for", "with", "from", "this", "that", "official", "video", "live", "full", "new", "terbaru",
+        "part", "eps", "episode", "vlog", "youtube", "shorts", "hd", "4k", "2024", "2025", "2026", "hari", "cara",
+        "tips", "bikin", "buat", "jadi", "sama", "banget", "paling", "cuma", "bisa", "harus", "tidak", "bukan"
+    ]
+
+    private func topicTokens(from text: String) -> Set<String> {
+        let lower = text.lowercased()
+        let parts = lower.components(separatedBy: CharacterSet.alphanumerics.inverted)
+        var tokens = Set<String>()
+        for p in parts where p.count >= 3 && !Self.topicStopwords.contains(p) {
+            tokens.insert(p)
+        }
+        return tokens
+    }
+
+    private func buildTopicWeightProfileUnlocked(
+        history: [VideoWatchHistoryEntry],
+        searches: [VideoSearchQueryEntry],
+        session: [SessionVideoSignal]
+    ) -> [String: Double] {
+        let now = Date().timeIntervalSince1970
+        var weights: [String: Double] = [:]
+
+        for entry in history.prefix(20) {
+            let quality = max(0.2, min(3.0, entry.bestCompletionRatio * 2.0 + Double(entry.positiveCompletionCount) * 0.8 - Double(entry.skipCount) * 1.0))
+            for tok in topicTokens(from: entry.title) {
+                weights[tok, default: 0] += quality
+            }
+        }
+        for (idx, q) in searches.prefix(6).enumerated() {
+            let days = max(0.0, (now - q.searchedAt) / 86400.0)
+            let boost = max(0.5, 2.6 - Double(idx) * 0.35 - days * 0.25)
+            for tok in topicTokens(from: q.query) {
+                weights[tok, default: 0] += boost
+            }
+        }
+        for (idx, sig) in session.enumerated() {
+            let recencyFactor = max(0.35, 1.0 - Double(idx) * 0.1)
+            for tok in topicTokens(from: sig.title) {
+                weights[tok, default: 0] += sig.weight * recencyFactor
+            }
+        }
+        return weights
+    }
+
+    private func freshnessScore(from publishedTimeText: String?) -> Double {
+        guard let raw = publishedTimeText?.lowercased(), !raw.isEmpty else { return 0 }
+        if raw.contains("menit") || raw.contains("minute") || raw.contains("detik") || raw.contains("second") {
+            return 1.3
+        }
+        if raw.contains("jam") || raw.contains("hour") {
+            return 1.0
+        }
+        if raw.contains("hari") || raw.contains("day") {
+            return 0.55
+        }
+        return 0
+    }
+
+    private func recommendationScore(
+        for item: IPodVideoItem,
+        watchedIds: Set<String>,
+        skippedIds: Set<String>,
+        impressions: [String: VideoImpressionEntry],
+        channelSignals: [String: ChannelSignalEntry],
+        topicWeights: [String: Double],
+        sessionSignals: [SessionVideoSignal],
+        baseOrderBonus: Double = 0,
+        jitterRange: ClosedRange<Double>? = nil
+    ) -> Double {
+        var score = baseOrderBonus
+        score += watchedIds.contains(item.videoId) ? -4.2 : 3.0
+        if skippedIds.contains(item.videoId) {
+            score -= 5.5
+        }
+        if let imp = impressions[item.videoId], imp.shownCount > 0 {
+            score -= Double(min(imp.shownCount, 8)) * 1.35
+        }
+        score += channelAffinityScore(channelId: item.channelId, channelName: item.channelName, channelSignals: channelSignals)
+
+        let titleTokens = topicTokens(from: item.title)
+        if !titleTokens.isEmpty && !topicWeights.isEmpty {
+            var topicMatch = 0.0
+            for tok in titleTokens {
+                topicMatch += topicWeights[tok] ?? 0
+            }
+            score += min(4.5, max(-3.0, topicMatch * 0.55))
+        }
+
+        // Real-time session channel boost or skip penalty
+        let itemCid = (item.channelId?.hasPrefix("UC") == true) ? item.channelId : nil
+        let itemCName = item.channelName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for (idx, sig) in sessionSignals.prefix(6).enumerated() {
+            let sameCid = (itemCid != nil && sig.channelId == itemCid)
+            let sameName = (!itemCName.isEmpty && itemCName != "youtube" && sig.channelName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == itemCName)
+            if sameCid || sameName {
+                score += sig.weight * max(0.3, 0.9 - Double(idx) * 0.12)
+            }
+        }
+
+        score += freshnessScore(from: item.publishedTimeText)
+        if let j = jitterRange {
+            score += Double.random(in: j)
+        }
+        return score
+    }
+
+    private func diversifyAndSelect(
+        candidates: [IPodVideoItem],
+        scoredById: [String: Double],
+        limit: Int,
+        maxConsecutiveSameChannel: Int = 1,
+        maxPerChannel: Int = 2
+    ) -> [IPodVideoItem] {
+        guard !candidates.isEmpty, limit > 0 else { return [] }
+        let sorted = candidates.sorted { (scoredById[$0.videoId] ?? 0) > (scoredById[$1.videoId] ?? 0) }
+        var remaining = sorted
+        var selected: [IPodVideoItem] = []
+        var channelCounts: [String: Int] = [:]
+        var consecutiveChannelKey: String?
+        var consecutiveCount = 0
+
+        func channelKey(_ item: IPodVideoItem) -> String {
+            if let cid = item.channelId, cid.hasPrefix("UC") { return cid }
+            let clean = item.channelName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return (!clean.isEmpty && clean != "youtube") ? clean : item.videoId
+        }
+
+        // Pass 1: respect both per-channel cap and consecutive diversity
+        while selected.count < limit && !remaining.isEmpty {
+            var pickedIdx: Int?
+            for idx in remaining.indices {
+                let cKey = channelKey(remaining[idx])
+                if (channelCounts[cKey] ?? 0) >= maxPerChannel { continue }
+                if cKey == consecutiveChannelKey && consecutiveCount >= maxConsecutiveSameChannel { continue }
+                pickedIdx = idx
+                break
+            }
+            guard let idx = pickedIdx else { break }
+            let item = remaining.remove(at: idx)
+            let cKey = channelKey(item)
+            selected.append(item)
+            channelCounts[cKey] = (channelCounts[cKey] ?? 0) + 1
+            if cKey == consecutiveChannelKey {
+                consecutiveCount += 1
+            } else {
+                consecutiveChannelKey = cKey
+                consecutiveCount = 1
+            }
+        }
+
+        // Pass 2: relax consecutive constraint if slots remain
+        if selected.count < limit && !remaining.isEmpty {
+            for item in remaining where selected.count < limit {
+                selected.append(item)
+            }
+        }
+        return selected
+    }
+
     func refreshFeed(isManualRefresh: Bool = false, completion: @escaping (Bool) -> Void) {
+        if isManualRefresh {
+            recordCurrentFeedImpressionsIfNeeded()
+        }
+
         isSearchingCatalog = false
         isFetchingVideos = true
         lastFetchWasNetworkError = false
         fetchGeneration += 1
         let activeGen = fetchGeneration
 
+        signalLock.lock()
         let watchedIds = Set(loadWatchedVideoIds())
+        let skippedIds = Set(loadSkippedVideoIdsUnlocked())
+        let impressions = loadImpressionStatsUnlocked()
+        let channelSignals = loadChannelSignalsUnlocked()
+        let recentSearches = loadRecentSearchQueriesUnlocked()
+        let historySnapshot = loadWatchHistoryUnlocked()
+        let sessionSnapshot = sessionSignals
+        signalLock.unlock()
+
         let dismissedIds = Set(loadDismissedVideoIds())
         let suppressedChannels = loadSuppressedChannels()
+        let topicWeights = buildTopicWeightProfileUnlocked(
+            history: historySnapshot,
+            searches: recentSearches,
+            session: sessionSnapshot
+        )
 
         func isAllowedRecommendation(_ item: IPodVideoItem) -> Bool {
             if dismissedIds.contains(item.videoId) { return false }
@@ -699,7 +1344,9 @@ final class IPodVideoLibrary {
 
         var favoriteChannels = topFavoriteChannels(maxCount: 8)
         if isManualRefresh && favoriteChannels.count > 1 {
-            favoriteChannels = favoriteChannels.shuffled()
+            let head = Array(favoriteChannels.prefix(2))
+            let tail = Array(favoriteChannels.dropFirst(2)).shuffled()
+            favoriteChannels = isManualRefresh ? (head + tail).shuffled() : favoriteChannels
         }
         if favoriteChannels.count > 6 {
             favoriteChannels = Array(favoriteChannels.prefix(6))
@@ -711,37 +1358,46 @@ final class IPodVideoLibrary {
         }
         let seeds = Array(seedPool.prefix(3))
 
+        var searchSeedQueries: [String] = []
+        if !recentSearches.isEmpty {
+            let candidateSearches = isManualRefresh
+                ? Array(recentSearches.prefix(5)).shuffled()
+                : Array(recentSearches.prefix(3))
+            searchSeedQueries = candidateSearches.prefix(2).map { $0.query }
+        }
+
         var pickedQueries: [String] = []
         if isManualRefresh {
             discoveryQueryCursor = (discoveryQueryCursor + 1) % discoveryQueries.count
         }
-        let queryBatch = min(3, discoveryQueries.count)
+        let discoveryNeeded = searchSeedQueries.isEmpty ? 3 : 2
+        let queryBatch = min(discoveryNeeded, discoveryQueries.count)
         for offset in 0..<queryBatch {
             let idx = (discoveryQueryCursor + offset) % discoveryQueries.count
             pickedQueries.append(discoveryQueries[idx])
         }
         discoveryQueryCursor = (discoveryQueryCursor + 2) % discoveryQueries.count
-        pickedQueries.shuffle()
+        let combinedQueries = Array((searchSeedQueries + pickedQueries).shuffled())
+        let searchQueryLowerSet = Set(searchSeedQueries.map { $0.lowercased() })
 
         let group = DispatchGroup()
         let lock = NSLock()
-        var channelQueuesByIdx: [Int: [IPodVideoItem]] = [:]
+        var channelItemsById: [String: IPodVideoItem] = [:]
         var priorityItems: [IPodVideoItem] = []
-        var discoveryItems: [IPodVideoItem] = []
+        var searchDiscoveryItems: [IPodVideoItem] = []
+        var generalDiscoveryItems: [IPodVideoItem] = []
         var anyHTTP200 = false
 
-        for (cIdx, channel) in favoriteChannels.enumerated() {
+        for channel in favoriteChannels {
             group.enter()
             fetchChannelLatestVideos(channel: channel) { items, ok200 in
                 lock.lock()
                 if ok200 { anyHTTP200 = true }
-                let allowed = items.filter { isAllowedRecommendation($0) }
-                let unwatched = allowed.filter { !watchedIds.contains($0.videoId) }
-                var chosen = unwatched.isEmpty ? allowed : unwatched
-                if isManualRefresh && chosen.count > 1 {
-                    chosen = Array(chosen.prefix(12)).shuffled()
+                for item in items.prefix(14) where isAllowedRecommendation(item) {
+                    if channelItemsById[item.videoId] == nil {
+                        channelItemsById[item.videoId] = item
+                    }
                 }
-                channelQueuesByIdx[cIdx] = Array(chosen.prefix(8))
                 lock.unlock()
                 group.leave()
             }
@@ -762,13 +1418,18 @@ final class IPodVideoLibrary {
             }
         }
 
-        for q in pickedQueries {
+        for q in combinedQueries {
             group.enter()
             performSearchRequest(query: q) { items, ok200 in
                 let filtered = items.filter { isAllowedRecommendation($0) }
+                let fromUserSearch = searchQueryLowerSet.contains(q.lowercased())
                 lock.lock()
                 if ok200 { anyHTTP200 = true }
-                discoveryItems.append(contentsOf: filtered)
+                if fromUserSearch {
+                    searchDiscoveryItems.append(contentsOf: filtered)
+                } else {
+                    generalDiscoveryItems.append(contentsOf: filtered)
+                }
                 lock.unlock()
                 group.leave()
             }
@@ -780,31 +1441,37 @@ final class IPodVideoLibrary {
                 return
             }
 
+            let jitterRange: ClosedRange<Double>? = isManualRefresh ? (0.0...2.0) : nil
             var finalFeed: [IPodVideoItem] = []
             var seenIds = Set<String>()
             var favoriteSection: [IPodVideoItem] = []
 
-            // 1) 15 videos from user's favorite channels (round-robin, reordered on manual refresh)
-            if !favoriteChannels.isEmpty {
-                var depth = 0
-                while depth < 8 && favoriteSection.count < self.favoriteFeedLimit {
-                    var addedAtDepth = false
-                    for cIdx in 0..<favoriteChannels.count {
-                        if let list = channelQueuesByIdx[cIdx], depth < list.count {
-                            let item = list[depth]
-                            if !seenIds.contains(item.videoId) {
-                                seenIds.insert(item.videoId)
-                                favoriteSection.append(item)
-                                addedAtDepth = true
-                                if favoriteSection.count >= self.favoriteFeedLimit { break }
-                            }
-                        }
-                    }
-                    if !addedAtDepth { break }
-                    depth += 1
+            // 1) Favorite channel videos scored by completion/watch history + impression fatigue + diversity
+            let channelPool = Array(channelItemsById.values)
+            if !channelPool.isEmpty {
+                var favScores: [String: Double] = [:]
+                for item in channelPool {
+                    favScores[item.videoId] = self.recommendationScore(
+                        for: item,
+                        watchedIds: watchedIds,
+                        skippedIds: skippedIds,
+                        impressions: impressions,
+                        channelSignals: channelSignals,
+                        topicWeights: topicWeights,
+                        sessionSignals: sessionSnapshot,
+                        baseOrderBonus: 2.0,
+                        jitterRange: jitterRange
+                    )
                 }
-                if isManualRefresh && favoriteSection.count > 1 {
-                    favoriteSection.shuffle()
+                favoriteSection = self.diversifyAndSelect(
+                    candidates: channelPool,
+                    scoredById: favScores,
+                    limit: self.favoriteFeedLimit,
+                    maxConsecutiveSameChannel: 1,
+                    maxPerChannel: 3
+                )
+                for item in favoriteSection {
+                    seenIds.insert(item.videoId)
                 }
                 finalFeed.append(contentsOf: favoriteSection)
             }
@@ -829,70 +1496,60 @@ final class IPodVideoLibrary {
                 return !cname.isEmpty && cname != "youtube" && favChannelNames.contains(cname)
             }
 
-            func channelBucketKey(_ item: IPodVideoItem) -> String {
-                if let cid = item.channelId, !cid.isEmpty { return cid }
-                return item.channelName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            }
-
-            // 2) 20 videos from random other related channels (diversified per channel)
+            // 2) Related + Search-seed + Discovery ranked uniformly with diversity & impression fatigue
             let relatedTarget = favoriteSection.isEmpty ? self.feedTargetCount : self.relatedFeedLimit
-            var relatedSection: [IPodVideoItem] = []
-            var countByChannelKey: [String: Int] = [:]
+            var candidateMap: [String: IPodVideoItem] = [:]
+            var originBonus: [String: Double] = [:]
 
-            let uniqueRelated = priorityItems.filter { !seenIds.contains($0.videoId) }
-            let otherChannelRelated = uniqueRelated.filter { !isFromFavoriteChannel($0) }
-            let unwatchedOther = otherChannelRelated.filter { !watchedIds.contains($0.videoId) }.shuffled()
-            let watchedOther = otherChannelRelated.filter { watchedIds.contains($0.videoId) }.shuffled()
-            let prioritizedOther = unwatchedOther + watchedOther
-
-            // Pass 1: max 2 videos per related channel for broad channel diversity
-            for item in prioritizedOther where !seenIds.contains(item.videoId) {
-                let cKey = channelBucketKey(item)
-                if (countByChannelKey[cKey] ?? 0) >= 2 { continue }
-                seenIds.insert(item.videoId)
-                countByChannelKey[cKey] = (countByChannelKey[cKey] ?? 0) + 1
-                relatedSection.append(item)
-                if relatedSection.count >= relatedTarget { break }
+            for item in priorityItems where !seenIds.contains(item.videoId) && !isFromFavoriteChannel(item) {
+                if candidateMap[item.videoId] == nil {
+                    candidateMap[item.videoId] = item
+                    originBonus[item.videoId] = 1.4
+                }
             }
-
-            // Pass 2: allow additional related other-channel videos if needed
-            if relatedSection.count < relatedTarget {
-                for item in prioritizedOther where !seenIds.contains(item.videoId) {
-                    seenIds.insert(item.videoId)
-                    relatedSection.append(item)
-                    if relatedSection.count >= relatedTarget { break }
+            for item in searchDiscoveryItems where !seenIds.contains(item.videoId) {
+                if candidateMap[item.videoId] == nil {
+                    candidateMap[item.videoId] = item
+                    originBonus[item.videoId] = isFromFavoriteChannel(item) ? 0.2 : 1.1
+                }
+            }
+            for item in generalDiscoveryItems where !seenIds.contains(item.videoId) {
+                if candidateMap[item.videoId] == nil {
+                    candidateMap[item.videoId] = item
+                    originBonus[item.videoId] = isFromFavoriteChannel(item) ? -0.4 : 0.3
+                }
+            }
+            // Fallback pool including related items from favorite channels only if other channels are sparse
+            for item in priorityItems where !seenIds.contains(item.videoId) {
+                if candidateMap[item.videoId] == nil {
+                    candidateMap[item.videoId] = item
+                    originBonus[item.videoId] = 0.0
                 }
             }
 
-            // Pass 3: fill remaining random-channel slots from shuffled discovery (prefer other channels first)
-            if relatedSection.count < relatedTarget {
-                let discShuffled = discoveryItems.filter { !seenIds.contains($0.videoId) }.shuffled()
-                for item in discShuffled where !isFromFavoriteChannel(item) && !seenIds.contains(item.videoId) {
-                    seenIds.insert(item.videoId)
-                    relatedSection.append(item)
-                    if relatedSection.count >= relatedTarget { break }
-                }
-                if relatedSection.count < relatedTarget {
-                    for item in discShuffled where !seenIds.contains(item.videoId) {
-                        seenIds.insert(item.videoId)
-                        relatedSection.append(item)
-                        if relatedSection.count >= relatedTarget { break }
-                    }
-                }
+            let relatedPool = Array(candidateMap.values)
+            var relatedScores: [String: Double] = [:]
+            for item in relatedPool {
+                relatedScores[item.videoId] = self.recommendationScore(
+                    for: item,
+                    watchedIds: watchedIds,
+                    skippedIds: skippedIds,
+                    impressions: impressions,
+                    channelSignals: channelSignals,
+                    topicWeights: topicWeights,
+                    sessionSignals: sessionSnapshot,
+                    baseOrderBonus: originBonus[item.videoId] ?? 0,
+                    jitterRange: jitterRange
+                )
             }
 
-            // Pass 4: last-resort top up from any remaining related items
-            if relatedSection.count < relatedTarget {
-                for item in uniqueRelated.shuffled() where !seenIds.contains(item.videoId) {
-                    seenIds.insert(item.videoId)
-                    relatedSection.append(item)
-                    if relatedSection.count >= relatedTarget { break }
-                }
-            }
-
-            if isManualRefresh && relatedSection.count > 1 {
-                relatedSection.shuffle()
-            }
+            let relatedSection = self.diversifyAndSelect(
+                candidates: relatedPool,
+                scoredById: relatedScores,
+                limit: relatedTarget,
+                maxConsecutiveSameChannel: 1,
+                maxPerChannel: 2
+            )
             finalFeed.append(contentsOf: relatedSection)
 
             DispatchQueue.main.async {
@@ -903,6 +1560,9 @@ final class IPodVideoLibrary {
                 self.isFetchingVideos = false
                 if !finalFeed.isEmpty {
                     self.homeFeedVideos = finalFeed
+                    self.signalLock.lock()
+                    self.impressionRecordedForCurrentSnapshot = false
+                    self.signalLock.unlock()
                 }
                 self.lastFetchWasNetworkError = finalFeed.isEmpty && !anyHTTP200
                 self.loadArtworksAsync(for: self.homeFeedVideos)
@@ -993,7 +1653,22 @@ final class IPodVideoLibrary {
         }
         let dismissed = Set(loadDismissedVideoIds())
         let suppressed = loadSuppressedChannels()
+
+        signalLock.lock()
         let watched = Set(loadWatchedVideoIds())
+        let skippedIds = Set(loadSkippedVideoIdsUnlocked())
+        let impressions = loadImpressionStatsUnlocked()
+        let channelSignals = loadChannelSignalsUnlocked()
+        let recentSearches = loadRecentSearchQueriesUnlocked()
+        let historySnapshot = loadWatchHistoryUnlocked()
+        let sessionSnapshot = sessionSignals
+        signalLock.unlock()
+
+        let topicWeights = buildTopicWeightProfileUnlocked(
+            history: historySnapshot,
+            searches: recentSearches,
+            session: sessionSnapshot
+        )
 
         fetchRelatedVideosRaw(videoId: vid) { [weak self] items, _ in
             guard let self = self else { return }
@@ -1003,9 +1678,29 @@ final class IPodVideoLibrary {
                     && !dismissed.contains(item.videoId)
                     && !self.matchesSuppressedChannel(channelId: item.channelId, channelName: item.channelName, suppressed: suppressed)
             }
-            let unwatched = eligible.filter { !watched.contains($0.videoId) }
-            let alreadyWatched = eligible.filter { watched.contains($0.videoId) }
-            let chosen = Array((unwatched + alreadyWatched).prefix(limit))
+            var scores: [String: Double] = [:]
+            for (idx, item) in eligible.enumerated() {
+                // Keep mild relevance bias toward top YouTube Up Next items while blending session & affinity signals.
+                let positionPrior = max(0.0, 2.2 - Double(idx) * 0.12)
+                scores[item.videoId] = self.recommendationScore(
+                    for: item,
+                    watchedIds: watched,
+                    skippedIds: skippedIds,
+                    impressions: impressions,
+                    channelSignals: channelSignals,
+                    topicWeights: topicWeights,
+                    sessionSignals: sessionSnapshot,
+                    baseOrderBonus: positionPrior,
+                    jitterRange: nil
+                )
+            }
+            let chosen = self.diversifyAndSelect(
+                candidates: eligible,
+                scoredById: scores,
+                limit: limit,
+                maxConsecutiveSameChannel: 1,
+                maxPerChannel: 2
+            )
             self.loadArtworksAsync(for: chosen)
             let tracks = chosen.map { self.makeTrack(from: $0) }
             DispatchQueue.main.async {
@@ -1022,6 +1717,7 @@ final class IPodVideoLibrary {
             return
         }
 
+        recordVideoSearchQuery(trimmed)
         isSearchingCatalog = true
         isFetchingVideos = true
         lastFetchWasNetworkError = false
@@ -1231,23 +1927,18 @@ final class IPodVideoLibrary {
 
     private func healWatchHistoryChannelName(channelId: String, cleanName: String) {
         guard !channelId.isEmpty, !cleanName.isEmpty else { return }
-        var history = loadWatchHistory()
+        signalLock.lock()
+        defer { signalLock.unlock() }
+        var history = loadWatchHistoryUnlocked()
         var changed = false
         for i in history.indices where history[i].channelId == channelId {
             if isMetricsOrDateText(history[i].channelName) || history[i].channelName.lowercased() == "youtube" {
-                history[i] = VideoWatchHistoryEntry(
-                    videoId: history[i].videoId,
-                    title: history[i].title,
-                    channelName: cleanName,
-                    channelId: history[i].channelId,
-                    watchCount: history[i].watchCount,
-                    lastWatchedAt: history[i].lastWatchedAt
-                )
+                history[i].channelName = cleanName
                 changed = true
             }
         }
         if changed {
-            saveWatchHistory(history)
+            saveWatchHistoryUnlocked(history)
         }
     }
 
