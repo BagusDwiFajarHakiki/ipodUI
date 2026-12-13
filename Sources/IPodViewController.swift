@@ -102,6 +102,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var liveEdgeLatency: TimeInterval = 10.0
     private var committingLandscapeSeekTarget: TimeInterval?
     private var committingLandscapeSeekDeadline: TimeInterval = 0
+    private var landscapeTransitionToken: Int = 0
+    private weak var activeLandscapeTransitionSnap: UIView?
     private var lastNowPlayingSyncTime: CFTimeInterval = 0
     private weak var lastNowPlayingArtworkImage: UIImage?
     private var cachedNowPlayingArtwork: MPMediaItemArtwork?
@@ -1969,7 +1971,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             animateFromMenu: animateFromMenu
         )
         if isVideo && !isVideoAudioOnlyMode && !isLandscapeVideoFullscreen {
-            screenView.portraitVideoLayer.player = player
+            attachVideoPlayer(player, toLandscape: false)
+        } else if !isVideo || isVideoAudioOnlyMode {
+            attachVideoPlayer(nil, toLandscape: false)
         } else {
             screenView.portraitVideoLayer.player = nil
         }
@@ -2834,16 +2838,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         player = avPlayer
 
         if IPodVideoLibrary.isVideoTrackId(track.id) && !isVideoAudioOnlyMode {
-            if isLandscapeVideoFullscreen {
-                screenView.portraitVideoLayer.player = nil
-                videoFullscreenOverlay.playerLayer.player = avPlayer
-            } else {
-                videoFullscreenOverlay.playerLayer.player = nil
-                screenView.portraitVideoLayer.player = avPlayer
-            }
+            attachVideoPlayer(avPlayer, toLandscape: isLandscapeVideoFullscreen)
         } else {
-            screenView.portraitVideoLayer.player = nil
-            videoFullscreenOverlay.playerLayer.player = nil
+            attachVideoPlayer(nil, toLandscape: false)
         }
 
         if resumeFromSeconds > 1.0 {
@@ -3619,7 +3616,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             guard let self = self else { return }
             self.bodyGradient.frame = self.view.bounds
             self.videoFullscreenOverlay.layoutIfNeeded()
-        }, completion: nil)
+        }, completion: { [weak self] _ in
+            self?.ensureActiveVideoSurfaceBoundIfNeeded()
+        })
     }
 
     private func isCurrentTrackLiveVideo(_ track: IPodTrack, item: AVPlayerItem?) -> Bool {
@@ -3814,12 +3813,81 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         updateNowPlayingInfo(track: track, elapsed: targetSec)
     }
 
+    private func attachVideoPlayer(_ avPlayer: AVPlayer?, toLandscape: Bool) {
+        guard let avPlayer = avPlayer else {
+            screenView.portraitVideoLayer.player = nil
+            videoFullscreenOverlay.playerLayer.player = nil
+            return
+        }
+        if toLandscape {
+            if screenView.portraitVideoLayer.player != nil {
+                screenView.portraitVideoLayer.player = nil
+                CATransaction.flush()
+            }
+            videoFullscreenOverlay.layoutIfNeeded()
+            videoFullscreenOverlay.playerLayer.isHidden = false
+            if videoFullscreenOverlay.playerLayer.player !== avPlayer {
+                videoFullscreenOverlay.playerLayer.player = avPlayer
+            }
+        } else {
+            if videoFullscreenOverlay.playerLayer.player != nil {
+                videoFullscreenOverlay.playerLayer.player = nil
+                CATransaction.flush()
+            }
+            view.layoutIfNeeded()
+            screenView.layoutIfNeeded()
+            screenView.portraitVideoLayer.isHidden = false
+            if screenView.portraitVideoLayer.player !== avPlayer {
+                screenView.portraitVideoLayer.player = avPlayer
+            }
+        }
+    }
+
+    private func ensureActiveVideoSurfaceBoundIfNeeded() {
+        guard currentQueue.indices.contains(currentTrackIndex),
+              IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id),
+              !isVideoAudioOnlyMode,
+              let avPlayer = player else {
+            return
+        }
+        if isLandscapeVideoFullscreen {
+            screenView.portraitVideoLayer.player = nil
+            videoFullscreenOverlay.layoutIfNeeded()
+            if videoFullscreenOverlay.playerLayer.player !== avPlayer {
+                CATransaction.flush()
+                videoFullscreenOverlay.playerLayer.player = avPlayer
+            } else if !videoFullscreenOverlay.playerLayer.isReadyForDisplay,
+                      avPlayer.currentItem?.status == .readyToPlay {
+                videoFullscreenOverlay.playerLayer.player = nil
+                CATransaction.flush()
+                videoFullscreenOverlay.playerLayer.player = avPlayer
+            }
+        } else if isNowPlayingActive {
+            videoFullscreenOverlay.playerLayer.player = nil
+            screenView.layoutIfNeeded()
+            if screenView.portraitVideoLayer.player !== avPlayer {
+                CATransaction.flush()
+                screenView.portraitVideoLayer.player = avPlayer
+            } else if !screenView.portraitVideoLayer.isReadyForDisplay,
+                      avPlayer.currentItem?.status == .readyToPlay {
+                screenView.portraitVideoLayer.player = nil
+                CATransaction.flush()
+                screenView.portraitVideoLayer.player = avPlayer
+            }
+        }
+    }
+
     private func enterLandscapeVideoFullscreen() {
         guard currentQueue.indices.contains(currentTrackIndex),
               IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id),
               !isLandscapeVideoFullscreen else {
             return
         }
+        landscapeTransitionToken += 1
+        let transitionToken = landscapeTransitionToken
+        activeLandscapeTransitionSnap?.removeFromSuperview()
+        activeLandscapeTransitionSnap = nil
+
         let track = currentQueue[currentTrackIndex]
         isLandscapeVideoFullscreen = true
         isVideoAudioOnlyMode = false
@@ -3829,16 +3897,16 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             snap.frame = view.bounds
             snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             view.insertSubview(snap, belowSubview: videoFullscreenOverlay)
+            activeLandscapeTransitionSnap = snap
         }
 
-        screenView.portraitVideoLayer.player = nil
         NSLayoutConstraint.deactivate(portraitShellConstraints)
         ambientGlowImageView.isHidden = true
         mirrorContainerView.isHidden = true
         screenView.isHidden = true
         clickWheel.isHidden = true
+        screenView.transform = .identity
 
-        videoFullscreenOverlay.playerLayer.player = player
         let isLive = isCurrentTrackLiveVideo(track, item: player?.currentItem)
         videoFullscreenOverlay.alpha = 0.0
         videoFullscreenOverlay.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
@@ -3848,6 +3916,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             isPlaying: isPlaying,
             isLive: isLive
         )
+        attachVideoPlayer(player, toLandscape: true)
         if let player = player {
             if isLive {
                 if isLiveStreamBehindEdge, let m = liveWindowMetrics(for: player.currentItem) {
@@ -3878,8 +3947,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 self.videoFullscreenOverlay.alpha = 1.0
                 self.videoFullscreenOverlay.transform = .identity
             },
-            completion: { _ in
+            completion: { [weak self] _ in
                 shellSnap?.removeFromSuperview()
+                guard let self = self, self.landscapeTransitionToken == transitionToken else { return }
+                if self.activeLandscapeTransitionSnap === shellSnap {
+                    self.activeLandscapeTransitionSnap = nil
+                }
+                self.ensureActiveVideoSurfaceBoundIfNeeded()
             }
         )
     }
@@ -3889,6 +3963,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             completion?()
             return
         }
+        landscapeTransitionToken += 1
+        let transitionToken = landscapeTransitionToken
+        activeLandscapeTransitionSnap?.removeFromSuperview()
+        activeLandscapeTransitionSnap = nil
+
         isLandscapeVideoFullscreen = false
 
         let landscapeSnap = videoFullscreenOverlay.snapshotView(afterScreenUpdates: false)
@@ -3896,9 +3975,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             snap.frame = videoFullscreenOverlay.bounds
             snap.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             view.addSubview(snap)
+            activeLandscapeTransitionSnap = snap
         }
 
         videoFullscreenOverlay.dismissOverlay()
+        CATransaction.flush()
 
         ambientGlowImageView.isHidden = false
         mirrorContainerView.isHidden = false
@@ -3908,10 +3989,15 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         mirrorContainerView.alpha = 0.0
         screenView.alpha = 0.0
         clickWheel.alpha = 0.0
-        screenView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
+        screenView.transform = .identity
         lastGlowSize = .zero
         lastMirrorSize = .zero
         NSLayoutConstraint.activate(portraitShellConstraints)
+
+        updateIdleTimerForLyrics()
+        rotateInterface(to: .portrait)
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
 
         if currentQueue.indices.contains(currentTrackIndex),
            IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id) {
@@ -3920,14 +4006,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 audioOnly: isVideoAudioOnlyMode,
                 qualityLabel: activeVideoQuality?.label ?? "360p"
             )
-            screenView.portraitVideoLayer.player = isVideoAudioOnlyMode ? nil : player
+            attachVideoPlayer(isVideoAudioOnlyMode ? nil : player, toLandscape: false)
         } else {
-            screenView.portraitVideoLayer.player = nil
+            attachVideoPlayer(nil, toLandscape: false)
         }
-
-        updateIdleTimerForLyrics()
-        rotateInterface(to: .portrait)
-        view.setNeedsLayout()
+        screenView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
 
         UIView.animate(
             withDuration: 0.28,
@@ -3941,8 +4024,18 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 self.clickWheel.alpha = 1.0
                 self.screenView.transform = .identity
             },
-            completion: { _ in
+            completion: { [weak self] _ in
                 landscapeSnap?.removeFromSuperview()
+                guard let self = self else {
+                    completion?()
+                    return
+                }
+                if self.activeLandscapeTransitionSnap === landscapeSnap {
+                    self.activeLandscapeTransitionSnap = nil
+                }
+                if self.landscapeTransitionToken == transitionToken {
+                    self.ensureActiveVideoSurfaceBoundIfNeeded()
+                }
                 completion?()
             }
         )
@@ -4025,10 +4118,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                         }
                         item.preferredPeakBitRate = 0
                     }
-                    screenView.portraitVideoLayer.player = isLandscapeVideoFullscreen ? nil : player
+                    self.attachVideoPlayer(self.player, toLandscape: self.isLandscapeVideoFullscreen)
                 }
             } else {
-                screenView.portraitVideoLayer.player = isLandscapeVideoFullscreen ? nil : player
+                attachVideoPlayer(player, toLandscape: isLandscapeVideoFullscreen)
             }
             screenView.showStatusBanner("Video Mode")
         }

@@ -109,6 +109,42 @@ static void LockPodResetIdleTimer(void) {
     }
 }
 
+static void LockPodTurnOffScreen(void) {
+    @try {
+        UIApplication *sbApp = [UIApplication sharedApplication];
+        SEL simLockSel = NSSelectorFromString(@"_simulateLockButtonPress");
+        if (sbApp && [sbApp respondsToSelector:simLockSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(sbApp, simLockSel);
+            return;
+        }
+
+        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
+        Class blCls = NSClassFromString(@"SBBacklightController");
+        if (blCls && [blCls respondsToSelector:sharedSel]) {
+            id bl = ((id (*)(id, SEL))objc_msgSend)(blCls, sharedSel);
+            SEL animSel = NSSelectorFromString(@"_animateBacklightToFactor:duration:source:silently:completion:");
+            SEL setFactorSel = NSSelectorFromString(@"setBacklightFactor:sourceEvent:");
+            if (bl && [bl respondsToSelector:animSel]) {
+                ((void (*)(id, SEL, float, double, long long, BOOL, id))objc_msgSend)(bl, animSel, 0.0f, 0.25, 0, NO, nil);
+                return;
+            } else if (bl && [bl respondsToSelector:setFactorSel]) {
+                ((void (*)(id, SEL, float, long long))objc_msgSend)(bl, setFactorSel, 0.0f, 0);
+                return;
+            }
+        }
+
+        Class lsMgrCls = NSClassFromString(@"SBLockScreenManager");
+        if (lsMgrCls && [lsMgrCls respondsToSelector:sharedSel]) {
+            id lsMgr = ((id (*)(id, SEL))objc_msgSend)(lsMgrCls, sharedSel);
+            SEL lockSel = NSSelectorFromString(@"lockUIFromSource:withOptions:");
+            if (lsMgr && [lsMgr respondsToSelector:lockSel]) {
+                ((BOOL (*)(id, SEL, int, id))objc_msgSend)(lsMgr, lockSel, 13, @{ @"SBUILockOptionsUseScreenOffModeKey": @YES });
+            }
+        }
+    } @catch (NSException * __unused ex) {
+    }
+}
+
 // MARK: - Theme Configuration (Synced with com.local.ipod)
 
 typedef NS_ENUM(NSInteger, LockPodTheme) {
@@ -517,14 +553,16 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 
 @interface LockPodCircularBatteryView : UIView
 - (void)applyColorsTrack:(UIColor *)trackColor ring:(UIColor *)ringColor text:(UIColor *)textColor;
-- (void)setBatteryLevel:(double)fraction animated:(BOOL)animated;
+- (void)setBatteryLevel:(double)fraction isCharging:(BOOL)isCharging animated:(BOOL)animated;
 @end
 
 @implementation LockPodCircularBatteryView {
     CAShapeLayer *_trackLayer;
     CAShapeLayer *_ringLayer;
     UILabel *_percentLabel;
+    UIImageView *_boltImageView;
     CGFloat _currentPercent;
+    BOOL _isChargingActive;
     BOOL _hasInitial;
 }
 
@@ -556,14 +594,46 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
         _percentLabel.translatesAutoresizingMaskIntoConstraints = NO;
         [self addSubview:_percentLabel];
 
+        _boltImageView = [[UIImageView alloc] initWithImage:[self makeChargingBoltIcon:CGSizeMake(8.5, 9.5)]];
+        _boltImageView.contentMode = UIViewContentModeScaleAspectFit;
+        _boltImageView.hidden = YES;
+        _boltImageView.translatesAutoresizingMaskIntoConstraints = NO;
+        [self addSubview:_boltImageView];
+
         [NSLayoutConstraint activateConstraints:@[
             [_percentLabel.topAnchor constraintEqualToAnchor:self.topAnchor constant:3.0],
             [_percentLabel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-3.0],
             [_percentLabel.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:3.0],
-            [_percentLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-3.0]
+            [_percentLabel.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-3.0],
+
+            [_boltImageView.centerXAnchor constraintEqualToAnchor:self.centerXAnchor],
+            [_boltImageView.centerYAnchor constraintEqualToAnchor:self.centerYAnchor],
+            [_boltImageView.widthAnchor constraintEqualToConstant:8.5],
+            [_boltImageView.heightAnchor constraintEqualToConstant:9.5]
         ]];
     }
     return self;
+}
+
+- (UIImage *)makeChargingBoltIcon:(CGSize)size {
+    UIGraphicsBeginImageContextWithOptions(size, NO, 0);
+    CGContextRef ctx = UIGraphicsGetCurrentContext();
+    if (!ctx) { UIGraphicsEndImageContext(); return nil; }
+    CGFloat w = size.width;
+    CGFloat h = size.height;
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    [path moveToPoint:CGPointMake(w * 0.62, h * 0.04)];
+    [path addLineToPoint:CGPointMake(w * 0.16, h * 0.56)];
+    [path addLineToPoint:CGPointMake(w * 0.48, h * 0.56)];
+    [path addLineToPoint:CGPointMake(w * 0.36, h * 0.96)];
+    [path addLineToPoint:CGPointMake(w * 0.84, h * 0.44)];
+    [path addLineToPoint:CGPointMake(w * 0.52, h * 0.44)];
+    [path closePath];
+    CGContextSetFillColorWithColor(ctx, [UIColor whiteColor].CGColor);
+    [path fill];
+    UIImage *img = [UIGraphicsGetImageFromCurrentImageContext() imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
+    UIGraphicsEndImageContext();
+    return img;
 }
 
 - (void)layoutSubviews {
@@ -583,12 +653,16 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     _trackLayer.strokeColor = trackColor.CGColor;
     _ringLayer.strokeColor = ringColor.CGColor;
     _percentLabel.textColor = textColor;
+    _boltImageView.tintColor = textColor;
 }
 
-- (void)setBatteryLevel:(double)fraction animated:(BOOL)animated {
+- (void)setBatteryLevel:(double)fraction isCharging:(BOOL)isCharging animated:(BOOL)animated {
     CGFloat clamped = (CGFloat)MIN(MAX(fraction, 0.0), 1.0);
     NSInteger pctInt = (NSInteger)llround((double)clamped * 100.0);
-    _percentLabel.text = [NSString stringWithFormat:@"%ld", (long)pctInt];
+    _isChargingActive = isCharging;
+    _boltImageView.hidden = !isCharging;
+    _percentLabel.hidden = isCharging || (pctInt >= 100);
+    _percentLabel.text = (isCharging || pctInt >= 100) ? nil : [NSString stringWithFormat:@"%ld", (long)pctInt];
 
     CGFloat targetStart = 1.0 - clamped;
     BOOL shouldAnim = animated && _hasInitial && fabs(_currentPercent - clamped) > 0.001;
@@ -619,6 +693,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 - (void)lockPodWheelDidUpdateUnlockProgress:(CGFloat)progress animated:(BOOL)animated;
 - (void)lockPodWheelDidCompleteUnlock;
 - (void)lockPodWheelDidPressPlayPause;
+- (void)lockPodWheelDidLongPressPlayPause;
 - (void)lockPodWheelDidPressNext;
 - (void)lockPodWheelDidPressPrevious;
 @end
@@ -707,6 +782,14 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     BOOL _didScrollDuringTouch;
     CGFloat _unlockProgress;
     BOOL _didTriggerUnlockThisGesture;
+    CGPoint _touchDownPoint;
+    NSTimer *_playPauseHoldTimer;
+    BOOL _longPressFired;
+}
+
+- (void)dealloc {
+    [_playPauseHoldTimer invalidate];
+    _playPauseHoldTimer = nil;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -866,11 +949,35 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 }
 
 - (void)resetUnlockProgress {
+    [_playPauseHoldTimer invalidate];
+    _playPauseHoldTimer = nil;
+    _longPressFired = NO;
     _unlockProgress = 0.0;
     _hasLastAngle = NO;
     _accumulatedClickAngle = 0;
     _didScrollDuringTouch = NO;
     _didTriggerUnlockThisGesture = NO;
+}
+
+- (void)cancelPlayPauseHoldTimer {
+    [_playPauseHoldTimer invalidate];
+    _playPauseHoldTimer = nil;
+}
+
+- (void)handlePlayPauseHoldTimer:(NSTimer *)timer {
+    [self cancelPlayPauseHoldTimer];
+    if (_didScrollDuringTouch || _didTriggerUnlockThisGesture || _longPressFired) return;
+    _longPressFired = YES;
+    _hasLastAngle = NO;
+    _accumulatedClickAngle = 0;
+    if (_unlockProgress > 0.0) {
+        _unlockProgress = 0.0;
+        [self.delegate lockPodWheelDidUpdateUnlockProgress:0.0 animated:NO];
+    }
+    UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [haptic impactOccurred];
+    AudioServicesPlaySystemSound(1104);
+    [self.delegate lockPodWheelDidLongPressPlayPause];
 }
 
 - (BOOL)isPointInCenterButton:(CGPoint)point {
@@ -884,16 +991,33 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 
 - (void)handleWheelTouchBeganAt:(CGPoint)pt {
     LockPodResetIdleTimer();
+    [self cancelPlayPauseHoldTimer];
+    _longPressFired = NO;
+    _touchDownPoint = pt;
     _hasLastAngle = YES;
     _lastAngle = [self angleForPoint:pt];
     _accumulatedClickAngle = 0;
     _didScrollDuringTouch = NO;
     _didTriggerUnlockThisGesture = NO;
+
+    CGPoint c = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+    CGFloat dx = pt.x - c.x;
+    CGFloat dy = pt.y - c.y;
+    CGFloat r = hypot(dx, dy);
+    CGFloat maxR = MIN(self.bounds.size.width, self.bounds.size.height) / 2.0;
+    if (r <= maxR && ![self isPointInCenterButton:pt] && dy > 0 && fabs(dy) >= fabs(dx)) {
+        _playPauseHoldTimer = [NSTimer timerWithTimeInterval:0.55 target:self selector:@selector(handlePlayPauseHoldTimer:) userInfo:nil repeats:NO];
+        [[NSRunLoop mainRunLoop] addTimer:_playPauseHoldTimer forMode:NSRunLoopCommonModes];
+    }
 }
 
 - (void)handleWheelTouchMovedAt:(CGPoint)pt {
-    if (!_hasLastAngle || _didTriggerUnlockThisGesture) return;
+    if (_longPressFired || !_hasLastAngle || _didTriggerUnlockThisGesture) return;
     LockPodResetIdleTimer();
+
+    if (hypot(pt.x - _touchDownPoint.x, pt.y - _touchDownPoint.y) > 12.0) {
+        [self cancelPlayPauseHoldTimer];
+    }
 
     CGFloat curAngle = [self angleForPoint:pt];
     CGFloat delta = curAngle - _lastAngle;
@@ -906,6 +1030,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     NSInteger steps = (NSInteger)(_accumulatedClickAngle / clickThreshold);
     if (steps != 0) {
         _didScrollDuringTouch = YES;
+        [self cancelPlayPauseHoldTimer];
         _accumulatedClickAngle -= (CGFloat)steps * clickThreshold;
         AudioServicesPlaySystemSound(1104);
     }
@@ -916,12 +1041,14 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     if (fabs(nextProgress - _unlockProgress) > 0.001) {
         if (nextProgress > 0.025) {
             _didScrollDuringTouch = YES;
+            [self cancelPlayPauseHoldTimer];
         }
         _unlockProgress = nextProgress;
         [self.delegate lockPodWheelDidUpdateUnlockProgress:nextProgress animated:NO];
     }
 
     if (_unlockProgress >= 0.995 && !_didTriggerUnlockThisGesture) {
+        [self cancelPlayPauseHoldTimer];
         _didTriggerUnlockThisGesture = YES;
         _unlockProgress = 1.0;
         [self.delegate lockPodWheelDidUpdateUnlockProgress:1.0 animated:NO];
@@ -933,8 +1060,11 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
 }
 
 - (void)handleWheelTouchEndedAt:(CGPoint)pt wasCancelled:(BOOL)cancelled {
+    [self cancelPlayPauseHoldTimer];
+    BOOL firedLongPress = _longPressFired;
     BOOL didScroll = _didScrollDuringTouch;
     BOOL unlocked = _didTriggerUnlockThisGesture;
+    _longPressFired = NO;
     _hasLastAngle = NO;
     _accumulatedClickAngle = 0;
     _didScrollDuringTouch = NO;
@@ -946,7 +1076,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
         }
     }
 
-    if (cancelled || didScroll || unlocked) return;
+    if (cancelled || firedLongPress || didScroll || unlocked) return;
 
     CGPoint c = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
     CGFloat dx = pt.x - c.x;
@@ -984,6 +1114,7 @@ static void LockPodCleanupTransitionWindow(void);
 - (void)prepareAppToLockCurtain;
 - (void)animateAppToLockCurtainWithCompletion:(void (^)(void))completion;
 - (void)revealOuterShellAfterCurtain;
+- (void)updateClockOrientationAnimated:(BOOL)animated;
 @end
 
 @implementation LockPodLockScreenView {
@@ -1012,6 +1143,7 @@ static void LockPodCleanupTransitionWindow(void);
     LockPodWheelView *_clickWheel;
     NSLayoutConstraint *_screenTopConstraint;
     NSLayoutConstraint *_wheelBottomConstraint;
+    NSLayoutConstraint *_clockGroupCenterYConstraint;
 
     LockPodTheme _theme;
     BOOL _isAmbientGlowEnabled;
@@ -1022,6 +1154,8 @@ static void LockPodCleanupTransitionWindow(void);
     NSDateFormatter *_timeFormatter;
     NSDateFormatter *_dateFormatter;
     CGFloat _currentUnlockProgress;
+    CGFloat _clockOrientationAngle;
+    BOOL _isTrackingOrientation;
     BOOL _isUnlocking;
 }
 
@@ -1047,6 +1181,10 @@ static void LockPodCleanupTransitionWindow(void);
 
 - (void)dealloc {
     [_tickTimer invalidate];
+    if (_isTrackingOrientation) {
+        _isTrackingOrientation = NO;
+        [[UIDevice currentDevice] endGeneratingDeviceOrientationNotifications];
+    }
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
@@ -1144,6 +1282,7 @@ static void LockPodCleanupTransitionWindow(void);
 
     _screenTopConstraint = [_screenView.topAnchor constraintEqualToAnchor:self.topAnchor constant:14];
     _wheelBottomConstraint = [_clickWheel.bottomAnchor constraintEqualToAnchor:self.bottomAnchor constant:-48];
+    _clockGroupCenterYConstraint = [_clockGroupView.centerYAnchor constraintEqualToAnchor:_screenView.centerYAnchor constant:0];
 
     NSLayoutConstraint *wifiW = [_wifiView.widthAnchor constraintEqualToConstant:14];
     wifiW.priority = UILayoutPriorityDefaultHigh;
@@ -1194,12 +1333,15 @@ static void LockPodCleanupTransitionWindow(void);
         [_idleClockContainer.trailingAnchor constraintEqualToAnchor:_screenView.trailingAnchor],
         [_idleClockContainer.bottomAnchor constraintEqualToAnchor:_screenView.bottomAnchor],
 
-        [_clockGroupView.leadingAnchor constraintEqualToAnchor:_idleClockContainer.leadingAnchor],
-        [_clockGroupView.trailingAnchor constraintEqualToAnchor:_idleClockContainer.trailingAnchor],
-        [_clockGroupView.centerYAnchor constraintEqualToAnchor:_screenView.centerYAnchor],
+        [_clockGroupView.centerXAnchor constraintEqualToAnchor:_idleClockContainer.centerXAnchor],
+        _clockGroupCenterYConstraint,
+        [_clockGroupView.leadingAnchor constraintGreaterThanOrEqualToAnchor:_idleClockContainer.leadingAnchor constant:8],
+        [_clockGroupView.trailingAnchor constraintLessThanOrEqualToAnchor:_idleClockContainer.trailingAnchor constant:-8],
 
         [_clockDigitsView.topAnchor constraintEqualToAnchor:_clockGroupView.topAnchor],
         [_clockDigitsView.centerXAnchor constraintEqualToAnchor:_clockGroupView.centerXAnchor],
+        [_clockDigitsView.leadingAnchor constraintGreaterThanOrEqualToAnchor:_clockGroupView.leadingAnchor],
+        [_clockDigitsView.trailingAnchor constraintLessThanOrEqualToAnchor:_clockGroupView.trailingAnchor],
 
         [_bigClockLabel.topAnchor constraintEqualToAnchor:_clockDigitsView.topAnchor],
         [_bigClockLabel.bottomAnchor constraintEqualToAnchor:_clockDigitsView.bottomAnchor],
@@ -1213,8 +1355,8 @@ static void LockPodCleanupTransitionWindow(void);
 
         [_bigDateLabel.topAnchor constraintEqualToAnchor:_clockDigitsView.bottomAnchor constant:4],
         [_bigDateLabel.centerXAnchor constraintEqualToAnchor:_clockGroupView.centerXAnchor],
-        [_bigDateLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_clockGroupView.leadingAnchor constant:16],
-        [_bigDateLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_clockGroupView.trailingAnchor constant:-16],
+        [_bigDateLabel.leadingAnchor constraintGreaterThanOrEqualToAnchor:_clockGroupView.leadingAnchor],
+        [_bigDateLabel.trailingAnchor constraintLessThanOrEqualToAnchor:_clockGroupView.trailingAnchor],
         [_bigDateLabel.bottomAnchor constraintEqualToAnchor:_clockGroupView.bottomAnchor]
     ]];
 }
@@ -1224,6 +1366,8 @@ static void LockPodCleanupTransitionWindow(void);
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
     [nc addObserver:self selector:@selector(updateBatteryStatus) name:UIDeviceBatteryLevelDidChangeNotification object:nil];
     [nc addObserver:self selector:@selector(updateBatteryStatus) name:UIDeviceBatteryStateDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(updateBatteryStatus) name:NSProcessInfoPowerStateDidChangeNotification object:nil];
+    [nc addObserver:self selector:@selector(handleDeviceOrientationChanged) name:UIDeviceOrientationDidChangeNotification object:nil];
 
     void *mr = LockPodMediaRemoteHandle();
     if (mr) {
@@ -1266,6 +1410,7 @@ static void LockPodCleanupTransitionWindow(void);
     [CATransaction commit];
 
     [self updateClockSweepMaskProgress:_currentUnlockProgress animated:NO];
+    [self applyClockOrientationLayoutAnimated:NO];
 
     if (!CGSizeEqualToSize(_ambientGlowImageView.bounds.size, CGSizeZero) &&
         !CGSizeEqualToSize(_ambientGlowImageView.bounds.size, _lastGlowSize) &&
@@ -1324,6 +1469,11 @@ static void LockPodCleanupTransitionWindow(void);
     _currentUnlockProgress = 0.0;
     [_clickWheel resetUnlockProgress];
     [self updateClockSweepMaskProgress:0.0 animated:NO];
+    if (!_isTrackingOrientation) {
+        _isTrackingOrientation = YES;
+        [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
+    }
+    [self updateClockOrientationAnimated:NO];
     LockPodSetSystemStatusBarHidden(YES);
     [self reloadThemeAndMedia];
     [self startClockTimer];
@@ -1332,11 +1482,95 @@ static void LockPodCleanupTransitionWindow(void);
 - (void)deactivateFromLockScreen {
     [_tickTimer invalidate];
     _tickTimer = nil;
+    if (_isTrackingOrientation) {
+        _isTrackingOrientation = NO;
+        [[UIDevice currentDevice] endGeneratingDeviceOrientationNotifications];
+    }
     _isUnlocking = NO;
     _currentUnlockProgress = 0.0;
     [_clickWheel resetUnlockProgress];
     [self updateClockSweepMaskProgress:0.0 animated:NO];
     LockPodSetSystemStatusBarHidden(NO);
+}
+
+- (void)handleDeviceOrientationChanged {
+    [self updateClockOrientationAnimated:YES];
+}
+
+- (CGFloat)resolvedClockAngleForCurrentDeviceOrientation {
+    UIDeviceOrientation devOrient = [UIDevice currentDevice].orientation;
+    // Portrait chassis keeps Wheel at hardware bottom:
+    // Tilted LEFT -> wheel on right -> clock rotates +90deg to read upright
+    // Tilted RIGHT -> wheel on left -> clock rotates -90deg to read upright
+    if (devOrient == UIDeviceOrientationLandscapeLeft) {
+        return M_PI_2;
+    }
+    if (devOrient == UIDeviceOrientationLandscapeRight) {
+        return -M_PI_2;
+    }
+    if (devOrient == UIDeviceOrientationPortrait) {
+        return 0.0;
+    }
+    UIInterfaceOrientation io = [UIApplication sharedApplication].statusBarOrientation;
+    if (io == UIInterfaceOrientationLandscapeRight) {
+        return M_PI_2;
+    }
+    if (io == UIInterfaceOrientationLandscapeLeft) {
+        return -M_PI_2;
+    }
+    if (io == UIInterfaceOrientationPortrait) {
+        return 0.0;
+    }
+    return _clockOrientationAngle;
+}
+
+- (void)updateClockOrientationAnimated:(BOOL)animated {
+    CGFloat nextAngle = [self resolvedClockAngleForCurrentDeviceOrientation];
+    if (fabs(nextAngle - _clockOrientationAngle) < 0.01) {
+        [self applyClockOrientationLayoutAnimated:NO];
+        return;
+    }
+    _clockOrientationAngle = nextAngle;
+    [self applyClockOrientationLayoutAnimated:animated];
+}
+
+- (void)applyClockOrientationLayoutAnimated:(BOOL)animated {
+    BOOL isLandscapeClock = (fabs(_clockOrientationAngle) > 0.1);
+    CGFloat targetCenterY = isLandscapeClock ? 14.0 : 0.0;
+    CGFloat fitScale = 1.0;
+    if (isLandscapeClock && _screenView.bounds.size.height > 60.0) {
+        CGFloat clockVisualW = _clockDigitsView.bounds.size.width * 1.04;
+        CGFloat dateVisualW = _bigDateLabel.bounds.size.width;
+        CGFloat contentW = MAX(clockVisualW, dateVisualW);
+        CGFloat usableVertical = MAX(100.0, (_screenView.bounds.size.height - 28.0) - 18.0);
+        if (contentW > usableVertical && contentW > 1.0) {
+            fitScale = MAX(0.76, usableVertical / contentW);
+        }
+    }
+    CGAffineTransform targetTransform = CGAffineTransformScale(CGAffineTransformMakeRotation(_clockOrientationAngle), fitScale, fitScale);
+
+    CGAffineTransform iconTransform = (fabs(_clockOrientationAngle) > 0.1)
+        ? CGAffineTransformMakeRotation(_clockOrientationAngle)
+        : CGAffineTransformIdentity;
+
+    if (animated) {
+        _clockGroupCenterYConstraint.constant = targetCenterY;
+        [UIView animateWithDuration:0.24 delay:0.0 options:(UIViewAnimationOptionCurveEaseInOut | UIViewAnimationOptionBeginFromCurrentState) animations:^{
+            self->_clockGroupView.transform = targetTransform;
+            self->_batteryView.transform = iconTransform;
+            self->_playStateView.transform = iconTransform;
+            self->_wifiView.transform = iconTransform;
+            [self->_idleClockContainer layoutIfNeeded];
+        } completion:nil];
+    } else {
+        if (fabs(_clockGroupCenterYConstraint.constant - targetCenterY) > 0.25) {
+            _clockGroupCenterYConstraint.constant = targetCenterY;
+        }
+        _clockGroupView.transform = targetTransform;
+        _batteryView.transform = iconTransform;
+        _playStateView.transform = iconTransform;
+        _wifiView.transform = iconTransform;
+    }
 }
 
 - (void)startClockTimer {
@@ -1410,8 +1644,9 @@ static void LockPodCleanupTransitionWindow(void);
     UIColor *statusIcon = isObsidian ? [UIColor whiteColor] : pri;
     _playStateView.iconColor = statusIcon;
     _wifiView.iconColor = statusIcon;
-    UIColor *trackCol = isObsidian ? [UIColor colorWithWhite:1.0 alpha:0.24] : [pri colorWithAlphaComponent:0.20];
-    [_batteryView applyColorsTrack:trackCol ring:statusIcon text:statusIcon];
+    float rawBat = [UIDevice currentDevice].batteryLevel;
+    double curBat = (rawBat >= 0.0f) ? (double)rawBat : 0.85;
+    [self applyBatteryColorsForFraction:curBat];
 
     [self updateGlowAppearance];
 }
@@ -1461,10 +1696,43 @@ static void LockPodCleanupTransitionWindow(void);
     _headerLeftLabel.text = @"iPod";
 }
 
+- (void)applyBatteryColorsForFraction:(double)fraction {
+    UIDeviceBatteryState state = [UIDevice currentDevice].batteryState;
+    BOOL isChargingOrFull = (state == UIDeviceBatteryStateCharging || state == UIDeviceBatteryStateFull);
+    BOOL isLowPowerMode = [NSProcessInfo processInfo].isLowPowerModeEnabled;
+    BOOL isLow = (!isChargingOrFull && !isLowPowerMode && fraction <= 0.15);
+
+    UIColor *lowPowerOrange = [UIColor colorWithRed:1.0 green:0.62 blue:0.04 alpha:1.0];
+    UIColor *chargingAccent = LockPodHighlightTop(_theme);
+    UIColor *lowRed = [UIColor colorWithRed:0.92 green:0.28 blue:0.26 alpha:1.0];
+
+    UIColor *tint = nil;
+    if (isLowPowerMode) {
+        tint = lowPowerOrange;
+    } else if (isChargingOrFull) {
+        tint = chargingAccent;
+    } else if (isLow) {
+        tint = lowRed;
+    }
+
+    if (tint) {
+        [_batteryView applyColorsTrack:[tint colorWithAlphaComponent:0.26] ring:tint text:tint];
+    } else {
+        BOOL isObsidian = (_theme == LockPodThemeObsidian);
+        UIColor *pri = LockPodPrimaryText(_theme);
+        UIColor *statusIcon = isObsidian ? [UIColor whiteColor] : pri;
+        UIColor *trackCol = isObsidian ? [UIColor colorWithWhite:1.0 alpha:0.24] : [pri colorWithAlphaComponent:0.20];
+        [_batteryView applyColorsTrack:trackCol ring:statusIcon text:statusIcon];
+    }
+}
+
 - (void)updateBatteryStatus {
+    UIDeviceBatteryState state = [UIDevice currentDevice].batteryState;
+    BOOL isCharging = (state == UIDeviceBatteryStateCharging || state == UIDeviceBatteryStateFull);
     float raw = [UIDevice currentDevice].batteryLevel;
     double level = (raw >= 0.0f) ? (double)raw : 0.85;
-    [_batteryView setBatteryLevel:level animated:YES];
+    [_batteryView setBatteryLevel:level isCharging:isCharging animated:YES];
+    [self applyBatteryColorsForFraction:level];
 }
 
 - (void)updateWiFiStatus {
@@ -1599,6 +1867,10 @@ static void LockPodCleanupTransitionWindow(void);
     });
 }
 
+- (void)lockPodWheelDidLongPressPlayPause {
+    LockPodTurnOffScreen();
+}
+
 - (void)lockPodWheelDidPressNext {
     LockPodResetIdleTimer();
     void *mr = LockPodMediaRemoteHandle();
@@ -1677,6 +1949,8 @@ static void LockPodCleanupTransitionWindow(void);
 
 // MARK: - Instant SpringBoard Unlock + Smooth LCD Transition + Open iPod App
 
+static void LockPodLayoutOverlayInHostView(LockPodLockScreenView *overlay, UIView *hostView, UIViewController *dashVC);
+
 static void LockPodCleanupTransitionWindow(void) {
     if (gLockPodTransitionWindow) {
         gLockPodTransitionWindow.hidden = YES;
@@ -1709,6 +1983,8 @@ static void LockPodLockFromAppRequest(void) {
 
     LockPodLockScreenView *preview = [[LockPodLockScreenView alloc] initWithFrame:win.bounds];
     [win addSubview:preview];
+    LockPodLayoutOverlayInHostView(preview, win, nil);
+    [preview updateClockOrientationAnimated:NO];
     [preview prepareAppToLockCurtain];
 
     win.hidden = NO;
@@ -1849,31 +2125,38 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
 
         UIView *fullSnap = [overlay snapshotViewAfterScreenUpdates:NO];
         UIView *lcd = overlay.screenView;
+        UIView *chassisContainer = [[UIView alloc] initWithFrame:overlay.bounds];
+        chassisContainer.bounds = overlay.bounds;
+        chassisContainer.center = CGPointMake(win.bounds.size.width * 0.5, win.bounds.size.height * 0.5);
+        chassisContainer.transform = overlay.transform;
+        chassisContainer.backgroundColor = [UIColor clearColor];
+        [win addSubview:chassisContainer];
+
         if (lcd && !CGRectIsEmpty(lcd.bounds)) {
-            CGRect lcdFrame = [overlay convertRect:lcd.frame toView:nil];
+            CGRect lcdFrame = lcd.frame;
             capturedLcdFrame = lcdFrame;
 
             if (fullSnap) {
-                fullSnap.frame = win.bounds;
+                fullSnap.frame = chassisContainer.bounds;
                 // Punch an EvenOdd rounded-rect hole at lcdFrame so the live app LCD shows underneath as the curtain lifts
-                UIBezierPath *outerPath = [UIBezierPath bezierPathWithRect:win.bounds];
+                UIBezierPath *outerPath = [UIBezierPath bezierPathWithRect:chassisContainer.bounds];
                 UIBezierPath *holePath = [UIBezierPath bezierPathWithRoundedRect:lcdFrame cornerRadius:8.0];
                 [outerPath appendPath:holePath];
                 outerPath.usesEvenOddFillRule = YES;
 
                 CAShapeLayer *mask = [CAShapeLayer layer];
-                mask.frame = win.bounds;
+                mask.frame = chassisContainer.bounds;
                 mask.fillRule = kCAFillRuleEvenOdd;
                 mask.path = outerPath.CGPath;
                 fullSnap.layer.mask = mask;
-                [win addSubview:fullSnap];
+                [chassisContainer addSubview:fullSnap];
             }
 
             UIView *lcdClipContainer = [[UIView alloc] initWithFrame:lcdFrame];
             lcdClipContainer.layer.cornerRadius = 8.0;
             lcdClipContainer.clipsToBounds = YES;
             lcdClipContainer.backgroundColor = [UIColor clearColor];
-            [win addSubview:lcdClipContainer];
+            [chassisContainer addSubview:lcdClipContainer];
 
             UIView *snap = [lcd snapshotViewAfterScreenUpdates:NO];
             if (snap) {
@@ -1882,8 +2165,8 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
                 lcdSnapshot = snap;
             }
         } else if (fullSnap) {
-            fullSnap.frame = win.bounds;
-            [win addSubview:fullSnap];
+            fullSnap.frame = chassisContainer.bounds;
+            [chassisContainer addSubview:fullSnap];
         }
         win.hidden = NO;
         gLockPodTransitionWindow = win;
@@ -1992,6 +2275,45 @@ static IMP orig_dashSetInScreenOffMode = NULL;
 static IMP orig_dashSetInScreenOffModeAuto = NULL;
 static IMP orig_dashPrefersStatusBarHidden = NULL;
 
+static void LockPodLayoutOverlayInHostView(LockPodLockScreenView *overlay, UIView *hostView, UIViewController *dashVC) {
+    if (!overlay || !hostView) return;
+    CGFloat hw = hostView.bounds.size.width;
+    CGFloat hh = hostView.bounds.size.height;
+    if (hw <= 1.0 || hh <= 1.0) return;
+
+    CGFloat pW = MIN(hw, hh);
+    CGFloat pH = MAX(hw, hh);
+    CGFloat counterAngle = 0.0;
+
+    if (hw > hh) {
+        UIInterfaceOrientation io = UIInterfaceOrientationUnknown;
+        if (dashVC && [dashVC respondsToSelector:@selector(interfaceOrientation)]) {
+            io = ((UIInterfaceOrientation (*)(id, SEL))objc_msgSend)(dashVC, @selector(interfaceOrientation));
+        }
+        if (io != UIInterfaceOrientationLandscapeLeft && io != UIInterfaceOrientationLandscapeRight) {
+            io = [UIApplication sharedApplication].statusBarOrientation;
+        }
+        if (io == UIInterfaceOrientationLandscapeRight) {
+            counterAngle = -M_PI_2;
+        } else if (io == UIInterfaceOrientationLandscapeLeft) {
+            counterAngle = M_PI_2;
+        } else {
+            UIDeviceOrientation devO = [UIDevice currentDevice].orientation;
+            counterAngle = (devO == UIDeviceOrientationLandscapeRight) ? M_PI_2 : -M_PI_2;
+        }
+    } else if (dashVC && [dashVC respondsToSelector:@selector(interfaceOrientation)]) {
+        UIInterfaceOrientation io = ((UIInterfaceOrientation (*)(id, SEL))objc_msgSend)(dashVC, @selector(interfaceOrientation));
+        if (io == UIInterfaceOrientationPortraitUpsideDown) {
+            counterAngle = M_PI;
+        }
+    }
+
+    overlay.autoresizingMask = UIViewAutoresizingNone;
+    overlay.bounds = CGRectMake(0.0, 0.0, pW, pH);
+    overlay.center = CGPointMake(hw * 0.5, hh * 0.5);
+    overlay.transform = (fabs(counterAngle) > 0.01) ? CGAffineTransformMakeRotation(counterAngle) : CGAffineTransformIdentity;
+}
+
 static LockPodLockScreenView *LockPodEnsureOverlayInDashBoard(UIViewController *dashVC) {
     if (!dashVC || !dashVC.isViewLoaded) return nil;
     SEL scrollSel = NSSelectorFromString(@"scrollView");
@@ -2004,16 +2326,18 @@ static LockPodLockScreenView *LockPodEnsureOverlayInDashBoard(UIViewController *
     UIView *hostView = dashVC.view;
     LockPodLockScreenView *overlay = (LockPodLockScreenView *)[hostView viewWithTag:kLockPodOverlayTag];
     if (!overlay || ![overlay isKindOfClass:[LockPodLockScreenView class]]) {
-        overlay = [[LockPodLockScreenView alloc] initWithFrame:hostView.bounds];
+        CGFloat hw = hostView.bounds.size.width;
+        CGFloat hh = hostView.bounds.size.height;
+        CGRect initFrame = CGRectMake(0.0, 0.0, MIN(hw, hh), MAX(hw, hh));
+        overlay = [[LockPodLockScreenView alloc] initWithFrame:initFrame];
         overlay.tag = kLockPodOverlayTag;
-        overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         __weak LockPodLockScreenView *weakOverlay = overlay;
         overlay.onUnlockRequest = ^{
             LockPodUnlockAndOpenIPodApp(weakOverlay);
         };
         [hostView addSubview:overlay];
     }
-    overlay.frame = hostView.bounds;
+    LockPodLayoutOverlayInHostView(overlay, hostView, dashVC);
     [hostView bringSubviewToFront:overlay];
     return overlay;
 }
@@ -2060,10 +2384,14 @@ static void hook_dashViewDidLayoutSubviews(UIViewController *self, SEL _cmd) {
     if (orig_dashViewDidLayoutSubviews) {
         ((void (*)(id, SEL))orig_dashViewDidLayoutSubviews)(self, _cmd);
     }
-    UIView *overlay = [self.view viewWithTag:kLockPodOverlayTag];
-    if (overlay && self.view.subviews.lastObject != overlay) {
-        overlay.frame = self.view.bounds;
-        [self.view bringSubviewToFront:overlay];
+    UIView *rawOverlay = [self.view viewWithTag:kLockPodOverlayTag];
+    if ([rawOverlay isKindOfClass:[LockPodLockScreenView class]]) {
+        LockPodLockScreenView *overlay = (LockPodLockScreenView *)rawOverlay;
+        LockPodLayoutOverlayInHostView(overlay, self.view, self);
+        [overlay updateClockOrientationAnimated:YES];
+        if (self.view.subviews.lastObject != overlay) {
+            [self.view bringSubviewToFront:overlay];
+        }
     }
 }
 

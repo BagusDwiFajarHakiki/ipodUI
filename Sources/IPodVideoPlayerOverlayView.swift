@@ -62,6 +62,8 @@ final class IPodVideoPlayerOverlayView: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         playerLayer.frame = videoSurfaceView.bounds
         topGradientLayer.frame = CGRect(x: 0, y: 0, width: hudContainer.bounds.width, height: 108)
         bottomGradientLayer.frame = CGRect(
@@ -70,6 +72,7 @@ final class IPodVideoPlayerOverlayView: UIView, UIGestureRecognizerDelegate {
             width: hudContainer.bounds.width,
             height: 110
         )
+        CATransaction.commit()
     }
 
     private func setupUI() {
@@ -340,9 +343,6 @@ final class IPodVideoPlayerOverlayView: UIView, UIGestureRecognizerDelegate {
 
         isHidden = false
         setHudVisible(true, animated: false)
-        UIView.animate(withDuration: 0.22) {
-            self.alpha = 1.0
-        }
         scheduleHudAutoHide()
     }
 

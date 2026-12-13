@@ -2344,7 +2344,10 @@ private final class IPodCircularBatteryView: UIView {
     private let trackLayer = CAShapeLayer()
     private let ringLayer = CAShapeLayer()
     private let percentLabel = UILabel()
+    private let boltImageView = UIImageView()
     private var currentPercent: CGFloat = 0.85
+    private var currentPercentInt: Int = 85
+    private var isChargingActive: Bool = false
     private var hasConfiguredInitialLevel = false
 
     override init(frame: CGRect) {
@@ -2370,12 +2373,42 @@ private final class IPodCircularBatteryView: UIView {
         percentLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(percentLabel)
 
+        boltImageView.image = Self.makeChargingBoltIcon(size: CGSize(width: 8.5, height: 9.5))
+        boltImageView.contentMode = .scaleAspectFit
+        boltImageView.isHidden = true
+        boltImageView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(boltImageView)
+
         NSLayoutConstraint.activate([
             percentLabel.topAnchor.constraint(equalTo: topAnchor, constant: 3.0),
             percentLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3.0),
             percentLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3.0),
-            percentLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3.0)
+            percentLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -3.0),
+
+            boltImageView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            boltImageView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            boltImageView.widthAnchor.constraint(equalToConstant: 8.5),
+            boltImageView.heightAnchor.constraint(equalToConstant: 9.5)
         ])
+    }
+
+    private static func makeChargingBoltIcon(size: CGSize) -> UIImage? {
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        defer { UIGraphicsEndImageContext() }
+        guard let ctx = UIGraphicsGetCurrentContext() else { return nil }
+        let w = size.width
+        let h = size.height
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: w * 0.62, y: h * 0.04))
+        path.addLine(to: CGPoint(x: w * 0.16, y: h * 0.56))
+        path.addLine(to: CGPoint(x: w * 0.48, y: h * 0.56))
+        path.addLine(to: CGPoint(x: w * 0.36, y: h * 0.96))
+        path.addLine(to: CGPoint(x: w * 0.84, y: h * 0.44))
+        path.addLine(to: CGPoint(x: w * 0.52, y: h * 0.44))
+        path.close()
+        ctx.setFillColor(UIColor.white.cgColor)
+        path.fill()
+        return UIGraphicsGetImageFromCurrentImageContext()?.withRenderingMode(.alwaysTemplate)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -2403,12 +2436,17 @@ private final class IPodCircularBatteryView: UIView {
         trackLayer.strokeColor = trackColor.cgColor
         ringLayer.strokeColor = ringColor.cgColor
         percentLabel.textColor = textColor
+        boltImageView.tintColor = textColor
     }
 
-    func setBatteryLevel(_ fraction: Double, animated: Bool) {
+    func setBatteryLevel(_ fraction: Double, isCharging: Bool = false, animated: Bool) {
         let clamped = CGFloat(min(max(fraction, 0.0), 1.0))
         let pctInt = Int(round(Double(clamped) * 100.0))
-        percentLabel.text = "\(pctInt)"
+        currentPercentInt = pctInt
+        isChargingActive = isCharging
+        boltImageView.isHidden = !isCharging
+        percentLabel.isHidden = isCharging || (pctInt >= 100)
+        percentLabel.text = (isCharging || pctInt >= 100) ? nil : "\(pctInt)"
 
         // Google Pixel style: ring drains clockwise from 12 o'clock as percentage drops
         let targetStart = 1.0 - clamped
@@ -3030,7 +3068,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         UIDevice.current.isBatteryMonitoringEnabled = true
         let level = UIDevice.current.batteryLevel
         let pctDouble = level >= 0 ? min(max(Double(level), 0.0), 1.0) : 0.85
-        batteryView.setBatteryLevel(pctDouble, animated: false)
+        let bState = UIDevice.current.batteryState
+        batteryView.setBatteryLevel(pctDouble, isCharging: (bState == .charging || bState == .full), animated: false)
 
         titleNormalConstraints = [
             trackTitleLabel.leadingAnchor.constraint(equalTo: artworkView.trailingAnchor, constant: 14),
@@ -3484,6 +3523,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         )
         NotificationCenter.default.addObserver(
             self,
+            selector: #selector(handleBatteryLevelChanged),
+            name: Notification.Name.NSProcessInfoPowerStateDidChange,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
             selector: #selector(handleAppDidBecomeActiveForWiFi),
             name: UIApplication.didBecomeActiveNotification,
             object: nil
@@ -3514,7 +3559,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         clockLabel.text = formatter.string(from: Date())
 
         let pctDouble = currentBatteryFraction()
-        batteryView.setBatteryLevel(pctDouble, animated: true)
+        let bState = UIDevice.current.batteryState
+        batteryView.setBatteryLevel(pctDouble, isCharging: (bState == .charging || bState == .full), animated: true)
         applyBatteryThemeColors(fraction: pctDouble)
 
         if currentWiFiState != .off, CACurrentMediaTime() - lastWiFiProbeTime >= 15.0 {
@@ -3638,21 +3684,43 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     private func applyBatteryThemeColors(fraction: Double) {
-        let isChargingOrFull = UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full
-        let isLow = !isChargingOrFull && fraction <= 0.15
+        let state = UIDevice.current.batteryState
+        let isChargingOrFull = (state == .charging || state == .full)
+        let isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let isLow = !isChargingOrFull && !isLowPowerMode && fraction <= 0.15
+
+        let lowPowerOrange = UIColor(red: 1.0, green: 0.62, blue: 0.04, alpha: 1.0)
+        let chargingAccent = theme.highlightTop
         let lowRed = UIColor(red: 0.92, green: 0.28, blue: 0.26, alpha: 1.0)
 
-        if theme == .obsidian {
+        let activeColor: UIColor?
+        if isLowPowerMode {
+            activeColor = lowPowerOrange
+        } else if isChargingOrFull {
+            activeColor = chargingAccent
+        } else if isLow {
+            activeColor = lowRed
+        } else {
+            activeColor = nil
+        }
+
+        if let tint = activeColor {
+            batteryView.applyColors(
+                trackColor: tint.withAlphaComponent(0.26),
+                ringColor: tint,
+                textColor: tint
+            )
+        } else if theme == .obsidian {
             batteryView.applyColors(
                 trackColor: UIColor(white: 1.0, alpha: 0.24),
-                ringColor: isLow ? lowRed : .white,
-                textColor: isLow ? lowRed : .white
+                ringColor: .white,
+                textColor: .white
             )
         } else {
             batteryView.applyColors(
                 trackColor: theme.primaryText.withAlphaComponent(0.20),
-                ringColor: isLow ? lowRed : theme.primaryText,
-                textColor: isLow ? lowRed : theme.primaryText
+                ringColor: theme.primaryText,
+                textColor: theme.primaryText
             )
         }
     }
@@ -3663,12 +3731,17 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         updatePortraitVideoFrameLayout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        portraitVideoLayer.frame = CGRect(
-            x: 0,
-            y: 0,
-            width: portraitVideoWidthConstraint.constant,
-            height: portraitVideoHeightConstraint.constant
-        )
+        let pvBounds = portraitVideoContainer.bounds
+        if pvBounds.width > 1 && pvBounds.height > 1 {
+            portraitVideoLayer.frame = pvBounds
+        } else {
+            portraitVideoLayer.frame = CGRect(
+                x: 0,
+                y: 0,
+                width: portraitVideoWidthConstraint.constant,
+                height: portraitVideoHeightConstraint.constant
+            )
+        }
         CATransaction.commit()
         artworkReflectionMask.frame = CGRect(x: 0, y: 0, width: 124, height: nowPlayingReflectionHeight)
         updateMenuRowHeightIfNeeded()
@@ -5020,7 +5093,17 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             portraitVideoQualityText = q
         }
         applyNowPlayingVideoVisibility()
-        if !nowPlayingContainer.isHidden {
+        if isVideo && !nowPlayingContainer.isHidden {
+            nowPlayingContainer.layoutIfNeeded()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            let pvBounds = portraitVideoContainer.bounds
+            if pvBounds.width > 1 && pvBounds.height > 1 {
+                portraitVideoLayer.frame = pvBounds
+            }
+            CATransaction.commit()
+            setBaseHeaderTitle(headerTitle(for: barMode), animated: false)
+        } else if !nowPlayingContainer.isHidden {
             setBaseHeaderTitle(headerTitle(for: barMode), animated: false)
         }
     }
