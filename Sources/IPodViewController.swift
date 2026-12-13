@@ -68,6 +68,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var lastMirrorSize: CGSize = .zero
     private var hasStartedLaunchBoot = false
     private var hasFinishedLaunchBoot = false
+    private var launchedFromLockPod = false
+    private var didNotifyLockPodReady = false
 
     private var player: AVPlayer?
     private var playbackTimer: Timer?
@@ -122,14 +124,41 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        launchedFromLockPod = consumeLockPodUnlockLaunchMarker()
         isAmbientGlowEnabled = UserDefaults.standard.object(forKey: "ipod_ambient_glow_enabled") as? Bool ?? true
         screenView.theme = IPodColorTheme.from(storageKey: UserDefaults.standard.string(forKey: "ipod_color_theme"))
+        if launchedFromLockPod {
+            hasStartedLaunchBoot = true
+            hasFinishedLaunchBoot = true
+            screenView.skipLaunchBootOverlaySynchronously()
+        }
         setupBodyAndLayout()
         applyThemeToBodyAndWheel()
         syncAppearanceToLockPod()
+        syncLandscapeVideoModeToLockPod(false)
         syncSleepTimerToLockPod(endTimestamp: 0, totalSeconds: 0)
-        setupAudioSession()
-        setupRemoteCommands()
+        if launchedFromLockPod {
+            DispatchQueue.main.async { [weak self] in
+                self?.setupAudioSession()
+                self?.setupRemoteCommands()
+            }
+        } else {
+            setupAudioSession()
+            setupRemoteCommands()
+        }
+
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppDidEnterBackgroundForVideo),
+            name: UIApplication.didEnterBackgroundNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAppDidBecomeActiveForLockPod),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil
+        )
 
         clickWheel.delegate = self
 
@@ -268,6 +297,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if launchedFromLockPod && !didNotifyLockPodReady {
+            didNotifyLockPodReady = true
+            view.layoutIfNeeded()
+            postAppReadyToLockPod()
+        }
         guard !hasStartedLaunchBoot else { return }
         hasStartedLaunchBoot = true
         hasFinishedLaunchBoot = true
@@ -2298,24 +2332,17 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let haptic = UIImpactFeedbackGenerator(style: .medium)
         haptic.impactOccurred()
 
-        screenView.presentLCDListPickerModal(
-            title: "Audio Only Mode",
-            message: nil,
-            items: ["Back to Video", "Delete Video"],
-            secondaryTitle: nil,
+        screenView.presentLCDConfirmModal(
+            title: "Video Mode?",
+            message: "Switch back to video playback?",
+            confirmTitle: "Back to Video",
+            isDestructive: false,
             cancelTitle: "Cancel",
             showButtons: false,
             hintText: nil,
             onCancel: nil,
-            onSelectItem: { [weak self] idx in
-                guard let self = self else { return }
-                if idx == 0 {
-                    self.switchVideoToAudioOnlyMode(false)
-                } else if idx == 1 {
-                    _ = IPodVideoLibrary.shared.removeVideoTrack(videoTrack)
-                    self.removeTracksFromQueue { $0.id == videoTrack.id }
-                    self.screenView.showStatusBanner("Removed from Videos")
-                }
+            onConfirm: { [weak self] in
+                self?.switchVideoToAudioOnlyMode(false)
             }
         )
     }
@@ -3506,6 +3533,102 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
+    private func consumeLockPodUnlockLaunchMarker() -> Bool {
+        let tmpDir = NSTemporaryDirectory()
+        let path = (tmpDir as NSString).appendingPathComponent("lockpod_unlock_ts")
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: path) else { return false }
+        defer { try? fm.removeItem(atPath: path) }
+        if let raw = try? String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           let ts = Double(raw) {
+            return (CFAbsoluteTimeGetCurrent() - ts) < 6.0
+        }
+        return true
+    }
+
+    private func postAppReadyToLockPod() {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("com.local.ipod.appReadyOnScreen" as CFString),
+            nil,
+            nil,
+            true
+        )
+    }
+
+    private func syncLandscapeVideoModeToLockPod(_ active: Bool) {
+        let name = active ? "com.local.ipod.videoLandscape.1" : "com.local.ipod.videoLandscape.0"
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(name as CFString),
+            nil,
+            nil,
+            true
+        )
+    }
+
+    @objc private func handleAppDidBecomeActiveForLockPod() {
+        if !isLandscapeVideoFullscreen {
+            syncLandscapeVideoModeToLockPod(false)
+        }
+        postAppReadyToLockPod()
+    }
+
+    @objc private func handleAppDidEnterBackgroundForVideo() {
+        guard currentQueue.indices.contains(currentTrackIndex),
+              IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id) else {
+            syncLandscapeVideoModeToLockPod(false)
+            return
+        }
+        let wasLandscape = isLandscapeVideoFullscreen
+        syncLandscapeVideoModeToLockPod(wasLandscape)
+        guard !isVideoAudioOnlyMode else { return }
+        enterAudioOnlyForScreenLock()
+    }
+
+    private func enterAudioOnlyForScreenLock() {
+        guard currentQueue.indices.contains(currentTrackIndex),
+              IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id) else {
+            return
+        }
+        if isLandscapeVideoFullscreen {
+            landscapeTransitionToken += 1
+            activeLandscapeTransitionSnap?.removeFromSuperview()
+            activeLandscapeTransitionSnap = nil
+            isLandscapeVideoFullscreen = false
+            videoFullscreenOverlay.dismissOverlay()
+            ambientGlowImageView.isHidden = false
+            mirrorContainerView.isHidden = false
+            screenView.isHidden = false
+            clickWheel.isHidden = false
+            screenView.alpha = 1.0
+            clickWheel.alpha = 1.0
+            screenView.transform = .identity
+            applyGlowColors(currentGlowColor)
+            NSLayoutConstraint.activate(portraitShellConstraints)
+            rotateInterface(to: .portrait)
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+        }
+
+        isVideoAudioOnlyMode = true
+        attachVideoPlayer(nil, toLandscape: false)
+        if let item = player?.currentItem {
+            for itemTrack in item.tracks where itemTrack.assetTrack?.mediaType == .video {
+                itemTrack.isEnabled = false
+            }
+            item.preferredMaximumResolution = CGSize(width: 1, height: 1)
+        }
+        screenView.updateVideoPresentationState(
+            isVideo: true,
+            audioOnly: true,
+            qualityLabel: activeVideoQuality?.label ?? "360p"
+        )
+        screenView.setVideoBuffering(false)
+        updateIdleTimerForLyrics()
+        screenView.showStatusBanner("Audio Only • Screen sleep on")
+    }
+
     private func syncAppearanceToLockPod() {
         UserDefaults.standard.set(screenView.theme.storageKey, forKey: "ipod_color_theme")
         UserDefaults.standard.set(isAmbientGlowEnabled, forKey: "ipod_ambient_glow_enabled")
@@ -3891,6 +4014,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let track = currentQueue[currentTrackIndex]
         isLandscapeVideoFullscreen = true
         isVideoAudioOnlyMode = false
+        syncLandscapeVideoModeToLockPod(true)
 
         let shellSnap = view.snapshotView(afterScreenUpdates: false)
         if let snap = shellSnap {
@@ -3935,7 +4059,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             }
         }
         updateIdleTimerForLyrics()
-        rotateInterface(to: .landscapeRight)
+        let devO = UIDevice.current.orientation
+        rotateInterface(to: (devO == .landscapeRight) ? .landscapeLeft : .landscapeRight)
 
         UIView.animate(
             withDuration: 0.28,
@@ -3969,6 +4094,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         activeLandscapeTransitionSnap = nil
 
         isLandscapeVideoFullscreen = false
+        syncLandscapeVideoModeToLockPod(false)
 
         let landscapeSnap = videoFullscreenOverlay.snapshotView(afterScreenUpdates: false)
         if let snap = landscapeSnap {
@@ -4130,7 +4256,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private func rotateInterface(to orientation: UIInterfaceOrientation) {
         if #available(iOS 16.0, *) {
             setNeedsUpdateOfSupportedInterfaceOrientations()
-            let mask: UIInterfaceOrientationMask = orientation.isLandscape ? .landscapeRight : .portrait
+            let mask: UIInterfaceOrientationMask = orientation.isLandscape
+                ? (orientation == .landscapeLeft ? .landscapeLeft : .landscapeRight)
+                : .portrait
             if let scene = view.window?.windowScene {
                 let prefs = UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask)
                 scene.requestGeometryUpdate(prefs) { _ in }

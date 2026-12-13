@@ -4080,6 +4080,15 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         )
     }
 
+    func skipLaunchBootOverlaySynchronously() {
+        isBootOverlayDismissed = true
+        bootOverlayView.isHidden = true
+        bootOverlayView.alpha = 0.0
+        bootOverlayView.removeFromSuperview()
+        tableView.alpha = 1.0
+        tableView.transform = .identity
+    }
+
     private func finishBootOverlayCleanup() {
         isBootOverlayDismissed = true
         bootOverlayView.isHidden = true

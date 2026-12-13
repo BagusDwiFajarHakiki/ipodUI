@@ -184,7 +184,7 @@ jobs:
           cp LockPodTweak/DEBIAN/control pkg/DEBIAN/control
           cp LockPodTweak/LockPod.plist pkg/Library/MobileSubstrate/DynamicLibraries/LockPod.plist
 
-          COMMON_FLAGS="-fobjc-arc -dynamiclib -O2 -Wall -Wno-unused-function -miphoneos-version-min=12.0 -isysroot $SDK -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore -framework AudioToolbox -framework SystemConfiguration -install_name /Library/MobileSubstrate/DynamicLibraries/LockPod.dylib"
+          COMMON_FLAGS="-fobjc-arc -dynamiclib -O2 -Wall -Wno-unused-function -miphoneos-version-min=12.0 -isysroot $SDK -framework Foundation -framework UIKit -framework CoreGraphics -framework QuartzCore -framework AudioToolbox -framework SystemConfiguration -framework CoreMotion -install_name /Library/MobileSubstrate/DynamicLibraries/LockPod.dylib"
 
           xcrun --sdk iphoneos clang -arch arm64 $COMMON_FLAGS -o LockPod_arm64.dylib LockPodTweak/LockPod.m
           if xcrun --sdk iphoneos clang -arch arm64e $COMMON_FLAGS -o LockPod_arm64e.dylib LockPodTweak/LockPod.m 2>/dev/null; then
