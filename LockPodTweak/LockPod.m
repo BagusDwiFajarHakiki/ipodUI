@@ -2517,6 +2517,13 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
     LockPodResetIdleTimer();
     LockPodSetSystemStatusBarHidden(NO);
     LockPodCleanupTransitionWindow();
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.local.ipod.willUnlockFromLockPod"),
+        NULL,
+        NULL,
+        true
+    );
 
     // 1. Capture transition window above CoverSheet: outer body stays anchored with an LCD cutout,
     // while ONLY the LCD snapshot slides straight upward like stock iPhone unlock curtain.
