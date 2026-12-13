@@ -346,11 +346,13 @@ final class IPodVideoPlayerOverlayView: UIView, UIGestureRecognizerDelegate {
         scheduleHudAutoHide()
     }
 
-    func dismissOverlay() {
+    func dismissOverlay(clearPlayer: Bool = true) {
         hudHideTimer?.invalidate()
         hudHideTimer = nil
         setBuffering(false)
-        playerLayer.player = nil
+        if clearPlayer {
+            playerLayer.player = nil
+        }
         isHidden = true
         alpha = 0.0
     }

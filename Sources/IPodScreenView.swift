@@ -2665,6 +2665,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let instrumentalSpinnerView = IPodCircularLoadingView()
     private var titleNormalConstraints: [NSLayoutConstraint] = []
     private var titleLyricsConstraints: [NSLayoutConstraint] = []
+    private var titleTransitionToken: Int = 0
+    private weak var activeTitleMorphLabel: UILabel?
     private let progressTouchArea = UIView()
     private let progressTrack = UIView()
     private let progressFill = UIView()
@@ -5886,17 +5888,42 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     // MARK: - Lyrics Layout & Sync Engine
+    private func tightTextRectInNowPlayingContainer(for label: UILabel) -> CGRect {
+        let localRect = label.textRect(
+            forBounds: CGRect(origin: .zero, size: label.bounds.size),
+            limitedToNumberOfLines: label.numberOfLines
+        )
+        return label.convert(localRect, to: nowPlayingContainer)
+    }
+
     private func applyLyricsLayout(active: Bool, animated: Bool) {
         nowPlayingContainer.insertSubview(cdDiscView, belowSubview: artworkView)
         nowPlayingContainer.bringSubviewToFront(lyricsContainerView)
         nowPlayingContainer.bringSubviewToFront(trackTitleLabel)
 
+        titleTransitionToken &+= 1
+        let titleTok = titleTransitionToken
+        activeTitleMorphLabel?.layer.removeAllAnimations()
+        activeTitleMorphLabel?.removeFromSuperview()
+        activeTitleMorphLabel = nil
+        trackTitleLabel.layer.removeAllAnimations()
+        trackTitleLabel.transform = .identity
+        trackTitleLabel.alpha = 1.0
+
+        var startTightRect = CGRect.zero
+        let startFont = trackTitleLabel.font ?? UIFont.systemFont(ofSize: active ? 15.5 : 12.5, weight: .bold)
+        let startAlignment = trackTitleLabel.textAlignment
+        let startAdjustsFit = trackTitleLabel.adjustsFontSizeToFitWidth
+        let startMinScale = trackTitleLabel.minimumScaleFactor
+        let startShadowOpacity = trackTitleLabel.layer.shadowOpacity
+        let startText = trackTitleLabel.text ?? ""
+
         if animated {
             nowPlayingContainer.layoutIfNeeded()
+            startTightRect = tightTextRectInNowPlayingContainer(for: trackTitleLabel)
         }
 
         let cdPeekOffset: CGFloat = active ? 58.0 : 0.0
-        cdDiscCenterXConstraint.constant = cdPeekOffset
 
         if active {
             NSLayoutConstraint.deactivate(titleNormalConstraints)
@@ -5917,6 +5944,60 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             trackTitleLabel.adjustsFontSizeToFitWidth = false
             trackTitleLabel.layer.shadowOpacity = 0.0
         }
+
+        var morphLabel: UILabel?
+        var morphTargetCenter = CGPoint.zero
+        var morphTargetScale: CGFloat = 1.0
+
+        if animated && !startText.isEmpty && startTightRect.width > 1 && startTightRect.height > 1 {
+            // Measure target tight text bounds before setting cdDiscCenterXConstraint so CD slide still animates
+            nowPlayingContainer.setNeedsLayout()
+            nowPlayingContainer.layoutIfNeeded()
+            let endTightRect = tightTextRectInNowPlayingContainer(for: trackTitleLabel)
+            if endTightRect.width > 1 && endTightRect.height > 1 {
+                let startCenter = CGPoint(x: startTightRect.midX, y: startTightRect.midY)
+                let endCenter = CGPoint(x: endTightRect.midX, y: endTightRect.midY)
+                let baseFontRatio: CGFloat = active ? (15.5 / 12.5) : (12.5 / 15.5)
+                let rawHeightRatio = startTightRect.height / endTightRect.height
+                let sBtoA = (abs(rawHeightRatio - baseFontRatio) < 0.18) ? rawHeightRatio : baseFontRatio
+                let clampedSBtoA = min(1.45, max(0.68, sBtoA))
+                let sAtoB = 1.0 / clampedSBtoA
+
+                let clone = UILabel(frame: CGRect(
+                    x: startTightRect.minX - 2.0,
+                    y: startTightRect.minY - 1.0,
+                    width: ceil(startTightRect.width) + 4.0,
+                    height: ceil(startTightRect.height) + 2.0
+                ))
+                clone.text = startText
+                clone.font = startFont
+                clone.textColor = trackTitleLabel.textColor
+                clone.textAlignment = .center
+                clone.numberOfLines = trackTitleLabel.numberOfLines
+                clone.lineBreakMode = trackTitleLabel.lineBreakMode
+                clone.adjustsFontSizeToFitWidth = startAdjustsFit
+                clone.minimumScaleFactor = startMinScale
+                clone.layer.shadowColor = theme.screenBackground.cgColor
+                clone.layer.shadowRadius = 3.0
+                clone.layer.shadowOffset = .zero
+                clone.layer.shadowOpacity = startShadowOpacity
+                nowPlayingContainer.addSubview(clone)
+                activeTitleMorphLabel = clone
+                morphLabel = clone
+                morphTargetCenter = endCenter
+                morphTargetScale = sAtoB
+
+                let endLabelCenter = trackTitleLabel.center
+                let endOffset = CGPoint(x: endCenter.x - endLabelCenter.x, y: endCenter.y - endLabelCenter.y)
+                let startTx = startCenter.x - (endLabelCenter.x + clampedSBtoA * endOffset.x)
+                let startTy = startCenter.y - (endLabelCenter.y + clampedSBtoA * endOffset.y)
+                trackTitleLabel.transform = CGAffineTransform(translationX: startTx, y: startTy)
+                    .scaledBy(x: clampedSBtoA, y: clampedSBtoA)
+                trackTitleLabel.alpha = 0.0
+            }
+        }
+
+        cdDiscCenterXConstraint.constant = cdPeekOffset
 
         if animated {
             if active {
@@ -5944,8 +6025,23 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                         self.artworkReflectionView.alpha = 0.18
                         self.lyricsContainerView.alpha = 1.0
                         self.lyricsContainerView.transform = .identity
+                        self.trackTitleLabel.transform = .identity
+                        self.trackTitleLabel.alpha = 1.0
+                        if let clone = morphLabel {
+                            clone.center = morphTargetCenter
+                            clone.transform = CGAffineTransform(scaleX: morphTargetScale, y: morphTargetScale)
+                            clone.alpha = 0.0
+                        }
                     },
                     completion: { _ in
+                        morphLabel?.removeFromSuperview()
+                        if self.activeTitleMorphLabel === morphLabel {
+                            self.activeTitleMorphLabel = nil
+                        }
+                        if self.titleTransitionToken == titleTok {
+                            self.trackTitleLabel.transform = .identity
+                            self.trackTitleLabel.alpha = 1.0
+                        }
                         if self.barMode == .lyrics {
                             self.trackArtistLabel.isHidden = true
                             self.trackIndexLabel.isHidden = true
@@ -5974,8 +6070,23 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                         self.artworkReflectionView.alpha = 0.28
                         self.lyricsContainerView.alpha = 0.0
                         self.lyricsContainerView.transform = CGAffineTransform(translationX: 0, y: 8)
+                        self.trackTitleLabel.transform = .identity
+                        self.trackTitleLabel.alpha = 1.0
+                        if let clone = morphLabel {
+                            clone.center = morphTargetCenter
+                            clone.transform = CGAffineTransform(scaleX: morphTargetScale, y: morphTargetScale)
+                            clone.alpha = 0.0
+                        }
                     },
                     completion: { _ in
+                        morphLabel?.removeFromSuperview()
+                        if self.activeTitleMorphLabel === morphLabel {
+                            self.activeTitleMorphLabel = nil
+                        }
+                        if self.titleTransitionToken == titleTok {
+                            self.trackTitleLabel.transform = .identity
+                            self.trackTitleLabel.alpha = 1.0
+                        }
                         if self.barMode != .lyrics {
                             self.cdDiscView.isHidden = true
                             self.updateCDDiscSpinState()

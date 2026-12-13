@@ -1247,6 +1247,8 @@ static void LockPodCleanupTransitionWindow(void);
     CGFloat _lastHeaderClipWidth;
     BOOL _lastHeaderWasLandscape;
     BOOL _isMarqueeActive;
+    BOOL _shouldMarqueeBeRunning;
+    NSUInteger _marqueeRestartToken;
     LockPodPlayStateView *_playStateView;
     LockPodWiFiView *_wifiView;
     UIStackView *_rightIconsStack;
@@ -1595,6 +1597,26 @@ static void LockPodCleanupTransitionWindow(void);
     [nc addObserver:self selector:@selector(refreshNowPlayingMedia) name:infoNotif object:nil];
     [nc addObserver:self selector:@selector(refreshNowPlayingMedia) name:playNotif object:nil];
     [nc addObserver:self selector:@selector(reloadThemeAndMedia) name:@"LockPodAppThemeDidChangeNotification" object:nil];
+    [nc addObserver:self selector:@selector(handleScreenDidWakeNotification) name:@"LockPodScreenDidWakeNotification" object:nil];
+}
+
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    if (self.window != nil) {
+        _marqueeRestartToken += 1;
+        NSUInteger tok = _marqueeRestartToken;
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.10 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            LockPodLockScreenView *strongSelf = weakSelf;
+            if (!strongSelf || strongSelf->_marqueeRestartToken != tok || !strongSelf.window) return;
+            [strongSelf updateHeaderLeftMarqueeForceRestart:YES];
+        });
+    }
+}
+
+- (void)handleScreenDidWakeNotification {
+    if (!self.superview || !self.window) return;
+    [self activateOnLockScreen];
 }
 
 - (void)layoutSubviews {
@@ -1732,14 +1754,27 @@ static void LockPodCleanupTransitionWindow(void);
     [self startAccelerometerOrientationUpdates];
     [self updateClockOrientationAnimated:NO];
     LockPodSetSystemStatusBarHidden(YES);
+    _headerMarqueeTrackView.layer.speed = 1.0f;
+    _headerMarqueeTrackView.layer.timeOffset = 0.0;
+    _renderedHeaderTitle = nil;
     [self reloadThemeAndMedia];
     [self updateHeaderLeftMarqueeForceRestart:YES];
+    _marqueeRestartToken += 1;
+    NSUInteger tok = _marqueeRestartToken;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        LockPodLockScreenView *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_marqueeRestartToken != tok || !strongSelf.window) return;
+        [strongSelf updateHeaderLeftMarqueeForceRestart:YES];
+    });
     [self startClockTimer];
 }
 
 - (void)deactivateFromLockScreen {
     [_tickTimer invalidate];
     _tickTimer = nil;
+    _marqueeRestartToken += 1;
+    _renderedHeaderTitle = nil;
     [_headerMarqueeTrackView.layer removeAnimationForKey:@"marqueeScroll"];
     _headerMarqueeTrackView.layer.transform = CATransform3DIdentity;
     _isMarqueeActive = NO;
@@ -2040,6 +2075,9 @@ static void LockPodCleanupTransitionWindow(void);
         _bigDateLabel.font = [UIFont systemFontOfSize:targetDatePt weight:UIFontWeightMedium];
         _bigDateLabel.text = [_dateFormatter stringFromDate:now];
     }
+    if (_shouldMarqueeBeRunning && self.window != nil && [_headerMarqueeTrackView.layer animationForKey:@"marqueeScroll"] == nil) {
+        [self updateHeaderLeftMarqueeForceRestart:YES];
+    }
 }
 
 - (void)updateHeaderLeftMarqueeForceRestart:(BOOL)forceRestart {
@@ -2070,6 +2108,8 @@ static void LockPodCleanupTransitionWindow(void);
     _lastHeaderWasLandscape = isLandscape;
 
     [_headerMarqueeTrackView.layer removeAnimationForKey:@"marqueeScroll"];
+    _headerMarqueeTrackView.layer.speed = 1.0f;
+    _headerMarqueeTrackView.layer.timeOffset = 0.0;
     _headerMarqueeTrackView.layer.transform = CATransform3DIdentity;
 
     CGAffineTransform iconTransform = isLandscape
@@ -2087,6 +2127,7 @@ static void LockPodCleanupTransitionWindow(void);
 
         if (!hasActiveMediaTitle) {
             _isMarqueeActive = NO;
+            _shouldMarqueeBeRunning = NO;
             UIFont *idleFont = [UIFont systemFontOfSize:10.5 weight:UIFontWeightBold];
             _headerLeftLabel.font = idleFont;
             _headerLeftLabel.textAlignment = NSTextAlignmentCenter;
@@ -2130,12 +2171,14 @@ static void LockPodCleanupTransitionWindow(void);
         _headerLeftLabel.frame = CGRectMake(0.0, 0.0, boxW, textH);
 
         _isMarqueeActive = YES;
+        _shouldMarqueeBeRunning = YES;
         CGFloat travel = boxH + textH;
         CGFloat duration = MAX(3.5, travel / 18.0);
         CABasicAnimation *anim = [CABasicAnimation animationWithKeyPath:@"transform.translation.y"];
         anim.fromValue = @(boxH);
         anim.toValue = @(-textH);
         anim.duration = duration;
+        anim.beginTime = 0.0;
         anim.repeatCount = HUGE_VALF;
         anim.removedOnCompletion = NO;
         anim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
@@ -2162,6 +2205,7 @@ static void LockPodCleanupTransitionWindow(void);
     CGFloat textW = ceil([target sizeWithAttributes:@{ NSFontAttributeName: portraitFont }].width);
     if (textW <= clipW + 0.5) {
         _isMarqueeActive = NO;
+        _shouldMarqueeBeRunning = NO;
         _headerLeftLoopLabel.hidden = YES;
         _headerLeftLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         _headerMarqueeTrackView.frame = CGRectMake(0.0, 0.0, clipW, clipH);
@@ -2170,6 +2214,7 @@ static void LockPodCleanupTransitionWindow(void);
     }
 
     _isMarqueeActive = YES;
+    _shouldMarqueeBeRunning = YES;
     _headerLeftLoopLabel.hidden = NO;
     _headerLeftLabel.lineBreakMode = NSLineBreakByClipping;
     _headerLeftLoopLabel.lineBreakMode = NSLineBreakByClipping;
@@ -2189,6 +2234,7 @@ static void LockPodCleanupTransitionWindow(void);
     anim.values = @[@(0.0), @(0.0), @(-cycle)];
     anim.keyTimes = @[@(0.0), @(holdRatio), @(1.0)];
     anim.duration = totalDuration;
+    anim.beginTime = 0.0;
     anim.repeatCount = HUGE_VALF;
     anim.removedOnCompletion = NO;
     anim.calculationMode = kCAAnimationLinear;
@@ -3116,6 +3162,19 @@ static void hook_dashSetInScreenOffModeAuto(UIViewController *self, SEL _cmd, BO
     }
 }
 
+static IMP orig_backlightAnimateToFactor = NULL;
+
+static void hook_backlightAnimateToFactor(id self, SEL _cmd, float factor, double duration, long long source, BOOL silently, id completion) {
+    if (orig_backlightAnimateToFactor) {
+        ((void (*)(id, SEL, float, double, long long, BOOL, id))orig_backlightAnimateToFactor)(self, _cmd, factor, duration, source, silently, completion);
+    }
+    if (factor > 0.1f) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"LockPodScreenDidWakeNotification" object:nil];
+        });
+    }
+}
+
 static void LockPodDarwinThemeChangedCallback(CFNotificationCenterRef center, void *observer, CFNotificationName name, const void *object, CFDictionaryRef userInfo) {
     NSString *notifName = (__bridge NSString *)name;
     if ([notifName isEqualToString:@"com.local.ipod.appReadyOnScreen"]) {
@@ -3223,6 +3282,11 @@ static void LockPodInit(void) {
         SEL offModeAutoSel = NSSelectorFromString(@"setInScreenOffMode:forAutoUnlockNotification:");
         if (class_respondsToSelector(dashCls, offModeAutoSel)) {
             LockPodHookMessage(dashCls, offModeAutoSel, (IMP)hook_dashSetInScreenOffModeAuto, &orig_dashSetInScreenOffModeAuto);
+        }
+        Class blCls = NSClassFromString(@"SBBacklightController");
+        SEL blAnimSel = NSSelectorFromString(@"_animateBacklightToFactor:duration:source:silently:completion:");
+        if (blCls && class_respondsToSelector(blCls, blAnimSel)) {
+            LockPodHookMessage(blCls, blAnimSel, (IMP)hook_backlightAnimateToFactor, &orig_backlightAnimateToFactor);
         }
     }
 }

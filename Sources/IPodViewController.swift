@@ -117,6 +117,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var committingLandscapeSeekTarget: TimeInterval?
     private var committingLandscapeSeekDeadline: TimeInterval = 0
     private var landscapeTransitionToken: Int = 0
+    private var audioHandoffToken: Int = 0
     private weak var activeLandscapeTransitionSnap: UIView?
     private var lastNowPlayingSyncTime: CFTimeInterval = 0
     private weak var lastNowPlayingArtworkImage: UIImage?
@@ -3801,6 +3802,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         pendingLockScreenAudioOnlyWorkItem?.cancel()
         pendingLockScreenAudioOnlyWorkItem = nil
         endShortScreenLockBackgroundTask()
+        temporarilyKeepAudioFlowingDuringSurfaceHandoff(player)
         if UIApplication.shared.applicationState == .active {
             restoreVideoFromScreenLockAudioOnlyIfNeeded()
         } else {
@@ -3950,11 +3952,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         )
         let hasVideoTrack = player?.currentItem?.tracks.contains(where: { $0.assetTrack?.mediaType == .video }) ?? false
         if hasVideoTrack || player != nil {
+            temporarilyKeepAudioFlowingDuringSurfaceHandoff(player)
             DispatchQueue.main.async { [weak self] in
                 guard let self = self,
                       !self.isVideoAudioOnlyMode,
                       self.currentQueue.indices.contains(self.currentTrackIndex),
                       IPodVideoLibrary.isVideoTrackId(self.currentQueue[self.currentTrackIndex].id) else { return }
+                self.temporarilyKeepAudioFlowingDuringSurfaceHandoff(self.player)
                 self.attachVideoPlayer(self.player, toLandscape: self.isLandscapeVideoFullscreen)
                 self.ensureAudioKeepsPlayingDuringLockTransition()
             }
@@ -4294,32 +4298,52 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         updateNowPlayingInfo(track: track, elapsed: targetSec)
     }
 
+    private func temporarilyKeepAudioFlowingDuringSurfaceHandoff(_ avPlayer: AVPlayer?) {
+        guard isPlaying, let avPlayer = avPlayer else { return }
+        audioHandoffToken &+= 1
+        let tok = audioHandoffToken
+        avPlayer.automaticallyWaitsToMinimizeStalling = false
+        if avPlayer.rate == 0 {
+            avPlayer.playImmediately(atRate: 1.0)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self, weak avPlayer] in
+            guard let self = self,
+                  self.audioHandoffToken == tok,
+                  let p = avPlayer,
+                  self.player === p else { return }
+            p.automaticallyWaitsToMinimizeStalling = true
+        }
+    }
+
     private func attachVideoPlayer(_ avPlayer: AVPlayer?, toLandscape: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
         guard let avPlayer = avPlayer else {
             screenView.portraitVideoLayer.player = nil
             videoFullscreenOverlay.playerLayer.player = nil
             return
         }
+        // Always bind the destination layer BEFORE detaching the source layer so AVPlayer never drops to zero layers
         if toLandscape {
-            if screenView.portraitVideoLayer.player != nil {
-                screenView.portraitVideoLayer.player = nil
-                CATransaction.flush()
-            }
             videoFullscreenOverlay.layoutIfNeeded()
             videoFullscreenOverlay.playerLayer.isHidden = false
             if videoFullscreenOverlay.playerLayer.player !== avPlayer {
                 videoFullscreenOverlay.playerLayer.player = avPlayer
             }
-        } else {
-            if videoFullscreenOverlay.playerLayer.player != nil {
-                videoFullscreenOverlay.playerLayer.player = nil
-                CATransaction.flush()
+            if screenView.portraitVideoLayer.player != nil {
+                screenView.portraitVideoLayer.player = nil
             }
+        } else {
             view.layoutIfNeeded()
             screenView.layoutIfNeeded()
             screenView.portraitVideoLayer.isHidden = false
             if screenView.portraitVideoLayer.player !== avPlayer {
                 screenView.portraitVideoLayer.player = avPlayer
+            }
+            if videoFullscreenOverlay.playerLayer.player != nil {
+                videoFullscreenOverlay.playerLayer.player = nil
             }
         }
     }
@@ -4331,29 +4355,27 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
               let avPlayer = player else {
             return
         }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
         if isLandscapeVideoFullscreen {
-            screenView.portraitVideoLayer.player = nil
             videoFullscreenOverlay.layoutIfNeeded()
+            videoFullscreenOverlay.playerLayer.isHidden = false
             if videoFullscreenOverlay.playerLayer.player !== avPlayer {
-                CATransaction.flush()
-                videoFullscreenOverlay.playerLayer.player = avPlayer
-            } else if !videoFullscreenOverlay.playerLayer.isReadyForDisplay,
-                      avPlayer.currentItem?.status == .readyToPlay {
-                videoFullscreenOverlay.playerLayer.player = nil
-                CATransaction.flush()
                 videoFullscreenOverlay.playerLayer.player = avPlayer
             }
-        } else if isNowPlayingActive {
-            videoFullscreenOverlay.playerLayer.player = nil
-            screenView.layoutIfNeeded()
-            if screenView.portraitVideoLayer.player !== avPlayer {
-                CATransaction.flush()
-                screenView.portraitVideoLayer.player = avPlayer
-            } else if !screenView.portraitVideoLayer.isReadyForDisplay,
-                      avPlayer.currentItem?.status == .readyToPlay {
+            if screenView.portraitVideoLayer.player != nil {
                 screenView.portraitVideoLayer.player = nil
-                CATransaction.flush()
+            }
+        } else if isNowPlayingActive {
+            screenView.layoutIfNeeded()
+            screenView.portraitVideoLayer.isHidden = false
+            if screenView.portraitVideoLayer.player !== avPlayer {
                 screenView.portraitVideoLayer.player = avPlayer
+            }
+            if videoFullscreenOverlay.playerLayer.player != nil {
+                videoFullscreenOverlay.playerLayer.player = nil
             }
         }
     }
@@ -4368,6 +4390,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let transitionToken = landscapeTransitionToken
         activeLandscapeTransitionSnap?.removeFromSuperview()
         activeLandscapeTransitionSnap = nil
+
+        temporarilyKeepAudioFlowingDuringSurfaceHandoff(player)
 
         let track = currentQueue[currentTrackIndex]
         isLandscapeVideoFullscreen = true
@@ -4451,6 +4475,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         activeLandscapeTransitionSnap?.removeFromSuperview()
         activeLandscapeTransitionSnap = nil
 
+        temporarilyKeepAudioFlowingDuringSurfaceHandoff(player)
+
         isLandscapeVideoFullscreen = false
         syncLandscapeVideoModeToLockPod(false)
 
@@ -4461,9 +4487,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             view.addSubview(snap)
             activeLandscapeTransitionSnap = snap
         }
-
-        videoFullscreenOverlay.dismissOverlay()
-        CATransaction.flush()
 
         ambientGlowImageView.isHidden = false
         mirrorContainerView.isHidden = false
@@ -4494,6 +4517,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         } else {
             attachVideoPlayer(nil, toLandscape: false)
         }
+        videoFullscreenOverlay.dismissOverlay(clearPlayer: false)
         screenView.transform = CGAffineTransform(scaleX: 0.96, y: 0.96)
 
         UIView.animate(
