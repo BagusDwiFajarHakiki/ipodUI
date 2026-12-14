@@ -3879,7 +3879,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         pendingLockScreenAudioOnlyWorkItem = nil
         endShortScreenLockBackgroundTask()
         restoreVideoFromScreenLockAudioOnlyIfNeeded()
-        ensureActiveVideoSurfaceBoundIfNeeded()
+        if isAwaitingDeferredVideoSurfaceRebind {
+            scheduleDeferredUnlockVideoSurfaceRebind(delay: 0.32)
+        } else {
+            ensureActiveVideoSurfaceBoundIfNeeded()
+        }
         ensureAudioKeepsPlayingDuringLockTransition()
         if !isLandscapeVideoFullscreen {
             syncLandscapeVideoModeToLockPod(false)
@@ -4012,21 +4016,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let hasVideoTrack = player?.currentItem?.tracks.contains(where: { $0.assetTrack?.mediaType == .video }) ?? false
         if hasVideoTrack || player != nil {
             isAwaitingDeferredVideoSurfaceRebind = true
-            unlockVideoSurfaceToken &+= 1
-            let surfaceTok = unlockVideoSurfaceToken
-            temporarilyKeepAudioFlowingDuringSurfaceHandoff(player, duration: 1.5)
-            // Defer AVPlayerLayer re-attachment briefly so hardware wakeup from screen-off settles without AudioToolbox/VideoToolbox resync stutter
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
-                guard let self = self,
-                      self.unlockVideoSurfaceToken == surfaceTok else { return }
-                self.isAwaitingDeferredVideoSurfaceRebind = false
-                guard !self.isVideoAudioOnlyMode,
-                      self.currentQueue.indices.contains(self.currentTrackIndex),
-                      IPodVideoLibrary.isVideoTrackId(self.currentQueue[self.currentTrackIndex].id) else { return }
-                self.temporarilyKeepAudioFlowingDuringSurfaceHandoff(self.player, duration: 1.0)
-                self.attachVideoPlayer(self.player, toLandscape: self.isLandscapeVideoFullscreen)
-                self.ensureAudioKeepsPlayingDuringLockTransition()
-            }
+            temporarilyKeepAudioFlowingDuringSurfaceHandoff(player, duration: 1.8)
+            scheduleDeferredUnlockVideoSurfaceRebind(delay: 0.35)
         } else if let stream = currentVideoStream {
             let isLiveVideo = isCurrentTrackLiveVideo(track, item: player?.currentItem)
             let rawSec = player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
@@ -4046,6 +4037,25 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         ensureAudioKeepsPlayingDuringLockTransition()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
             self?.ensureAudioKeepsPlayingDuringLockTransition()
+        }
+    }
+
+    private func scheduleDeferredUnlockVideoSurfaceRebind(delay: TimeInterval) {
+        unlockVideoSurfaceToken &+= 1
+        let surfaceTok = unlockVideoSurfaceToken
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self = self,
+                  self.unlockVideoSurfaceToken == surfaceTok else { return }
+            self.isAwaitingDeferredVideoSurfaceRebind = false
+            guard !self.isVideoAudioOnlyMode,
+                  self.currentQueue.indices.contains(self.currentTrackIndex),
+                  IPodVideoLibrary.isVideoTrackId(self.currentQueue[self.currentTrackIndex].id) else { return }
+            self.temporarilyKeepAudioFlowingDuringSurfaceHandoff(self.player, duration: 1.2)
+            self.attachVideoPlayer(self.player, toLandscape: self.isLandscapeVideoFullscreen)
+            if self.isPlaying, let p = self.player {
+                p.automaticallyWaitsToMinimizeStalling = false
+                p.playImmediately(atRate: 1.0)
+            }
         }
     }
 
@@ -4402,8 +4412,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 screenView.portraitVideoLayer.player = nil
             }
         } else {
-            view.layoutIfNeeded()
-            screenView.layoutIfNeeded()
             screenView.portraitVideoLayer.isHidden = false
             if screenView.portraitVideoLayer.player !== avPlayer {
                 screenView.portraitVideoLayer.player = avPlayer

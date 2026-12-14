@@ -1245,6 +1245,7 @@ static void LockPodCleanupTransitionWindow(void);
     NSString *_activeMediaTitle;
     NSString *_renderedHeaderTitle;
     CGFloat _lastHeaderClipWidth;
+    CGFloat _lastHeaderOrientationAngle;
     BOOL _lastHeaderWasLandscape;
     BOOL _isMarqueeActive;
     BOOL _shouldMarqueeBeRunning;
@@ -2096,7 +2097,7 @@ static void LockPodCleanupTransitionWindow(void);
 
     BOOL titleSame = (_renderedHeaderTitle != nil && [_renderedHeaderTitle isEqualToString:target]);
     BOOL widthSame = (fabs(clipW - _lastHeaderClipWidth) <= 0.5);
-    BOOL orientSame = (_lastHeaderWasLandscape == isLandscape);
+    BOOL orientSame = (_lastHeaderWasLandscape == isLandscape) && (fabs(_clockOrientationAngle - _lastHeaderOrientationAngle) <= 0.01);
     if (!forceRestart && titleSame && widthSame && orientSame) {
         if (!_isMarqueeActive || [_headerMarqueeTrackView.layer animationForKey:@"marqueeScroll"] != nil) {
             return;
@@ -2106,6 +2107,7 @@ static void LockPodCleanupTransitionWindow(void);
     _renderedHeaderTitle = [target copy];
     _lastHeaderClipWidth = clipW;
     _lastHeaderWasLandscape = isLandscape;
+    _lastHeaderOrientationAngle = _clockOrientationAngle;
 
     [_headerMarqueeTrackView.layer removeAnimationForKey:@"marqueeScroll"];
     _headerMarqueeTrackView.layer.speed = 1.0f;
@@ -2125,6 +2127,9 @@ static void LockPodCleanupTransitionWindow(void);
 
         _headerLeftLoopLabel.hidden = YES;
 
+        // Tilted LEFT (+pi/2) -> portrait-left edge sits at BOTTOM; tilted RIGHT (-pi/2) -> TOP.
+        BOOL pinToBottom = (_clockOrientationAngle > 0.1);
+
         if (!hasActiveMediaTitle) {
             _isMarqueeActive = NO;
             _shouldMarqueeBeRunning = NO;
@@ -2135,7 +2140,8 @@ static void LockPodCleanupTransitionWindow(void);
             _headerLeftLabel.lineBreakMode = NSLineBreakByTruncatingTail;
             _headerLeftLabel.text = @"iPod";
             _headerMarqueeTrackView.frame = CGRectMake(0.0, 0.0, boxW, boxH);
-            _headerLeftLabel.frame = CGRectMake(0.0, floor((boxH - 16.0) * 0.5), boxW, 16.0);
+            CGFloat idleY = pinToBottom ? (boxH - 16.0) : 0.0;
+            _headerLeftLabel.frame = CGRectMake(0.0, idleY, boxW, 16.0);
             return;
         }
 
@@ -2171,7 +2177,8 @@ static void LockPodCleanupTransitionWindow(void);
             _isMarqueeActive = NO;
             _shouldMarqueeBeRunning = NO;
             _headerMarqueeTrackView.frame = CGRectMake(0.0, 0.0, boxW, boxH);
-            _headerLeftLabel.frame = CGRectMake(0.0, floor((boxH - textH) * 0.5), boxW, textH);
+            CGFloat staticY = pinToBottom ? MAX(0.0, boxH - textH) : 0.0;
+            _headerLeftLabel.frame = CGRectMake(0.0, staticY, boxW, textH);
             return;
         }
 
