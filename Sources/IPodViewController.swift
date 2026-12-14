@@ -118,6 +118,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var committingLandscapeSeekDeadline: TimeInterval = 0
     private var landscapeTransitionToken: Int = 0
     private var audioHandoffToken: Int = 0
+    private var audioHandoffBypassUntil: CFTimeInterval = 0
+    private var unlockVideoSurfaceToken: Int = 0
+    private var isAwaitingDeferredVideoSurfaceRebind = false
     private weak var activeLandscapeTransitionSnap: UIView?
     private var lastNowPlayingSyncTime: CFTimeInterval = 0
     private weak var lastNowPlayingArtworkImage: UIImage?
@@ -1268,7 +1271,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         case .radio:
             activeRadioSearchQuery = nil
             _ = IPodRadioLibrary.shared.restoreMainCatalogAfterSearch()
-            initialIndex = IPodRadioLibrary.shared.displayTracks.isEmpty ? 0 : 1
+            initialIndex = IPodRadioLibrary.shared.hasSavedStations ? 1 : 0
         default:
             initialIndex = 0
         }
@@ -2847,6 +2850,17 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     }
                     self.startAVPlayer(with: playbackURL, userAgent: playbackUA, track: updatedTrack, resumeFromSeconds: resumeFromSeconds)
                 case .failed(let reason):
+                    if !isWatchdogRetry && !self.didTryAndroidFallbackForCurrentTrack {
+                        self.didTryAndroidFallbackForCurrentTrack = true
+                        IPodVideoLibrary.shared.invalidateCachedStream(for: track)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                            guard let self = self,
+                                  self.currentQueue.indices.contains(self.currentTrackIndex),
+                                  self.currentQueue[self.currentTrackIndex].id == track.id else { return }
+                            self.playTrack(at: self.currentTrackIndex, transitionDirection: 0, resumeFromSeconds: resumeFromSeconds, isWatchdogRetry: true)
+                        }
+                        return
+                    }
                     self.clearTrackedVideoSession()
                     self.screenView.setVideoBuffering(false)
                     self.screenView.showStatusBanner("Video failed: \(reason)")
@@ -2898,8 +2912,38 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     self.currentStreamFallbacks = stream.fallbackCandidates
                     self.startAVPlayer(with: stream.url, userAgent: stream.userAgent, track: updatedTrack, resumeFromSeconds: resumeFromSeconds)
                 case .failed(let reason):
+                    if !isWatchdogRetry && !self.didTryAndroidFallbackForCurrentTrack {
+                        self.didTryAndroidFallbackForCurrentTrack = true
+                        IPodStreamingLibrary.shared.invalidateCachedURL(for: track)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                            guard let self = self,
+                                  self.currentQueue.indices.contains(self.currentTrackIndex),
+                                  self.currentQueue[self.currentTrackIndex].id == track.id else { return }
+                            self.playTrack(at: self.currentTrackIndex, transitionDirection: 0, resumeFromSeconds: resumeFromSeconds, isWatchdogRetry: true)
+                        }
+                        return
+                    }
                     self.screenView.showStatusBanner("Playback failed: \(reason)")
                     self.playNextTrack()
+                }
+            }
+            return
+        }
+
+        if track.id.hasPrefix("radio_") {
+            IPodRadioLibrary.shared.resolvePlayableRadioStream(
+                for: track,
+                forceRefresh: isWatchdogRetry
+            ) { [weak self] resolvedURL, resolvedUA in
+                guard let self = self else { return }
+                guard self.currentQueue.indices.contains(self.currentTrackIndex),
+                      self.currentQueue[self.currentTrackIndex].id == track.id else { return }
+                if let url = resolvedURL ?? track.assetURL {
+                    self.startAVPlayer(with: url, userAgent: resolvedUA, track: track, resumeFromSeconds: resumeFromSeconds)
+                } else {
+                    self.isPlaying = false
+                    self.screenView.updatePlayState(isPlaying: false)
+                    self.screenView.showStatusBanner("Radio stream unavailable")
                 }
             }
             return
@@ -3045,6 +3089,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                       self.player === observedPlayer,
                       self.currentQueue.indices.contains(self.currentTrackIndex),
                       self.currentQueue[self.currentTrackIndex].id == track.id else { return }
+                if self.isPlaying && CACurrentMediaTime() < self.audioHandoffBypassUntil && observedPlayer.timeControlStatus != .playing {
+                    observedPlayer.automaticallyWaitsToMinimizeStalling = false
+                    observedPlayer.playImmediately(atRate: 1.0)
+                }
                 let rawSec = CMTimeGetSeconds(observedPlayer.currentTime())
                 let safeRaw = rawSec.isFinite ? rawSec : max(0, self.lastObservedElapsed)
                 let displayElapsed = self.currentDisplayElapsed(for: track, rawPlayerElapsed: safeRaw)
@@ -3098,11 +3146,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
 
         let errDesc = item.error?.localizedDescription ?? "Stream failed to load"
-        screenView.showStatusBanner("Playback failed: \(errDesc)")
-        triggerWatchdogRecovery(for: track, item: item)
+        triggerWatchdogRecovery(for: track, item: item, failureReason: errDesc)
     }
 
-    private func triggerWatchdogRecovery(for track: IPodTrack, item: AVPlayerItem) {
+    private func triggerWatchdogRecovery(for track: IPodTrack, item: AVPlayerItem, failureReason: String? = nil) {
         guard isPlaying, currentQueue.indices.contains(currentTrackIndex),
               currentQueue[currentTrackIndex].id == track.id else { return }
 
@@ -3128,10 +3175,17 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             if rawSec.isFinite && rawSec > 0 {
                 radioAccumulatedSeconds += rawSec
             }
-            if watchdogRecoveriesForCurrentTrack < 1 {
+            if watchdogRecoveriesForCurrentTrack < 2 {
                 watchdogRecoveriesForCurrentTrack += 1
                 resetWatchdogState()
-                playTrack(at: currentTrackIndex, transitionDirection: 0, resumeFromSeconds: 0, isWatchdogRetry: true)
+                let retryDelay: TimeInterval = (watchdogRecoveriesForCurrentTrack == 1) ? 0.55 : 0.90
+                DispatchQueue.main.asyncAfter(deadline: .now() + retryDelay) { [weak self] in
+                    guard let self = self,
+                          self.isPlaying,
+                          self.currentQueue.indices.contains(self.currentTrackIndex),
+                          self.currentQueue[self.currentTrackIndex].id == track.id else { return }
+                    self.playTrack(at: self.currentTrackIndex, transitionDirection: 0, resumeFromSeconds: 0, isWatchdogRetry: true)
+                }
             } else {
                 screenView.showStatusBanner("Radio stream unavailable")
             }
@@ -3151,6 +3205,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             return
         }
 
+        if let reason = failureReason, !reason.isEmpty {
+            screenView.showStatusBanner("Playback failed: \(reason)")
+        }
         clearTrackedVideoSession()
         playNextTrack()
     }
@@ -3912,6 +3969,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
         didAutoEnterAudioOnlyForScreenLock = true
         isVideoAudioOnlyMode = true
+        unlockVideoSurfaceToken &+= 1
+        isAwaitingDeferredVideoSurfaceRebind = false
         player?.preventsDisplaySleepDuringVideoPlayback = false
         UIApplication.shared.isIdleTimerDisabled = false
         CATransaction.begin()
@@ -3952,13 +4011,19 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         )
         let hasVideoTrack = player?.currentItem?.tracks.contains(where: { $0.assetTrack?.mediaType == .video }) ?? false
         if hasVideoTrack || player != nil {
-            temporarilyKeepAudioFlowingDuringSurfaceHandoff(player)
-            DispatchQueue.main.async { [weak self] in
+            isAwaitingDeferredVideoSurfaceRebind = true
+            unlockVideoSurfaceToken &+= 1
+            let surfaceTok = unlockVideoSurfaceToken
+            temporarilyKeepAudioFlowingDuringSurfaceHandoff(player, duration: 1.5)
+            // Defer AVPlayerLayer re-attachment briefly so hardware wakeup from screen-off settles without AudioToolbox/VideoToolbox resync stutter
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) { [weak self] in
                 guard let self = self,
-                      !self.isVideoAudioOnlyMode,
+                      self.unlockVideoSurfaceToken == surfaceTok else { return }
+                self.isAwaitingDeferredVideoSurfaceRebind = false
+                guard !self.isVideoAudioOnlyMode,
                       self.currentQueue.indices.contains(self.currentTrackIndex),
                       IPodVideoLibrary.isVideoTrackId(self.currentQueue[self.currentTrackIndex].id) else { return }
-                self.temporarilyKeepAudioFlowingDuringSurfaceHandoff(self.player)
+                self.temporarilyKeepAudioFlowingDuringSurfaceHandoff(self.player, duration: 1.0)
                 self.attachVideoPlayer(self.player, toLandscape: self.isLandscapeVideoFullscreen)
                 self.ensureAudioKeepsPlayingDuringLockTransition()
             }
@@ -4298,15 +4363,16 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         updateNowPlayingInfo(track: track, elapsed: targetSec)
     }
 
-    private func temporarilyKeepAudioFlowingDuringSurfaceHandoff(_ avPlayer: AVPlayer?) {
+    private func temporarilyKeepAudioFlowingDuringSurfaceHandoff(_ avPlayer: AVPlayer?, duration: TimeInterval = 1.2) {
         guard isPlaying, let avPlayer = avPlayer else { return }
         audioHandoffToken &+= 1
         let tok = audioHandoffToken
+        audioHandoffBypassUntil = max(audioHandoffBypassUntil, CACurrentMediaTime() + duration)
         avPlayer.automaticallyWaitsToMinimizeStalling = false
         if avPlayer.rate == 0 {
             avPlayer.playImmediately(atRate: 1.0)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self, weak avPlayer] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self, weak avPlayer] in
             guard let self = self,
                   self.audioHandoffToken == tok,
                   let p = avPlayer,
@@ -4349,6 +4415,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func ensureActiveVideoSurfaceBoundIfNeeded() {
+        guard !isAwaitingDeferredVideoSurfaceRebind else { return }
         guard currentQueue.indices.contains(currentTrackIndex),
               IPodVideoLibrary.isVideoTrackId(currentQueue[currentTrackIndex].id),
               !isVideoAudioOnlyMode,

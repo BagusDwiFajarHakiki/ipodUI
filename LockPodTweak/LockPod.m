@@ -2167,6 +2167,14 @@ static void LockPodCleanupTransitionWindow(void);
                                                   attributes:@{ NSFontAttributeName: vertFont, NSParagraphStyleAttributeName: pStyle }
                                                      context:nil];
         CGFloat textH = MAX(16.0, ceil(measured.size.height));
+        if (textH <= boxH + 0.5) {
+            _isMarqueeActive = NO;
+            _shouldMarqueeBeRunning = NO;
+            _headerMarqueeTrackView.frame = CGRectMake(0.0, 0.0, boxW, boxH);
+            _headerLeftLabel.frame = CGRectMake(0.0, floor((boxH - textH) * 0.5), boxW, textH);
+            return;
+        }
+
         _headerMarqueeTrackView.frame = CGRectMake(0.0, 0.0, boxW, textH);
         _headerLeftLabel.frame = CGRectMake(0.0, 0.0, boxW, textH);
 

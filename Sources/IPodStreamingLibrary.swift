@@ -246,7 +246,8 @@ final class IPodStreamingLibrary {
 
     private var videoIdByTrackId: [String: String] = [:]
     private var thumbnailURLByTrackId: [String: String] = [:]
-    private var resolvedStreamCache: [String: IPodResolvedStream] = [:]
+    private var resolvedStreamCache: [String: (stream: IPodResolvedStream, resolvedAt: Date)] = [:]
+    private let streamCacheLock = NSLock()
     private var activeDownloadStates: [String: Double] = [:]
     private var activeDownloadSessions: [String: StreamAudioDownloadSession] = [:]
     private var activeDownloadExporters: [String: AVAssetExportSession] = [:]
@@ -724,7 +725,9 @@ final class IPodStreamingLibrary {
     }
 
     func invalidateCachedURL(for track: IPodTrack) {
+        streamCacheLock.lock()
         resolvedStreamCache.removeValue(forKey: track.id)
+        streamCacheLock.unlock()
     }
 
     func videoId(forTrackId trackId: String) -> String? {
@@ -1070,7 +1073,9 @@ final class IPodStreamingLibrary {
         let oldMainCount = mainCatalogTracksBeforeSearch.count
         allStreamingTracks.removeAll { matches($0) }
         mainCatalogTracksBeforeSearch.removeAll { matches($0) }
+        streamCacheLock.lock()
         resolvedStreamCache.removeValue(forKey: track.id)
+        streamCacheLock.unlock()
         return allStreamingTracks.count != oldCount || mainCatalogTracksBeforeSearch.count != oldMainCount
     }
 
@@ -1176,10 +1181,31 @@ final class IPodStreamingLibrary {
         ]
     }
 
+    private static func isStreamURLFresh(_ url: URL, resolvedAt: Date, maxAge: TimeInterval = 2700) -> Bool {
+        let now = Date().timeIntervalSince1970
+        if Date().timeIntervalSince(resolvedAt) >= maxAge {
+            return false
+        }
+        if let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let expireItem = components.queryItems?.first(where: { $0.name == "expire" }),
+           let expireVal = expireItem.value.flatMap({ Double($0) }),
+           expireVal - now < 240 {
+            return false
+        }
+        return true
+    }
+
     func resolvePlayableAudio(for track: IPodTrack, forceRefresh: Bool = false, preferAlternateClient: Bool = false, completion: @escaping (IPodStreamResolutionResult) -> Void) {
-        if !forceRefresh && !preferAlternateClient, let cached = resolvedStreamCache[track.id], cached.hasFullLengthStream {
-            completion(.playable(cached))
-            return
+        if !forceRefresh && !preferAlternateClient {
+            streamCacheLock.lock()
+            let cachedEntry = resolvedStreamCache[track.id]
+            streamCacheLock.unlock()
+            if let entry = cachedEntry,
+               entry.stream.hasFullLengthStream,
+               Self.isStreamURLFresh(entry.stream.url, resolvedAt: entry.resolvedAt) {
+                completion(.playable(entry.stream))
+                return
+            }
         }
 
         guard let videoId = videoIdByTrackId[track.id], !videoId.isEmpty else {
@@ -1204,8 +1230,10 @@ final class IPodStreamingLibrary {
         ) { [weak self] result in
             switch result {
             case .playable(let stream):
-                if stream.hasFullLengthStream {
-                    self?.resolvedStreamCache[track.id] = stream
+                if stream.hasFullLengthStream, let self = self {
+                    self.streamCacheLock.lock()
+                    self.resolvedStreamCache[track.id] = (stream: stream, resolvedAt: Date())
+                    self.streamCacheLock.unlock()
                 }
                 DispatchQueue.main.async { completion(.playable(stream)) }
 
@@ -1213,8 +1241,10 @@ final class IPodStreamingLibrary {
                 self?.resolveFromMobileWatchPage(videoId: videoId) { watchResult in
                     switch watchResult {
                     case .playable(let wStream):
-                        if wStream.hasFullLengthStream {
-                            self?.resolvedStreamCache[track.id] = wStream
+                        if wStream.hasFullLengthStream, let self = self {
+                            self.streamCacheLock.lock()
+                            self.resolvedStreamCache[track.id] = (stream: wStream, resolvedAt: Date())
+                            self.streamCacheLock.unlock()
                         }
                         DispatchQueue.main.async { completion(.playable(wStream)) }
                     case .failed(let watchReason):

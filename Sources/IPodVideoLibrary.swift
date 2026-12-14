@@ -472,7 +472,13 @@ final class IPodVideoLibrary {
         let cached = resolvedStreamCache[vid]
         cacheLock.unlock()
         guard let entry = cached,
-              Date().timeIntervalSince(entry.resolvedAt) < 2 * 3600 else {
+              Date().timeIntervalSince(entry.resolvedAt) < 3600 else {
+            return nil
+        }
+        if let components = URLComponents(url: entry.stream.url, resolvingAgainstBaseURL: false),
+           let expireStr = components.queryItems?.first(where: { $0.name == "expire" })?.value,
+           let expireTs = Double(expireStr),
+           expireTs - Date().timeIntervalSince1970 < 240 {
             return nil
         }
         return entry.stream
