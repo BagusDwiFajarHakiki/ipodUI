@@ -157,6 +157,13 @@ typedef NS_ENUM(NSInteger, LockPodTheme) {
 static BOOL gHasDarwinSyncedState = NO;
 static LockPodTheme gDarwinSyncedTheme = LockPodThemeObsidian;
 static BOOL gDarwinSyncedGlowEnabled = YES;
+static BOOL gDarwinSyncedCustomTintEnabled = NO;
+static CGFloat gDarwinSyncedTintR = 0.25;
+static CGFloat gDarwinSyncedTintG = 0.52;
+static CGFloat gDarwinSyncedTintB = 0.92;
+static BOOL gClickSoundEnabled = YES;
+static BOOL gHapticsEnabled = YES;
+static BOOL gHasLoadedDiskPreferences = NO;
 static BOOL gHasLandscapeVideoContext = NO;
 static void (^gPendingAppReadyCurtainBlock)(void) = nil;
 // 0 = holding after lock request, 1 = released (keep screen on), 2 = continuous hold (turn screen off)
@@ -366,7 +373,98 @@ static void LockPodWriteUnlockLaunchMarker(NSString *targetBID) {
     [payload writeToFile:markerPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
+static void LockPodWriteShuffleSongsMarker(NSString *targetBID) {
+    NSURL *containerURL = LockPodResolveAppContainerURL(targetBID);
+    if (!containerURL) return;
+    NSString *tmpDir = [containerURL.path stringByAppendingPathComponent:@"tmp"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:tmpDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *markerPath = [tmpDir stringByAppendingPathComponent:@"lockpod_shuffle_ts"];
+    NSString *payload = [NSString stringWithFormat:@"%.3f", CFAbsoluteTimeGetCurrent()];
+    [payload writeToFile:markerPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static void LockPodLaunchIPodSuspendedForShuffle(void) {
+    NSString *targetBID = LockPodDiscoverIPodBundleID(NULL);
+    if (!targetBID || targetBID.length == 0) {
+        targetBID = @"com.local.ipod";
+    }
+    LockPodWriteShuffleSongsMarker(targetBID);
+
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        (__bridge CFStringRef)@"com.local.ipod.shuffleSongsRequest",
+        NULL,
+        NULL,
+        true
+    );
+
+    UIApplication *springboardApp = [UIApplication sharedApplication];
+    SEL sbLaunchSel = NSSelectorFromString(@"launchApplicationWithIdentifier:suspended:");
+    BOOL woken = NO;
+    if (springboardApp && [springboardApp respondsToSelector:sbLaunchSel]) {
+        woken = ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)(springboardApp, sbLaunchSel, targetBID, YES);
+    }
+    if (!woken && ![targetBID isEqualToString:@"com.local.ipod"] && [targetBID hasPrefix:@"com.local.ipod."] && springboardApp && [springboardApp respondsToSelector:sbLaunchSel]) {
+        woken = ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)(springboardApp, sbLaunchSel, @"com.local.ipod", YES);
+    }
+    if (!woken) {
+        Class fbsCls = NSClassFromString(@"FBSOpenApplicationService");
+        SEL endpointSel = NSSelectorFromString(@"serviceWithDefaultShellEndpoint");
+        SEL openFbsSel = NSSelectorFromString(@"openApplication:withOptions:completion:");
+        if (fbsCls && [fbsCls respondsToSelector:endpointSel]) {
+            id svc = ((id (*)(id, SEL))objc_msgSend)(fbsCls, endpointSel);
+            if (svc && [svc respondsToSelector:openFbsSel]) {
+                NSDictionary *opts = @{ @"__ActivateSuspended": @YES };
+                ((void (*)(id, SEL, id, id, id))objc_msgSend)(svc, openFbsSel, targetBID, opts, nil);
+            }
+        }
+    }
+}
+
+static void LockPodRefreshCustomPreferencesFromDisk(void) {
+    NSDictionary *prefs = LockPodReadAppPreferences();
+    gHasLoadedDiskPreferences = YES;
+    if (!prefs) return;
+
+    id soundVal = prefs[@"ipod_click_sound_enabled"];
+    if (soundVal) {
+        gClickSoundEnabled = [soundVal boolValue];
+    }
+    id hapticVal = prefs[@"ipod_haptics_enabled"];
+    if (hapticVal) {
+        gHapticsEnabled = [hapticVal boolValue];
+    }
+    id customTintVal = prefs[@"ipod_tint_is_custom"];
+    if (customTintVal) {
+        gDarwinSyncedCustomTintEnabled = [customTintVal boolValue];
+    }
+    id rVal = prefs[@"ipod_tint_r"];
+    id gVal = prefs[@"ipod_tint_g"];
+    id bVal = prefs[@"ipod_tint_b"];
+    if (rVal && gVal && bVal) {
+        gDarwinSyncedTintR = MIN(MAX((CGFloat)[rVal doubleValue], 0.0), 1.0);
+        gDarwinSyncedTintG = MIN(MAX((CGFloat)[gVal doubleValue], 0.0), 1.0);
+        gDarwinSyncedTintB = MIN(MAX((CGFloat)[bVal doubleValue], 0.0), 1.0);
+    }
+}
+
+static void LockPodPlayWheelClickIfEnabled(void) {
+    if (gClickSoundEnabled) {
+        AudioServicesPlaySystemSound(1104);
+    }
+}
+
+static void LockPodPlayHapticIfEnabled(void) {
+    if (gHapticsEnabled) {
+        UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+        [haptic impactOccurred];
+    }
+}
+
 static LockPodTheme LockPodCurrentTheme(BOOL *outAmbientGlowEnabled) {
+    if (!gHasLoadedDiskPreferences) {
+        LockPodRefreshCustomPreferencesFromDisk();
+    }
     if (gHasDarwinSyncedState) {
         if (outAmbientGlowEnabled) {
             *outAmbientGlowEnabled = gDarwinSyncedGlowEnabled;
@@ -412,6 +510,25 @@ static UIColor *LockPodSecondaryText(LockPodTheme t) {
 }
 
 static UIColor *LockPodHighlightTop(LockPodTheme t) {
+    if (gDarwinSyncedCustomTintEnabled) {
+        UIColor *raw = [UIColor colorWithRed:gDarwinSyncedTintR green:gDarwinSyncedTintG blue:gDarwinSyncedTintB alpha:1.0];
+        if (t != LockPodThemeObsidian) {
+            CGFloat h = 0, s = 0, b = 0, a = 1;
+            if ([raw getHue:&h saturation:&s brightness:&b alpha:&a]) {
+                if (s < 0.20) {
+                    b = MIN(b, 0.52);
+                } else if (b > 0.80) {
+                    b = MIN(b, 0.76);
+                }
+                if (h > 0.11 && h < 0.22 && b > 0.72) {
+                    b = 0.68;
+                    s = MAX(s, 0.78);
+                }
+                return [UIColor colorWithHue:h saturation:s brightness:b alpha:1.0];
+            }
+        }
+        return raw;
+    }
     switch (t) {
         case LockPodThemeSandstone: return [UIColor colorWithRed:0.62 green:0.42 blue:0.22 alpha:1.0];
         case LockPodThemeGlacier:   return [UIColor colorWithRed:0.24 green:0.56 blue:0.94 alpha:1.0];
@@ -1049,9 +1166,8 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
         _unlockProgress = 0.0;
         [self.delegate lockPodWheelDidUpdateUnlockProgress:0.0 animated:NO];
     }
-    UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-    [haptic impactOccurred];
-    AudioServicesPlaySystemSound(1104);
+    LockPodPlayHapticIfEnabled();
+    LockPodPlayWheelClickIfEnabled();
     [self.delegate lockPodWheelDidLongPressPlayPause];
 }
 
@@ -1061,9 +1177,8 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     _longPressFired = YES;
     _hasLastAngle = NO;
     _accumulatedClickAngle = 0;
-    UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-    [haptic impactOccurred];
-    AudioServicesPlaySystemSound(1104);
+    LockPodPlayHapticIfEnabled();
+    LockPodPlayWheelClickIfEnabled();
     [self.delegate lockPodWheelDidLongPressCenter];
 }
 
@@ -1140,7 +1255,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
         _didScrollDuringTouch = YES;
         [self cancelPlayPauseHoldTimer];
         _accumulatedClickAngle -= (CGFloat)steps * clickThreshold;
-        AudioServicesPlaySystemSound(1104);
+        LockPodPlayWheelClickIfEnabled();
     }
 
     // Smooth ~0.62 clockwise turn (approx 223 deg) fills 0 -> 100%
@@ -1160,9 +1275,8 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
         _didTriggerUnlockThisGesture = YES;
         _unlockProgress = 1.0;
         [self.delegate lockPodWheelDidUpdateUnlockProgress:1.0 animated:NO];
-        UIImpactFeedbackGenerator *haptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
-        [haptic impactOccurred];
-        AudioServicesPlaySystemSound(1104);
+        LockPodPlayHapticIfEnabled();
+        LockPodPlayWheelClickIfEnabled();
         [self.delegate lockPodWheelDidCompleteUnlock];
     }
 }
@@ -1196,7 +1310,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     CGFloat maxR = MIN(self.bounds.size.width, self.bounds.size.height) / 2.0;
     if (r > maxR || [self isPointInCenterButton:pt]) return;
 
-    AudioServicesPlaySystemSound(1104);
+    LockPodPlayWheelClickIfEnabled();
     if (fabs(dx) > fabs(dy)) {
         if (dx > 0) {
             [self.delegate lockPodWheelDidPressNext];
@@ -1294,6 +1408,7 @@ static void LockPodCleanupTransitionWindow(void);
     BOOL _hasMotionOrientation;
     BOOL _isTrackingOrientation;
     BOOL _isUnlocking;
+    CFTimeInterval _lastShuffleTriggerTime;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -2420,6 +2535,22 @@ static void LockPodCleanupTransitionWindow(void);
 
 - (void)lockPodWheelDidPressPlayPause {
     LockPodResetIdleTimer();
+    if (!_playStateView.hasActiveMedia) {
+        CFTimeInterval now = CACurrentMediaTime();
+        if (now - _lastShuffleTriggerTime < 1.2) {
+            return;
+        }
+        _lastShuffleTriggerTime = now;
+        LockPodLaunchIPodSuspendedForShuffle();
+        __weak typeof(self) weakSelf = self;
+        for (NSNumber *delayNum in @[@0.35, @0.85, @1.60]) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delayNum.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [weakSelf refreshNowPlayingMedia];
+            });
+        }
+        return;
+    }
+
     void *mr = LockPodMediaRemoteHandle();
     if (!mr) return;
     MRSendCommandFn sendCmd = (MRSendCommandFn)dlsym(mr, "MRMediaRemoteSendCommand");
@@ -3250,6 +3381,9 @@ static void LockPodDarwinThemeChangedCallback(CFNotificationCenterRef center, vo
         }
     }
     dispatch_async(dispatch_get_main_queue(), ^{
+        if ([notifName isEqualToString:@"com.local.ipod.themeDidChange"]) {
+            LockPodRefreshCustomPreferencesFromDisk();
+        }
         [[NSNotificationCenter defaultCenter] postNotificationName:@"LockPodAppThemeDidChangeNotification" object:nil];
     });
 }

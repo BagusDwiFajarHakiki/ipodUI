@@ -8,6 +8,234 @@ enum IPodNowPlayingBarMode {
     case lyrics
 }
 
+struct IPodTintPreset: Equatable {
+    let id: String
+    let name: String
+    let color: UIColor?
+
+    static let allPresets: [IPodTintPreset] = [
+        IPodTintPreset(id: "follow_theme", name: "Follow Theme", color: nil),
+        IPodTintPreset(id: "classic_blue", name: "Classic Blue", color: UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0)),
+        IPodTintPreset(id: "cobalt",       name: "Cobalt",       color: UIColor(red: 0.14, green: 0.42, blue: 0.96, alpha: 1.0)),
+        IPodTintPreset(id: "indigo",       name: "Indigo",       color: UIColor(red: 0.36, green: 0.34, blue: 0.88, alpha: 1.0)),
+        IPodTintPreset(id: "violet",       name: "Violet",       color: UIColor(red: 0.58, green: 0.32, blue: 0.90, alpha: 1.0)),
+        IPodTintPreset(id: "crimson",      name: "Crimson",      color: UIColor(red: 0.86, green: 0.22, blue: 0.28, alpha: 1.0)),
+        IPodTintPreset(id: "coral",        name: "Coral",        color: UIColor(red: 0.95, green: 0.36, blue: 0.28, alpha: 1.0)),
+        IPodTintPreset(id: "amber",        name: "Amber",        color: UIColor(red: 0.93, green: 0.56, blue: 0.14, alpha: 1.0)),
+        IPodTintPreset(id: "gold",         name: "Gold",         color: UIColor(red: 0.88, green: 0.69, blue: 0.18, alpha: 1.0)),
+        IPodTintPreset(id: "emerald",      name: "Emerald",      color: UIColor(red: 0.14, green: 0.72, blue: 0.44, alpha: 1.0)),
+        IPodTintPreset(id: "mint",         name: "Mint",         color: UIColor(red: 0.16, green: 0.78, blue: 0.68, alpha: 1.0)),
+        IPodTintPreset(id: "cyan",         name: "Cyan",         color: UIColor(red: 0.14, green: 0.68, blue: 0.92, alpha: 1.0)),
+        IPodTintPreset(id: "rose",         name: "Rose",         color: UIColor(red: 0.90, green: 0.28, blue: 0.58, alpha: 1.0)),
+        IPodTintPreset(id: "silver",       name: "Silver",       color: UIColor(red: 0.78, green: 0.81, blue: 0.86, alpha: 1.0))
+    ]
+}
+
+final class IPodAppearancePreferences {
+    static let shared = IPodAppearancePreferences()
+
+    private let defaults = UserDefaults.standard
+    private let tintIdKey = "ipod_tint_id"
+    private let tintIsCustomKey = "ipod_tint_is_custom"
+    private let tintRKey = "ipod_tint_r"
+    private let tintGKey = "ipod_tint_g"
+    private let tintBKey = "ipod_tint_b"
+    private let tintHueKey = "ipod_tint_h"
+    private let tintSatKey = "ipod_tint_s"
+    private let tintBriKey = "ipod_tint_bri"
+    private let clickSoundKey = "ipod_click_sound_enabled"
+    private let hapticsKey = "ipod_haptics_enabled"
+
+    private(set) var tintId: String
+    private(set) var customHue: CGFloat
+    private(set) var customSaturation: CGFloat
+    private(set) var customBrightness: CGFloat
+    var isClickSoundEnabled: Bool {
+        didSet {
+            defaults.set(isClickSoundEnabled, forKey: clickSoundKey)
+        }
+    }
+    var isHapticsEnabled: Bool {
+        didSet {
+            defaults.set(isHapticsEnabled, forKey: hapticsKey)
+        }
+    }
+
+    private init() {
+        tintId = defaults.string(forKey: tintIdKey) ?? "follow_theme"
+        if defaults.object(forKey: tintHueKey) != nil {
+            customHue = min(max(CGFloat(defaults.double(forKey: tintHueKey)), 0.0), 1.0)
+            customSaturation = min(max(CGFloat(defaults.double(forKey: tintSatKey)), 0.0), 1.0)
+            customBrightness = min(max(CGFloat(defaults.double(forKey: tintBriKey)), 0.15), 1.0)
+        } else {
+            customHue = 0.60
+            customSaturation = 0.74
+            customBrightness = 0.92
+        }
+        isClickSoundEnabled = (defaults.object(forKey: clickSoundKey) as? Bool) ?? true
+        isHapticsEnabled = (defaults.object(forKey: hapticsKey) as? Bool) ?? true
+    }
+
+    var isCustomTintActive: Bool {
+        return tintId != "follow_theme"
+    }
+
+    var tintDisplayName: String {
+        if tintId == "custom" {
+            return "Custom"
+        }
+        if let preset = IPodTintPreset.allPresets.first(where: { $0.id == tintId }) {
+            return preset.name
+        }
+        return "Follow Theme"
+    }
+
+    var customColor: UIColor {
+        return UIColor(hue: customHue, saturation: customSaturation, brightness: customBrightness, alpha: 1.0)
+    }
+
+    func activeRawTintColor(for theme: IPodColorTheme) -> UIColor? {
+        if tintId == "follow_theme" {
+            return nil
+        }
+        if tintId == "custom" {
+            return customColor
+        }
+        if let preset = IPodTintPreset.allPresets.first(where: { $0.id == tintId }), let color = preset.color {
+            return color
+        }
+        return nil
+    }
+
+    func setPreset(id: String) {
+        tintId = id
+        persistTintValues()
+    }
+
+    func setCustomHSB(hue: CGFloat, saturation: CGFloat, brightness: CGFloat) {
+        tintId = "custom"
+        customHue = min(max(hue, 0.0), 1.0)
+        customSaturation = min(max(saturation, 0.0), 1.0)
+        customBrightness = min(max(brightness, 0.15), 1.0)
+        persistTintValues()
+    }
+
+    func persistAllToUserDefaults() {
+        persistTintValues()
+        defaults.set(isClickSoundEnabled, forKey: clickSoundKey)
+        defaults.set(isHapticsEnabled, forKey: hapticsKey)
+    }
+
+    private func persistTintValues() {
+        defaults.set(tintId, forKey: tintIdKey)
+        defaults.set(isCustomTintActive, forKey: tintIsCustomKey)
+        defaults.set(Double(customHue), forKey: tintHueKey)
+        defaults.set(Double(customSaturation), forKey: tintSatKey)
+        defaults.set(Double(customBrightness), forKey: tintBriKey)
+
+        let exportColor: UIColor
+        if tintId == "custom" {
+            exportColor = customColor
+        } else if let preset = IPodTintPreset.allPresets.first(where: { $0.id == tintId }), let c = preset.color {
+            exportColor = c
+        } else {
+            exportColor = UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0)
+        }
+        let rgb = Self.rgbComponents(of: exportColor)
+        defaults.set(Double(rgb.r), forKey: tintRKey)
+        defaults.set(Double(rgb.g), forKey: tintGKey)
+        defaults.set(Double(rgb.b), forKey: tintBKey)
+    }
+
+    func resolvedColors(for theme: IPodColorTheme) -> (top: UIColor, bottom: UIColor) {
+        guard let raw = activeRawTintColor(for: theme) else {
+            return theme.defaultHighlightColors
+        }
+        let hsb = Self.hsbComponents(of: raw)
+        let topHue = hsb.h
+        var topSat = hsb.s
+        var topBri = hsb.b
+
+        // Keep pale or bright tints crisp and legible on light LCD themes (Sandstone / Glacier)
+        if theme != .obsidian {
+            if topSat < 0.20 {
+                topBri = min(topBri, 0.52)
+            } else if topBri > 0.80 {
+                topBri = min(topBri, 0.76)
+            }
+            if topHue > 0.11 && topHue < 0.22 && topBri > 0.72 {
+                topBri = 0.68
+                topSat = max(topSat, 0.78)
+            }
+        }
+
+        let topColor = UIColor(hue: topHue, saturation: topSat, brightness: topBri, alpha: 1.0)
+        let bottomSat = (topSat < 0.05) ? topSat : min(1.0, topSat * 1.12)
+        let bottomBri = max(0.14, topBri * 0.76)
+        let bottomColor = UIColor(hue: topHue, saturation: bottomSat, brightness: bottomBri, alpha: 1.0)
+        return (topColor, bottomColor)
+    }
+
+    static func rgbComponents(of color: UIColor) -> (r: CGFloat, g: CGFloat, b: CGFloat) {
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 1
+        if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            return (min(max(r, 0), 1), min(max(g, 0), 1), min(max(b, 0), 1))
+        }
+        if let converted = color.cgColor.converted(to: CGColorSpaceCreateDeviceRGB(), intent: .defaultIntent, options: nil),
+           let comps = converted.components, comps.count >= 3 {
+            return (min(max(comps[0], 0), 1), min(max(comps[1], 0), 1), min(max(comps[2], 0), 1))
+        }
+        return (0.25, 0.52, 0.92)
+    }
+
+    static func hsbComponents(of color: UIColor) -> (h: CGFloat, s: CGFloat, b: CGFloat) {
+        var h: CGFloat = 0
+        var s: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 1
+        if color.getHue(&h, saturation: &s, brightness: &b, alpha: &a) {
+            return (h, s, b)
+        }
+        let rgb = rgbComponents(of: color)
+        let maxC = max(rgb.r, max(rgb.g, rgb.b))
+        let minC = min(rgb.r, min(rgb.g, rgb.b))
+        let delta = maxC - minC
+        var hue: CGFloat = 0
+        if delta > 0.0001 {
+            if maxC == rgb.r {
+                hue = ((rgb.g - rgb.b) / delta).truncatingRemainder(dividingBy: 6)
+            } else if maxC == rgb.g {
+                hue = ((rgb.b - rgb.r) / delta) + 2
+            } else {
+                hue = ((rgb.r - rgb.g) / delta) + 4
+            }
+            hue /= 6.0
+            if hue < 0 { hue += 1.0 }
+        }
+        let sat = maxC > 0.0001 ? (delta / maxC) : 0
+        return (hue, sat, maxC)
+    }
+
+    static func isLightColor(_ color: UIColor) -> Bool {
+        let rgb = rgbComponents(of: color)
+        let luminance = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b
+        return luminance > 0.68
+    }
+
+    static func contrastText(on color: UIColor) -> UIColor {
+        return isLightColor(color) ? UIColor(white: 0.10, alpha: 1.0) : .white
+    }
+
+    func triggerHapticIfEnabled(style: UIImpactFeedbackGenerator.FeedbackStyle = .medium) {
+        guard isHapticsEnabled else { return }
+        let haptic = UIImpactFeedbackGenerator(style: style)
+        haptic.impactOccurred()
+    }
+}
+
 enum IPodColorTheme: CaseIterable {
     case obsidian
     case sandstone
@@ -69,20 +297,48 @@ enum IPodColorTheme: CaseIterable {
         }
     }
 
-    var highlightTop: UIColor {
+    var defaultHighlightColors: (top: UIColor, bottom: UIColor) {
         switch self {
-        case .obsidian:  return UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0)
-        case .sandstone: return UIColor(red: 0.62, green: 0.42, blue: 0.22, alpha: 1.0)
-        case .glacier:   return UIColor(red: 0.24, green: 0.56, blue: 0.94, alpha: 1.0)
+        case .obsidian:
+            return (
+                UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0),
+                UIColor(red: 0.14, green: 0.36, blue: 0.74, alpha: 1.0)
+            )
+        case .sandstone:
+            return (
+                UIColor(red: 0.62, green: 0.42, blue: 0.22, alpha: 1.0),
+                UIColor(red: 0.44, green: 0.28, blue: 0.13, alpha: 1.0)
+            )
+        case .glacier:
+            return (
+                UIColor(red: 0.24, green: 0.56, blue: 0.94, alpha: 1.0),
+                UIColor(red: 0.11, green: 0.38, blue: 0.80, alpha: 1.0)
+            )
         }
     }
 
+    var highlightTop: UIColor {
+        return IPodAppearancePreferences.shared.resolvedColors(for: self).top
+    }
+
     var highlightBottom: UIColor {
-        switch self {
-        case .obsidian:  return UIColor(red: 0.14, green: 0.36, blue: 0.74, alpha: 1.0)
-        case .sandstone: return UIColor(red: 0.44, green: 0.28, blue: 0.13, alpha: 1.0)
-        case .glacier:   return UIColor(red: 0.11, green: 0.38, blue: 0.80, alpha: 1.0)
-        }
+        return IPodAppearancePreferences.shared.resolvedColors(for: self).bottom
+    }
+
+    var onHighlightTextColor: UIColor {
+        return IPodAppearancePreferences.contrastText(on: highlightTop)
+    }
+
+    var usesWhiteObsidianDefaultAccent: Bool {
+        return self == .obsidian && !IPodAppearancePreferences.shared.isCustomTintActive
+    }
+
+    var activeAccentColor: UIColor {
+        return usesWhiteObsidianDefaultAccent ? .white : highlightTop
+    }
+
+    var activeDeepAccentColor: UIColor {
+        return usesWhiteObsidianDefaultAccent ? .white : highlightBottom
     }
 }
 
@@ -91,12 +347,20 @@ struct IPodMenuRow {
     let hasSubmenu: Bool
     let valueBadge: String?
     let isPositiveToggle: Bool?
+    let badgeDotColor: UIColor?
 
-    init(title: String, hasSubmenu: Bool, valueBadge: String? = nil, isPositiveToggle: Bool? = nil) {
+    init(
+        title: String,
+        hasSubmenu: Bool,
+        valueBadge: String? = nil,
+        isPositiveToggle: Bool? = nil,
+        badgeDotColor: UIColor? = nil
+    ) {
         self.title = title
         self.hasSubmenu = hasSubmenu
         self.valueBadge = valueBadge
         self.isPositiveToggle = isPositiveToggle
+        self.badgeDotColor = badgeDotColor
     }
 }
 
@@ -106,8 +370,11 @@ class IPodMenuCell: UITableViewCell {
     let titleLabel = UILabel()
     let arrowLabel = UILabel()
     private let badgeContainer = UIView()
+    private let badgeDotView = UIView()
     private let badgeLabel = UILabel()
     private var badgeWidthConstraint: NSLayoutConstraint!
+    private var badgeLabelLeadingNoDot: NSLayoutConstraint!
+    private var badgeLabelLeadingWithDot: NSLayoutConstraint!
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -138,12 +405,20 @@ class IPodMenuCell: UITableViewCell {
         badgeContainer.translatesAutoresizingMaskIntoConstraints = false
         cardBackground.addSubview(badgeContainer)
 
+        badgeDotView.layer.cornerRadius = 4.5
+        badgeDotView.layer.borderWidth = 0.8
+        badgeDotView.isHidden = true
+        badgeDotView.translatesAutoresizingMaskIntoConstraints = false
+        badgeContainer.addSubview(badgeDotView)
+
         badgeLabel.font = UIFont.systemFont(ofSize: 11, weight: .bold)
         badgeLabel.textAlignment = .center
         badgeLabel.translatesAutoresizingMaskIntoConstraints = false
         badgeContainer.addSubview(badgeLabel)
 
         badgeWidthConstraint = badgeContainer.widthAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        badgeLabelLeadingNoDot = badgeLabel.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 8)
+        badgeLabelLeadingWithDot = badgeLabel.leadingAnchor.constraint(equalTo: badgeDotView.trailingAnchor, constant: 5)
 
         NSLayoutConstraint.activate([
             cardBackground.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
@@ -164,7 +439,12 @@ class IPodMenuCell: UITableViewCell {
             badgeContainer.heightAnchor.constraint(equalToConstant: 20),
             badgeWidthConstraint,
 
-            badgeLabel.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 8),
+            badgeDotView.leadingAnchor.constraint(equalTo: badgeContainer.leadingAnchor, constant: 7),
+            badgeDotView.centerYAnchor.constraint(equalTo: badgeContainer.centerYAnchor),
+            badgeDotView.widthAnchor.constraint(equalToConstant: 9),
+            badgeDotView.heightAnchor.constraint(equalToConstant: 9),
+
+            badgeLabelLeadingNoDot,
             badgeLabel.trailingAnchor.constraint(equalTo: badgeContainer.trailingAnchor, constant: -8),
             badgeLabel.centerYAnchor.constraint(equalTo: badgeContainer.centerYAnchor)
         ])
@@ -188,6 +468,17 @@ class IPodMenuCell: UITableViewCell {
         badgeLabel.text = row.valueBadge
         arrowLabel.isHidden = !row.hasSubmenu || hasBadge
 
+        if let dotColor = row.badgeDotColor, hasBadge {
+            badgeDotView.isHidden = false
+            badgeDotView.backgroundColor = dotColor
+            badgeLabelLeadingNoDot.isActive = false
+            badgeLabelLeadingWithDot.isActive = true
+        } else {
+            badgeDotView.isHidden = true
+            badgeLabelLeadingWithDot.isActive = false
+            badgeLabelLeadingNoDot.isActive = true
+        }
+
         if isModernSettings {
             cardBackground.backgroundColor = theme == .obsidian
                 ? UIColor(white: 1.0, alpha: 0.06)
@@ -196,19 +487,25 @@ class IPodMenuCell: UITableViewCell {
             cardBackground.backgroundColor = .clear
         }
 
+        let onHighlightFg = theme.onHighlightTextColor
+        let isLightHighlight = IPodAppearancePreferences.isLightColor(theme.highlightTop)
+
         if isSelected {
             highlightGradient.isHidden = false
-            titleLabel.textColor = .white
-            arrowLabel.textColor = .white
+            titleLabel.textColor = onHighlightFg
+            arrowLabel.textColor = onHighlightFg
+            let selectedPillBg = isLightHighlight ? UIColor(white: 0.10, alpha: 0.88) : UIColor(white: 1.0, alpha: 0.94)
+            let selectedPillFg = isLightHighlight ? UIColor.white : theme.highlightBottom
             if let isOn = row.isPositiveToggle {
                 badgeContainer.backgroundColor = isOn
-                    ? UIColor(white: 1.0, alpha: 0.94)
-                    : UIColor(white: 0.0, alpha: 0.28)
-                badgeLabel.textColor = isOn ? theme.highlightBottom : UIColor(white: 1.0, alpha: 0.85)
+                    ? selectedPillBg
+                    : UIColor(white: isLightHighlight ? 0.10 : 0.0, alpha: isLightHighlight ? 0.22 : 0.28)
+                badgeLabel.textColor = isOn ? selectedPillFg : onHighlightFg.withAlphaComponent(0.88)
             } else {
-                badgeContainer.backgroundColor = UIColor(white: 1.0, alpha: 0.94)
-                badgeLabel.textColor = theme.highlightBottom
+                badgeContainer.backgroundColor = selectedPillBg
+                badgeLabel.textColor = selectedPillFg
             }
+            badgeDotView.layer.borderColor = (isLightHighlight ? UIColor(white: 1.0, alpha: 0.35) : UIColor(white: 0.0, alpha: 0.25)).cgColor
         } else {
             highlightGradient.isHidden = true
             titleLabel.textColor = theme.primaryText
@@ -221,11 +518,12 @@ class IPodMenuCell: UITableViewCell {
                 case .glacier:   offBg = UIColor(white: 0.0, alpha: 0.09)
                 }
                 badgeContainer.backgroundColor = isOn ? theme.highlightTop : offBg
-                badgeLabel.textColor = isOn ? .white : theme.secondaryText
+                badgeLabel.textColor = isOn ? onHighlightFg : theme.secondaryText
             } else {
                 badgeContainer.backgroundColor = theme.highlightTop
-                badgeLabel.textColor = .white
+                badgeLabel.textColor = onHighlightFg
             }
+            badgeDotView.layer.borderColor = (isLightHighlight ? UIColor(white: 0.0, alpha: 0.28) : UIColor(white: 1.0, alpha: 0.40)).cgColor
         }
 
         setNeedsLayout()
@@ -770,7 +1068,7 @@ final class IPodDownloadStatusButton: UIControl {
         case .downloading(let progress):
             iconImageView.isHidden = true
             progressRing.isHidden = false
-            let ringColor = currentTheme == .obsidian ? UIColor.white : currentTheme.highlightTop
+            let ringColor = currentTheme.activeAccentColor
             progressRing.setColor(ringColor)
             progressRing.setProgress(CGFloat(progress))
 
@@ -779,7 +1077,7 @@ final class IPodDownloadStatusButton: UIControl {
             progressRing.setProgress(0.0)
             iconImageView.isHidden = false
             iconImageView.image = makeDownloadedCheckIcon()
-            iconImageView.tintColor = currentTheme.highlightTop
+            iconImageView.tintColor = currentTheme.activeAccentColor
         }
     }
 
@@ -1320,21 +1618,25 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
 
                 let activeBg: UIColor
                 let restingIconColor: UIColor
+                let focusedFgColor: UIColor
                 switch action.style {
                 case .destructive:
                     activeBg = destructiveRed
                     restingIconColor = destructiveRed
+                    focusedFgColor = .white
                 case .primary:
                     activeBg = currentTheme.highlightTop
                     restingIconColor = currentTheme.highlightTop
+                    focusedFgColor = currentTheme.onHighlightTextColor
                 case .cancel:
                     activeBg = currentTheme.highlightTop.withAlphaComponent(0.85)
                     restingIconColor = currentTheme.primaryText
+                    focusedFgColor = currentTheme.onHighlightTextColor
                 }
 
                 btn.backgroundColor = isFocused ? activeBg : neutralBg
-                let fgColor: UIColor = isFocused ? .white : restingIconColor
-                let txtColor: UIColor = isFocused ? .white : (action.style == .destructive ? destructiveRed : currentTheme.primaryText)
+                let fgColor: UIColor = isFocused ? focusedFgColor : restingIconColor
+                let txtColor: UIColor = isFocused ? focusedFgColor : (action.style == .destructive ? destructiveRed : currentTheme.primaryText)
                 tileIconViews[idx].tintColor = fgColor
                 tileTitleLabels[idx].textColor = txtColor
                 tileTitleLabels[idx].font = UIFont.systemFont(ofSize: 12.0, weight: isFocused ? .bold : .semibold)
@@ -1364,7 +1666,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
                 btn.setTitleColor(currentTheme.primaryText, for: .normal)
             case .primary:
                 btn.backgroundColor = currentTheme.highlightTop
-                btn.setTitleColor(.white, for: .normal)
+                btn.setTitleColor(currentTheme.onHighlightTextColor, for: .normal)
             case .destructive:
                 btn.backgroundColor = destructiveRed
                 btn.setTitleColor(.white, for: .normal)
@@ -1397,6 +1699,11 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             focusedActionIndex = next
             styleActionButtons()
         }
+    }
+
+    func stepHorizontally(by steps: Int) {
+        guard !hasListPicker, !actions.isEmpty else { return }
+        moveSelection(by: steps)
     }
 
     func triggerFocusedAction() {
@@ -1508,7 +1815,7 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
         cell.textLabel?.text = listItems[indexPath.row]
         if indexPath.row == selectedListIndex {
             cell.backgroundColor = currentTheme.highlightTop
-            cell.textLabel?.textColor = .white
+            cell.textLabel?.textColor = currentTheme.onHighlightTextColor
         } else {
             cell.backgroundColor = .clear
             cell.textLabel?.textColor = currentTheme.primaryText
@@ -2027,7 +2334,7 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
     }
 
     private func updateSelectionFocusUI(scrollToColor: Bool, reloadAll: Bool = false) {
-        let focusRingColor: UIColor = (currentTheme == .obsidian) ? .white : currentTheme.highlightBottom
+        let focusRingColor: UIColor = currentTheme.usesWhiteObsidianDefaultAccent ? .white : currentTheme.highlightBottom
         if focusTarget == .artwork {
             previewArtworkView.layer.borderWidth = 2.4
             previewArtworkView.layer.borderColor = focusRingColor.cgColor
@@ -2137,7 +2444,7 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
 
     func collectionView(_ collectionView: UICollectionView, cellForItemAt indexPath: IndexPath) -> UICollectionViewCell {
         let cell = collectionView.dequeueReusableCell(withReuseIdentifier: "SwatchCell", for: indexPath) as! IPodColorSwatchCell
-        let ringColor: UIColor = (currentTheme == .obsidian) ? .white : currentTheme.highlightBottom
+        let ringColor: UIColor = currentTheme.usesWhiteObsidianDefaultAccent ? .white : currentTheme.highlightBottom
         cell.configure(
             preset: presets[indexPath.item],
             isFocused: focusTarget == .color(indexPath.item),
@@ -2152,6 +2459,810 @@ final class IPodPlaylistCoverModalView: UIView, UICollectionViewDataSource, UICo
         focusTarget = .color(indexPath.item)
         updateSelectionFocusUI(scrollToColor: false)
         onSelectColor?(presets[selectedColorIndex])
+    }
+}
+
+private final class IPodTintPresetRowCell: UITableViewCell {
+    private let rowCard = UIView()
+    private let dotView = UIView()
+    private let titleLabel = UILabel()
+    private let trailingBadgeLabel = UILabel()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        selectionStyle = .none
+        backgroundColor = .clear
+
+        rowCard.layer.cornerRadius = 6
+        rowCard.translatesAutoresizingMaskIntoConstraints = false
+        contentView.addSubview(rowCard)
+
+        dotView.layer.cornerRadius = 6
+        dotView.layer.borderWidth = 0.9
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        rowCard.addSubview(dotView)
+
+        titleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        rowCard.addSubview(titleLabel)
+
+        trailingBadgeLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .bold)
+        trailingBadgeLabel.textAlignment = .right
+        trailingBadgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        rowCard.addSubview(trailingBadgeLabel)
+
+        NSLayoutConstraint.activate([
+            rowCard.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 1.5),
+            rowCard.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -1.5),
+            rowCard.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 4),
+            rowCard.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
+
+            dotView.leadingAnchor.constraint(equalTo: rowCard.leadingAnchor, constant: 8),
+            dotView.centerYAnchor.constraint(equalTo: rowCard.centerYAnchor),
+            dotView.widthAnchor.constraint(equalToConstant: 12),
+            dotView.heightAnchor.constraint(equalToConstant: 12),
+
+            titleLabel.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 8),
+            titleLabel.centerYAnchor.constraint(equalTo: rowCard.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingBadgeLabel.leadingAnchor, constant: -6),
+
+            trailingBadgeLabel.trailingAnchor.constraint(equalTo: rowCard.trailingAnchor, constant: -8),
+            trailingBadgeLabel.centerYAnchor.constraint(equalTo: rowCard.centerYAnchor),
+            trailingBadgeLabel.widthAnchor.constraint(equalToConstant: 18)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(
+        name: String,
+        dotColor: UIColor,
+        isFocused: Bool,
+        isActiveSaved: Bool,
+        isSubmenuRow: Bool,
+        theme: IPodColorTheme
+    ) {
+        titleLabel.text = name
+        dotView.backgroundColor = dotColor
+        if isFocused {
+            rowCard.backgroundColor = theme.highlightTop
+            let fg = theme.onHighlightTextColor
+            titleLabel.textColor = fg
+            trailingBadgeLabel.textColor = fg
+            dotView.layer.borderColor = fg.withAlphaComponent(0.65).cgColor
+        } else {
+            rowCard.backgroundColor = .clear
+            titleLabel.textColor = theme.primaryText
+            trailingBadgeLabel.textColor = isActiveSaved ? (theme.usesWhiteObsidianDefaultAccent ? .white : theme.highlightTop) : theme.secondaryText
+            dotView.layer.borderColor = (theme == .obsidian ? UIColor(white: 1.0, alpha: 0.35) : UIColor(white: 0.0, alpha: 0.25)).cgColor
+        }
+        if isSubmenuRow {
+            trailingBadgeLabel.text = isActiveSaved ? "✓" : "›"
+        } else {
+            trailingBadgeLabel.text = isActiveSaved ? "✓" : ""
+        }
+    }
+}
+
+private final class IPodHSBSliderRowView: UIView {
+    private let nameLabel = UILabel()
+    private let valueLabel = UILabel()
+    private let trackView = UIView()
+    private let trackGradient = CAGradientLayer()
+    private let knobView = UIView()
+    private var knobLeadingConstraint: NSLayoutConstraint!
+    private var currentValue: CGFloat = 0.5
+
+    var onInteractiveValueChanged: ((CGFloat) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = 7
+        layer.borderWidth = 1.0
+
+        nameLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .bold)
+        nameLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(nameLabel)
+
+        valueLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .bold)
+        valueLabel.textAlignment = .right
+        valueLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(valueLabel)
+
+        trackView.layer.cornerRadius = 4
+        trackView.clipsToBounds = true
+        trackView.isUserInteractionEnabled = false
+        trackView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(trackView)
+
+        trackGradient.startPoint = CGPoint(x: 0.0, y: 0.5)
+        trackGradient.endPoint = CGPoint(x: 1.0, y: 0.5)
+        trackView.layer.addSublayer(trackGradient)
+
+        knobView.layer.cornerRadius = 6
+        knobView.layer.borderWidth = 1.6
+        knobView.layer.shadowColor = UIColor.black.cgColor
+        knobView.layer.shadowOpacity = 0.30
+        knobView.layer.shadowRadius = 2
+        knobView.layer.shadowOffset = CGSize(width: 0, height: 1)
+        knobView.isUserInteractionEnabled = false
+        knobView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(knobView)
+
+        knobLeadingConstraint = knobView.centerXAnchor.constraint(equalTo: trackView.leadingAnchor, constant: 0)
+
+        NSLayoutConstraint.activate([
+            nameLabel.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+            nameLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+
+            valueLabel.centerYAnchor.constraint(equalTo: nameLabel.centerYAnchor),
+            valueLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+
+            trackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            trackView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            trackView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+            trackView.heightAnchor.constraint(equalToConstant: 8),
+
+            knobView.centerYAnchor.constraint(equalTo: trackView.centerYAnchor),
+            knobView.widthAnchor.constraint(equalToConstant: 12),
+            knobView.heightAnchor.constraint(equalToConstant: 12),
+            knobLeadingConstraint
+        ])
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleTouchGesture(_:)))
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleTouchGesture(_:)))
+        addGestureRecognizer(pan)
+        addGestureRecognizer(tap)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        trackGradient.frame = trackView.bounds
+        knobLeadingConstraint.constant = trackView.bounds.width * currentValue
+        CATransaction.commit()
+    }
+
+    @objc private func handleTouchGesture(_ gesture: UIGestureRecognizer) {
+        let trackW = max(1.0, trackView.bounds.width)
+        let x = gesture.location(in: trackView).x
+        let val = min(max(x / trackW, 0.0), 1.0)
+        currentValue = val
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        knobLeadingConstraint.constant = trackView.bounds.width * currentValue
+        CATransaction.commit()
+        onInteractiveValueChanged?(val)
+    }
+
+    func configure(
+        title: String,
+        valueText: String,
+        normalizedValue: CGFloat,
+        gradientColors: [UIColor],
+        knobColor: UIColor,
+        isFocused: Bool,
+        isEditing: Bool,
+        theme: IPodColorTheme
+    ) {
+        nameLabel.text = title
+        valueLabel.text = valueText
+        currentValue = min(max(normalizedValue, 0.0), 1.0)
+        trackGradient.colors = gradientColors.map { $0.cgColor }
+        knobView.backgroundColor = knobColor
+
+        if isEditing {
+            backgroundColor = theme.highlightTop.withAlphaComponent(theme == .obsidian ? 0.24 : 0.16)
+            layer.borderColor = (theme.usesWhiteObsidianDefaultAccent ? UIColor.white : theme.highlightTop).cgColor
+            layer.borderWidth = 1.6
+            nameLabel.textColor = theme.primaryText
+            valueLabel.textColor = theme.usesWhiteObsidianDefaultAccent ? .white : theme.highlightTop
+            knobView.layer.borderColor = UIColor.white.cgColor
+            knobView.transform = CGAffineTransform(scaleX: 1.15, y: 1.15)
+        } else if isFocused {
+            backgroundColor = (theme == .obsidian ? UIColor(white: 1.0, alpha: 0.10) : UIColor(white: 0.0, alpha: 0.07))
+            layer.borderColor = theme.highlightTop.withAlphaComponent(0.75).cgColor
+            layer.borderWidth = 1.2
+            nameLabel.textColor = theme.primaryText
+            valueLabel.textColor = theme.primaryText
+            knobView.layer.borderColor = UIColor.white.cgColor
+            knobView.transform = .identity
+        } else {
+            backgroundColor = (theme == .obsidian ? UIColor(white: 1.0, alpha: 0.04) : UIColor(white: 0.0, alpha: 0.03))
+            layer.borderColor = UIColor(white: theme == .obsidian ? 1.0 : 0.0, alpha: 0.10).cgColor
+            layer.borderWidth = 0.8
+            nameLabel.textColor = theme.secondaryText
+            valueLabel.textColor = theme.secondaryText
+            knobView.layer.borderColor = UIColor(white: 1.0, alpha: 0.88).cgColor
+            knobView.transform = .identity
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        knobLeadingConstraint.constant = trackView.bounds.width * currentValue
+        CATransaction.commit()
+    }
+}
+
+final class IPodTintPickerModalView: UIView, UITableViewDataSource, UITableViewDelegate {
+    private enum Mode {
+        case presets
+        case customHSB
+    }
+
+    private let cardView = UIView()
+    private let rootStack = UIStackView()
+    private let headerRow = UIView()
+    private let titleLabel = UILabel()
+    private let previewPill = UIView()
+    private let previewDot = UIView()
+    private let previewLabel = UILabel()
+
+    private let presetsTableView = UITableView()
+
+    private let customContainer = UIStackView()
+    private let hueSliderRow = IPodHSBSliderRowView()
+    private let satSliderRow = IPodHSBSliderRowView()
+    private let briSliderRow = IPodHSBSliderRowView()
+    private let customActionsRow = UIStackView()
+    private let backButton = UIButton(type: .system)
+    private let applyButton = UIButton(type: .system)
+
+    private var presets: [IPodTintPreset] = IPodTintPreset.allPresets
+    private var currentTheme: IPodColorTheme = .obsidian
+    private var mode: Mode = .presets
+    private var presetFocusIndex: Int = 0
+    private var customFocusRow: Int = 0 // 0=Hue, 1=Sat, 2=Bri, 3=Apply, 4=Back
+    private var isEditingCustomSlider: Bool = false
+
+    private var draftHue: CGFloat = 0.60
+    private var draftSaturation: CGFloat = 0.74
+    private var draftBrightness: CGFloat = 0.92
+    private var initialSavedTintId: String = "follow_theme"
+    private var initialSavedH: CGFloat = 0.60
+    private var initialSavedS: CGFloat = 0.74
+    private var initialSavedB: CGFloat = 0.92
+
+    private var onSelectPresetHandler: ((String) -> Void)?
+    private var onPreviewCustomHandler: ((CGFloat, CGFloat, CGFloat) -> Void)?
+    private var onCommitCustomHandler: ((CGFloat, CGFloat, CGFloat) -> Void)?
+    private var onRestorePreviewHandler: ((String, CGFloat, CGFloat, CGFloat) -> Void)?
+    private var onCancelHandler: (() -> Void)?
+    private var modalToken: Int = 0
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true
+        alpha = 0.0
+        setupUI()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func setupUI() {
+        cardView.layer.cornerRadius = 11
+        cardView.layer.borderWidth = 1.0
+        cardView.layer.shadowColor = UIColor.black.cgColor
+        cardView.layer.shadowOpacity = 0.34
+        cardView.layer.shadowRadius = 14
+        cardView.layer.shadowOffset = CGSize(width: 0, height: 6)
+        cardView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(cardView)
+
+        rootStack.axis = .vertical
+        rootStack.spacing = 7
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(rootStack)
+
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.heightAnchor.constraint(equalToConstant: 22).isActive = true
+
+        titleLabel.text = "Tint Color"
+        titleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .bold)
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(titleLabel)
+
+        previewPill.layer.cornerRadius = 9
+        previewPill.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.addSubview(previewPill)
+
+        previewDot.layer.cornerRadius = 4.5
+        previewDot.layer.borderWidth = 0.8
+        previewDot.translatesAutoresizingMaskIntoConstraints = false
+        previewPill.addSubview(previewDot)
+
+        previewLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10.0, weight: .bold)
+        previewLabel.translatesAutoresizingMaskIntoConstraints = false
+        previewPill.addSubview(previewLabel)
+
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: headerRow.leadingAnchor, constant: 2),
+            titleLabel.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+
+            previewPill.trailingAnchor.constraint(equalTo: headerRow.trailingAnchor, constant: -2),
+            previewPill.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+            previewPill.heightAnchor.constraint(equalToConstant: 18),
+            previewPill.leadingAnchor.constraint(greaterThanOrEqualTo: titleLabel.trailingAnchor, constant: 6),
+
+            previewDot.leadingAnchor.constraint(equalTo: previewPill.leadingAnchor, constant: 6),
+            previewDot.centerYAnchor.constraint(equalTo: previewPill.centerYAnchor),
+            previewDot.widthAnchor.constraint(equalToConstant: 9),
+            previewDot.heightAnchor.constraint(equalToConstant: 9),
+
+            previewLabel.leadingAnchor.constraint(equalTo: previewDot.trailingAnchor, constant: 5),
+            previewLabel.trailingAnchor.constraint(equalTo: previewPill.trailingAnchor, constant: -7),
+            previewLabel.centerYAnchor.constraint(equalTo: previewPill.centerYAnchor)
+        ])
+        rootStack.addArrangedSubview(headerRow)
+
+        presetsTableView.dataSource = self
+        presetsTableView.delegate = self
+        presetsTableView.register(IPodTintPresetRowCell.self, forCellReuseIdentifier: "TintPresetCell")
+        presetsTableView.rowHeight = 27
+        presetsTableView.separatorStyle = .none
+        presetsTableView.layer.cornerRadius = 7
+        presetsTableView.layer.borderWidth = 0.8
+        presetsTableView.showsVerticalScrollIndicator = true
+        presetsTableView.translatesAutoresizingMaskIntoConstraints = false
+        presetsTableView.heightAnchor.constraint(equalToConstant: 135).isActive = true
+        rootStack.addArrangedSubview(presetsTableView)
+
+        customContainer.axis = .vertical
+        customContainer.spacing = 6
+        customContainer.isHidden = true
+        customContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        for slider in [hueSliderRow, satSliderRow, briSliderRow] {
+            slider.translatesAutoresizingMaskIntoConstraints = false
+            slider.heightAnchor.constraint(equalToConstant: 28).isActive = true
+            customContainer.addArrangedSubview(slider)
+        }
+
+        hueSliderRow.onInteractiveValueChanged = { [weak self] val in
+            guard let self = self else { return }
+            self.draftHue = val
+            self.customFocusRow = 0
+            self.isEditingCustomSlider = true
+            self.notifyCustomLivePreview()
+        }
+        satSliderRow.onInteractiveValueChanged = { [weak self] val in
+            guard let self = self else { return }
+            self.draftSaturation = val
+            self.customFocusRow = 1
+            self.isEditingCustomSlider = true
+            self.notifyCustomLivePreview()
+        }
+        briSliderRow.onInteractiveValueChanged = { [weak self] val in
+            guard let self = self else { return }
+            self.draftBrightness = 0.15 + val * 0.85
+            self.customFocusRow = 2
+            self.isEditingCustomSlider = true
+            self.notifyCustomLivePreview()
+        }
+
+        customActionsRow.axis = .horizontal
+        customActionsRow.distribution = .fillEqually
+        customActionsRow.spacing = 7
+        customActionsRow.translatesAutoresizingMaskIntoConstraints = false
+        customActionsRow.heightAnchor.constraint(equalToConstant: 26).isActive = true
+
+        backButton.setTitle("Back", for: .normal)
+        backButton.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        backButton.layer.cornerRadius = 7
+        backButton.addTarget(self, action: #selector(didTapBackButton), for: .touchUpInside)
+
+        applyButton.setTitle("Apply Color", for: .normal)
+        applyButton.titleLabel?.font = UIFont.systemFont(ofSize: 11.5, weight: .bold)
+        applyButton.layer.cornerRadius = 7
+        applyButton.addTarget(self, action: #selector(didTapApplyButton), for: .touchUpInside)
+
+        customActionsRow.addArrangedSubview(backButton)
+        customActionsRow.addArrangedSubview(applyButton)
+        customContainer.addArrangedSubview(customActionsRow)
+        rootStack.addArrangedSubview(customContainer)
+
+        NSLayoutConstraint.activate([
+            cardView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            cardView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            cardView.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 12),
+            cardView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -12),
+            {
+                let c = cardView.widthAnchor.constraint(equalToConstant: 274)
+                c.priority = .defaultHigh
+                return c
+            }(),
+            rootStack.topAnchor.constraint(equalTo: cardView.topAnchor, constant: 10),
+            rootStack.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -10),
+            rootStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 10),
+            rootStack.trailingAnchor.constraint(equalTo: cardView.trailingAnchor, constant: -10)
+        ])
+    }
+
+    func present(
+        theme: IPodColorTheme,
+        onSelectPreset: @escaping (String) -> Void,
+        onPreviewCustom: @escaping (CGFloat, CGFloat, CGFloat) -> Void,
+        onCommitCustom: @escaping (CGFloat, CGFloat, CGFloat) -> Void,
+        onRestorePreview: @escaping (String, CGFloat, CGFloat, CGFloat) -> Void,
+        onCancel: (() -> Void)? = nil
+    ) {
+        currentTheme = theme
+        let prefs = IPodAppearancePreferences.shared
+        initialSavedTintId = prefs.tintId
+        initialSavedH = prefs.customHue
+        initialSavedS = prefs.customSaturation
+        initialSavedB = prefs.customBrightness
+
+        draftHue = prefs.customHue
+        draftSaturation = prefs.customSaturation
+        draftBrightness = prefs.customBrightness
+
+        onSelectPresetHandler = onSelectPreset
+        onPreviewCustomHandler = onPreviewCustom
+        onCommitCustomHandler = onCommitCustom
+        onRestorePreviewHandler = onRestorePreview
+        onCancelHandler = onCancel
+
+        mode = .presets
+        isEditingCustomSlider = false
+        customFocusRow = 0
+        if initialSavedTintId == "custom" {
+            presetFocusIndex = presets.count
+        } else if let idx = presets.firstIndex(where: { $0.id == initialSavedTintId }) {
+            presetFocusIndex = idx
+        } else {
+            presetFocusIndex = 0
+        }
+
+        syncModeVisibility()
+        applyTheme(theme)
+        presetsTableView.reloadData()
+        if (0...presets.count).contains(presetFocusIndex) {
+            presetsTableView.scrollToRow(at: IndexPath(row: presetFocusIndex, section: 0), at: .middle, animated: false)
+        }
+
+        modalToken &+= 1
+        let token = modalToken
+        isHidden = false
+        alpha = 0.0
+        cardView.alpha = 0.0
+        cardView.transform = CGAffineTransform(scaleX: 0.88, y: 0.88).translatedBy(x: 0, y: 8)
+        UIView.animate(
+            withDuration: 0.25,
+            delay: 0,
+            usingSpringWithDamping: 0.86,
+            initialSpringVelocity: 0.18,
+            options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState]
+        ) {
+            guard self.modalToken == token else { return }
+            self.alpha = 1.0
+            self.cardView.alpha = 1.0
+            self.cardView.transform = .identity
+        }
+    }
+
+    func applyTheme(_ theme: IPodColorTheme) {
+        currentTheme = theme
+        backgroundColor = UIColor.black.withAlphaComponent(theme == .obsidian ? 0.56 : 0.34)
+        switch theme {
+        case .obsidian:
+            cardView.backgroundColor = UIColor(red: 0.11, green: 0.11, blue: 0.14, alpha: 0.97)
+            cardView.layer.borderColor = UIColor(white: 1.0, alpha: 0.16).cgColor
+            presetsTableView.backgroundColor = UIColor(white: 1.0, alpha: 0.05)
+            presetsTableView.layer.borderColor = UIColor(white: 1.0, alpha: 0.12).cgColor
+            previewPill.backgroundColor = UIColor(white: 1.0, alpha: 0.10)
+        case .sandstone:
+            cardView.backgroundColor = UIColor(red: 0.98, green: 0.95, blue: 0.88, alpha: 0.98)
+            cardView.layer.borderColor = theme.highlightTop.withAlphaComponent(0.32).cgColor
+            presetsTableView.backgroundColor = UIColor(red: 0.94, green: 0.89, blue: 0.80, alpha: 0.78)
+            presetsTableView.layer.borderColor = theme.highlightTop.withAlphaComponent(0.24).cgColor
+            previewPill.backgroundColor = theme.highlightTop.withAlphaComponent(0.12)
+        case .glacier:
+            cardView.backgroundColor = UIColor(white: 0.99, alpha: 0.98)
+            cardView.layer.borderColor = UIColor(white: 0.0, alpha: 0.12).cgColor
+            presetsTableView.backgroundColor = UIColor(white: 0.95, alpha: 1.0)
+            presetsTableView.layer.borderColor = UIColor(white: 0.0, alpha: 0.10).cgColor
+            previewPill.backgroundColor = UIColor(white: 0.0, alpha: 0.06)
+        }
+        titleLabel.textColor = theme.primaryText
+        previewLabel.textColor = theme.primaryText
+        previewDot.layer.borderColor = (theme == .obsidian ? UIColor(white: 1.0, alpha: 0.40) : UIColor(white: 0.0, alpha: 0.25)).cgColor
+
+        updateHeaderPreview()
+        if mode == .presets {
+            presetsTableView.reloadData()
+        } else {
+            refreshCustomControls()
+        }
+    }
+
+    private func syncModeVisibility() {
+        let isCustom = (mode == .customHSB)
+        presetsTableView.isHidden = isCustom
+        customContainer.isHidden = !isCustom
+        titleLabel.text = isCustom ? "Custom Tint" : "Tint Color"
+        updateHeaderPreview()
+    }
+
+    private func updateHeaderPreview() {
+        if mode == .customHSB {
+            let color = UIColor(hue: draftHue, saturation: draftSaturation, brightness: draftBrightness, alpha: 1.0)
+            previewDot.backgroundColor = color
+            let deg = Int(round(draftHue * 360.0)) % 360
+            let satPct = Int(round(draftSaturation * 100.0))
+            let briPct = Int(round(draftBrightness * 100.0))
+            previewLabel.text = "\(deg)°  \(satPct)%  \(briPct)%"
+        } else {
+            if presetFocusIndex < presets.count {
+                let p = presets[presetFocusIndex]
+                previewDot.backgroundColor = p.color ?? currentTheme.defaultHighlightColors.top
+                previewLabel.text = p.name
+            } else {
+                previewDot.backgroundColor = UIColor(hue: draftHue, saturation: draftSaturation, brightness: draftBrightness, alpha: 1.0)
+                previewLabel.text = "Custom"
+            }
+        }
+    }
+
+    private func refreshCustomControls() {
+        updateHeaderPreview()
+        let activeColor = UIColor(hue: draftHue, saturation: draftSaturation, brightness: draftBrightness, alpha: 1.0)
+
+        let hueSpectrum: [UIColor] = stride(from: 0.0, through: 1.0, by: 1.0 / 6.0).map {
+            UIColor(hue: CGFloat($0), saturation: 0.90, brightness: 0.95, alpha: 1.0)
+        }
+        let hueDeg = Int(round(draftHue * 360.0)) % 360
+        hueSliderRow.configure(
+            title: "Hue",
+            valueText: "\(hueDeg)°",
+            normalizedValue: draftHue,
+            gradientColors: hueSpectrum,
+            knobColor: UIColor(hue: draftHue, saturation: 0.92, brightness: 0.95, alpha: 1.0),
+            isFocused: customFocusRow == 0,
+            isEditing: isEditingCustomSlider && customFocusRow == 0,
+            theme: currentTheme
+        )
+
+        let satStart = UIColor(hue: draftHue, saturation: 0.0, brightness: draftBrightness, alpha: 1.0)
+        let satEnd = UIColor(hue: draftHue, saturation: 1.0, brightness: draftBrightness, alpha: 1.0)
+        satSliderRow.configure(
+            title: "Saturation",
+            valueText: "\(Int(round(draftSaturation * 100.0)))%",
+            normalizedValue: draftSaturation,
+            gradientColors: [satStart, satEnd],
+            knobColor: activeColor,
+            isFocused: customFocusRow == 1,
+            isEditing: isEditingCustomSlider && customFocusRow == 1,
+            theme: currentTheme
+        )
+
+        let briNorm = min(max((draftBrightness - 0.15) / 0.85, 0.0), 1.0)
+        let briStart = UIColor(hue: draftHue, saturation: draftSaturation, brightness: 0.15, alpha: 1.0)
+        let briEnd = UIColor(hue: draftHue, saturation: draftSaturation, brightness: 1.0, alpha: 1.0)
+        briSliderRow.configure(
+            title: "Brightness",
+            valueText: "\(Int(round(draftBrightness * 100.0)))%",
+            normalizedValue: briNorm,
+            gradientColors: [briStart, briEnd],
+            knobColor: activeColor,
+            isFocused: customFocusRow == 2,
+            isEditing: isEditingCustomSlider && customFocusRow == 2,
+            theme: currentTheme
+        )
+
+        let focusRingColor: UIColor = currentTheme.usesWhiteObsidianDefaultAccent ? .white : currentTheme.highlightBottom
+        let neutralBg: UIColor = (currentTheme == .obsidian) ? UIColor(white: 1.0, alpha: 0.16) : UIColor(white: 0.0, alpha: 0.08)
+
+        applyButton.backgroundColor = currentTheme.highlightTop
+        applyButton.setTitleColor(currentTheme.onHighlightTextColor, for: .normal)
+        applyButton.layer.borderColor = (customFocusRow == 3 ? focusRingColor : UIColor.clear).cgColor
+        applyButton.layer.borderWidth = (customFocusRow == 3) ? 1.6 : 0.0
+
+        backButton.backgroundColor = neutralBg
+        backButton.setTitleColor(currentTheme.primaryText, for: .normal)
+        backButton.layer.borderColor = (customFocusRow == 4 ? focusRingColor : UIColor.clear).cgColor
+        backButton.layer.borderWidth = (customFocusRow == 4) ? 1.6 : 0.0
+    }
+
+    private func notifyCustomLivePreview() {
+        onPreviewCustomHandler?(draftHue, draftSaturation, draftBrightness)
+        refreshCustomControls()
+    }
+
+    func moveSelection(by steps: Int) {
+        if mode == .presets {
+            let maxIdx = presets.count
+            let next = min(max(0, presetFocusIndex + steps), maxIdx)
+            if next != presetFocusIndex {
+                presetFocusIndex = next
+                updateHeaderPreview()
+                presetsTableView.reloadData()
+                presetsTableView.scrollToRow(at: IndexPath(row: presetFocusIndex, section: 0), at: .none, animated: true)
+            }
+            return
+        }
+
+        if isEditingCustomSlider {
+            switch customFocusRow {
+            case 0:
+                var nextH = (draftHue + CGFloat(steps) * 0.025).truncatingRemainder(dividingBy: 1.0)
+                if nextH < 0 { nextH += 1.0 }
+                draftHue = nextH
+            case 1:
+                draftSaturation = min(max(draftSaturation + CGFloat(steps) * 0.04, 0.0), 1.0)
+            case 2:
+                draftBrightness = min(max(draftBrightness + CGFloat(steps) * 0.04, 0.15), 1.0)
+            default:
+                break
+            }
+            notifyCustomLivePreview()
+            return
+        }
+
+        let nextRow = min(max(0, customFocusRow + steps), 4)
+        if nextRow != customFocusRow {
+            customFocusRow = nextRow
+            refreshCustomControls()
+        }
+    }
+
+    func triggerSelect() {
+        if mode == .presets {
+            if presetFocusIndex < presets.count {
+                let pickedId = presets[presetFocusIndex].id
+                let cb = onSelectPresetHandler
+                dismiss(animated: true, restorePreview: false) {
+                    cb?(pickedId)
+                }
+            } else {
+                mode = .customHSB
+                customFocusRow = 0
+                isEditingCustomSlider = false
+                syncModeVisibility()
+                notifyCustomLivePreview()
+            }
+            return
+        }
+
+        switch customFocusRow {
+        case 0, 1, 2:
+            isEditingCustomSlider.toggle()
+            refreshCustomControls()
+        case 3:
+            didTapApplyButton()
+        case 4:
+            didTapBackButton()
+        default:
+            break
+        }
+    }
+
+    func stepHorizontally(by steps: Int) {
+        guard mode == .customHSB else { return }
+        if isEditingCustomSlider {
+            moveSelection(by: steps)
+            return
+        }
+        if steps > 0 && customFocusRow == 4 {
+            customFocusRow = 3
+            refreshCustomControls()
+        } else if steps < 0 && customFocusRow == 3 {
+            customFocusRow = 4
+            refreshCustomControls()
+        }
+    }
+
+    func handleMenuPress() {
+        if mode == .customHSB {
+            if isEditingCustomSlider {
+                isEditingCustomSlider = false
+                refreshCustomControls()
+                return
+            }
+            didTapBackButton()
+            return
+        }
+        dismiss(animated: true, restorePreview: true, notifyCancel: true)
+    }
+
+    @objc private func didTapBackButton() {
+        isEditingCustomSlider = false
+        mode = .presets
+        onRestorePreviewHandler?(initialSavedTintId, initialSavedH, initialSavedS, initialSavedB)
+        syncModeVisibility()
+        presetsTableView.reloadData()
+    }
+
+    @objc private func didTapApplyButton() {
+        let h = draftHue
+        let s = draftSaturation
+        let b = draftBrightness
+        let cb = onCommitCustomHandler
+        dismiss(animated: true, restorePreview: false) {
+            cb?(h, s, b)
+        }
+    }
+
+    func dismiss(animated: Bool = true, restorePreview: Bool = true, notifyCancel: Bool = false, completion: (() -> Void)? = nil) {
+        guard !isHidden else {
+            completion?()
+            return
+        }
+        if restorePreview {
+            onRestorePreviewHandler?(initialSavedTintId, initialSavedH, initialSavedS, initialSavedB)
+        }
+        let cancelCb = notifyCancel ? onCancelHandler : nil
+        onSelectPresetHandler = nil
+        onPreviewCustomHandler = nil
+        onCommitCustomHandler = nil
+        onRestorePreviewHandler = nil
+        onCancelHandler = nil
+
+        modalToken &+= 1
+        let token = modalToken
+        cancelCb?()
+
+        let finish = {
+            guard self.modalToken == token else { return }
+            self.isHidden = true
+            self.cardView.transform = .identity
+            completion?()
+        }
+
+        if animated {
+            UIView.animate(
+                withDuration: 0.20,
+                delay: 0,
+                options: [.curveEaseIn, .beginFromCurrentState],
+                animations: {
+                    self.alpha = 0.0
+                    self.cardView.alpha = 0.0
+                    self.cardView.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+                },
+                completion: { _ in finish() }
+            )
+        } else {
+            alpha = 0.0
+            finish()
+        }
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        return presets.count + 1
+    }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: "TintPresetCell", for: indexPath) as! IPodTintPresetRowCell
+        if indexPath.row < presets.count {
+            let p = presets[indexPath.row]
+            cell.configure(
+                name: p.name,
+                dotColor: p.color ?? currentTheme.defaultHighlightColors.top,
+                isFocused: indexPath.row == presetFocusIndex,
+                isActiveSaved: initialSavedTintId == p.id,
+                isSubmenuRow: false,
+                theme: currentTheme
+            )
+        } else {
+            cell.configure(
+                name: "Custom...",
+                dotColor: UIColor(hue: draftHue, saturation: draftSaturation, brightness: draftBrightness, alpha: 1.0),
+                isFocused: indexPath.row == presetFocusIndex,
+                isActiveSaved: initialSavedTintId == "custom",
+                isSubmenuRow: true,
+                theme: currentTheme
+            )
+        }
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        guard (0...presets.count).contains(indexPath.row) else { return }
+        presetFocusIndex = indexPath.row
+        triggerSelect()
     }
 }
 
@@ -2522,6 +3633,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let bootAppleLogoView = UIImageView()
     private let modalView = IPodLCDModalView()
     private let coverModalView = IPodPlaylistCoverModalView()
+    private let tintModalView = IPodTintPickerModalView()
     private var isBootOverlayDismissed = false
     private var menuTransitionToken: Int = 0
     private var trackTransitionToken: Int = 0
@@ -3066,6 +4178,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverModalView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(coverModalView)
 
+        tintModalView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(tintModalView)
+
         statusBannerWidthConstraint = statusBannerContainer.widthAnchor.constraint(equalToConstant: 22)
 
         UIDevice.current.isBatteryMonitoringEnabled = true
@@ -3320,7 +4435,12 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             coverModalView.topAnchor.constraint(equalTo: topAnchor),
             coverModalView.bottomAnchor.constraint(equalTo: bottomAnchor),
             coverModalView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            coverModalView.trailingAnchor.constraint(equalTo: trailingAnchor)
+            coverModalView.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            tintModalView.topAnchor.constraint(equalTo: topAnchor),
+            tintModalView.bottomAnchor.constraint(equalTo: bottomAnchor),
+            tintModalView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            tintModalView.trailingAnchor.constraint(equalTo: trailingAnchor)
         ])
         NSLayoutConstraint.activate(titleNormalConstraints)
     }
@@ -3807,24 +4927,29 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         elapsedLabel.textColor = theme.secondaryText
         remainingLabel.textColor = theme.secondaryText
         progressTrack.backgroundColor = theme == .obsidian ? UIColor(white: 0.28, alpha: 1.0) : UIColor(white: 0.78, alpha: 1.0)
-        progressFill.backgroundColor = theme == .obsidian ? .white : theme.highlightTop
-        progressKnob.backgroundColor = theme == .obsidian ? .white : theme.highlightBottom
+        progressFill.backgroundColor = theme.activeAccentColor
+        progressKnob.backgroundColor = theme.activeDeepAccentColor
         tableView.reloadData()
         coverCollectionView.reloadData()
         downloadStatusButton.applyTheme(theme)
         applyStatusBannerTheme()
         lyricStyledActiveByIndex.removeAll()
-        instrumentalSpinnerView.setColor(theme == .obsidian ? .white : theme.highlightBottom)
+        instrumentalSpinnerView.setColor(theme.activeDeepAccentColor)
         renderLyricSlots(animatedDirection: 0)
 
         bootOverlayView.backgroundColor = theme.screenBackground
         bootAppleLogoView.tintColor = theme.bootAppleLogoColor
         modalView.applyTheme(theme)
         coverModalView.applyTheme(theme)
+        tintModalView.applyTheme(theme)
+    }
+
+    func refreshAppearance() {
+        applyTheme()
     }
 
     var isModalPresented: Bool {
-        return !modalView.isHidden || !coverModalView.isHidden
+        return !modalView.isHidden || !coverModalView.isHidden || !tintModalView.isHidden
     }
 
     func presentLCDTextInputModal(
@@ -3992,6 +5117,25 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         coverModalView.updatePlaylistName(name, artwork: artwork)
     }
 
+    func presentTintPickerModal(
+        onSelectPreset: @escaping (String) -> Void,
+        onPreviewCustom: @escaping (CGFloat, CGFloat, CGFloat) -> Void,
+        onCommitCustom: @escaping (CGFloat, CGFloat, CGFloat) -> Void,
+        onRestorePreview: @escaping (String, CGFloat, CGFloat, CGFloat) -> Void,
+        onCancel: (() -> Void)? = nil
+    ) {
+        dismissBootOverlayImmediatelyIfNeeded()
+        bringSubviewToFront(tintModalView)
+        tintModalView.present(
+            theme: theme,
+            onSelectPreset: onSelectPreset,
+            onPreviewCustom: onPreviewCustom,
+            onCommitCustom: onCommitCustom,
+            onRestorePreview: onRestorePreview,
+            onCancel: onCancel
+        )
+    }
+
     func moveModalSelection(by steps: Int) {
         if !modalView.isHidden {
             modalView.moveSelection(by: steps)
@@ -3999,6 +5143,24 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
         if !coverModalView.isHidden {
             coverModalView.moveSelection(by: steps)
+            return
+        }
+        if !tintModalView.isHidden {
+            tintModalView.moveSelection(by: steps)
+        }
+    }
+
+    func stepModalHorizontally(by steps: Int) {
+        if !modalView.isHidden {
+            modalView.stepHorizontally(by: steps)
+            return
+        }
+        if !coverModalView.isHidden {
+            coverModalView.moveSelection(by: steps)
+            return
+        }
+        if !tintModalView.isHidden {
+            tintModalView.stepHorizontally(by: steps)
         }
     }
 
@@ -4009,6 +5171,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
         if !coverModalView.isHidden {
             coverModalView.triggerSelect()
+            return
+        }
+        if !tintModalView.isHidden {
+            tintModalView.triggerSelect()
         }
     }
 
@@ -4019,6 +5185,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
         if !coverModalView.isHidden {
             coverModalView.dismiss(animated: animated)
+            return
+        }
+        if !tintModalView.isHidden {
+            tintModalView.handleMenuPress()
         }
     }
 
@@ -6776,9 +7946,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
 
         let isSynced = (currentLyrics?.isSynced == true)
-        let litColor = theme == .obsidian ? UIColor.white : theme.highlightBottom
+        let litColor = theme.activeDeepAccentColor
         let dimmedColor = (theme == .obsidian ? UIColor.white : theme.primaryText).withAlphaComponent(0.36)
-        let glowColor = (theme == .obsidian ? UIColor.white : theme.highlightTop).cgColor
+        let glowColor = theme.activeAccentColor.cgColor
         let baseGlow: Float = theme == .obsidian ? 0.80 : 0.48
         let staticColor = isSynced
             ? theme.secondaryText.withAlphaComponent(0.76)
@@ -6871,7 +8041,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
 
         if let spinner = chosenSpinnerState {
-            instrumentalSpinnerView.setColor(theme == .obsidian ? .white : theme.highlightBottom)
+            instrumentalSpinnerView.setColor(theme.activeDeepAccentColor)
             instrumentalSpinnerView.setProgress(spinner.progress)
             instrumentalSpinnerView.center = CGPoint(x: centerX, y: spinner.y)
             instrumentalSpinnerView.transform = CGAffineTransform(scaleX: spinner.scale, y: spinner.scale)

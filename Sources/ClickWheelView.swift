@@ -563,8 +563,7 @@ class ClickWheelView: UIView {
         case .began:
             didTriggerCenterLongPress = true
             guard !isTimerEditingMode else { return }
-            let haptic = UIImpactFeedbackGenerator(style: .medium)
-            haptic.impactOccurred()
+            IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
             playClickSound()
             delegate?.clickWheelDidLongPressSelect()
         case .ended, .cancelled, .failed:
@@ -612,8 +611,7 @@ class ClickWheelView: UIView {
         pendingHoldZone = .none
         didTriggerZoneLongPress = true
         guard !isTimerEditingMode else { return }
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
+        IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
         playClickSound()
         switch firedZone {
         case .menu:
@@ -626,8 +624,7 @@ class ClickWheelView: UIView {
                 guard let self = self, self.isHoldingPlayPauseAfterLock else { return }
                 self.cancelPlayPauseScreenOffTimer()
                 self.isHoldingPlayPauseAfterLock = false
-                let offHaptic = UIImpactFeedbackGenerator(style: .medium)
-                offHaptic.impactOccurred()
+                IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
                 self.playClickSound()
                 self.delegate?.clickWheelDidContinueHoldPlayPauseToScreenOff()
             }
@@ -637,6 +634,7 @@ class ClickWheelView: UIView {
     }
 
     private func playClickSound() {
+        guard IPodAppearancePreferences.shared.isClickSoundEnabled else { return }
         AudioServicesPlaySystemSound(1104)
     }
 

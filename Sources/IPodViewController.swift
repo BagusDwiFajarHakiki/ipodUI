@@ -73,6 +73,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var didAutoEnterAudioOnlyForScreenLock = false
     private var pendingLockScreenAudioOnlyWorkItem: DispatchWorkItem?
     private var screenLockBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var isMusicLibraryLoaded = false
+    private var pendingShuffleAllSongsOnLibraryLoad = false
     private weak static var activeLockPodObserverTarget: IPodViewController?
     private static var hasRegisteredLockPodUnlockObserver = false
 
@@ -141,15 +143,21 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     override func viewDidLoad() {
         super.viewDidLoad()
         launchedFromLockPod = consumeLockPodUnlockLaunchMarker()
+        let shouldQuickShuffleFromLockPod = consumeLockPodShuffleLaunchMarker()
         isAmbientGlowEnabled = UserDefaults.standard.object(forKey: "ipod_ambient_glow_enabled") as? Bool ?? true
+        _ = IPodAppearancePreferences.shared
         screenView.theme = IPodColorTheme.from(storageKey: UserDefaults.standard.string(forKey: "ipod_color_theme"))
-        if launchedFromLockPod {
+        if launchedFromLockPod || shouldQuickShuffleFromLockPod {
             hasStartedLaunchBoot = true
             hasFinishedLaunchBoot = true
             screenView.skipLaunchBootOverlaySynchronously()
         }
+        if shouldQuickShuffleFromLockPod {
+            pendingShuffleAllSongsOnLibraryLoad = true
+        }
         setupBodyAndLayout()
         applyThemeToBodyAndWheel()
+        IPodAppearancePreferences.shared.persistAllToUserDefaults()
         syncAppearanceToLockPod()
         syncLandscapeVideoModeToLockPod(false)
         syncSleepTimerToLockPod(endTimestamp: 0, totalSeconds: 0)
@@ -303,7 +311,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
 
         IPodMusicLibrary.shared.requestAccessAndLoad { [weak self] in
-            guard let self = self, !self.isNowPlayingActive, let top = self.menuStack.last else { return }
+            guard let self = self else { return }
+            self.isMusicLibraryLoaded = true
+            if self.pendingShuffleAllSongsOnLibraryLoad {
+                self.pendingShuffleAllSongsOnLibraryLoad = false
+                self.handleShuffleSongsRequestFromLockPod()
+            }
+            guard !self.isNowPlayingActive, let top = self.menuStack.last else { return }
             switch top.node {
             case .allSongs:
                 let preservedIdx = self.screenView.selectedIndex
@@ -600,9 +614,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         pendingGlowWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
-            let glowColor = self.extractDominantColor(from: reflectionImage) ?? (self.screenView.theme == .obsidian
-                ? UIColor(red: 0.25, green: 0.52, blue: 0.92, alpha: 1.0)
-                : UIColor(red: 0.62, green: 0.42, blue: 0.22, alpha: 1.0))
+            let glowColor = self.extractDominantColor(from: reflectionImage) ?? self.screenView.theme.highlightTop
 
             self.currentGlowColor = glowColor
             UIView.animate(withDuration: 0.36, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
@@ -681,7 +693,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let nextIconName: String? = isLightAppIconActive ? nil : "AppIconLight"
         UIApplication.shared.setAlternateIconName(nextIconName) { [weak self] _ in
             DispatchQueue.main.async {
-                self?.renderTopMenu(restoreIndex: 2)
+                self?.renderTopMenu(restoreIndex: 5)
             }
         }
     }
@@ -1042,6 +1054,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             return ("Songs", songs.map { IPodMenuRow(title: $0.title, hasSubmenu: false) })
 
         case .settings:
+            let prefs = IPodAppearancePreferences.shared
             return ("Settings", [
                 IPodMenuRow(
                     title: "Appearance",
@@ -1049,10 +1062,28 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     valueBadge: screenView.theme.displayName
                 ),
                 IPodMenuRow(
+                    title: "Tint Color",
+                    hasSubmenu: false,
+                    valueBadge: prefs.tintDisplayName,
+                    badgeDotColor: screenView.theme.highlightTop
+                ),
+                IPodMenuRow(
                     title: "Ambient Glow",
                     hasSubmenu: false,
                     valueBadge: isAmbientGlowEnabled ? "ON" : "OFF",
                     isPositiveToggle: isAmbientGlowEnabled
+                ),
+                IPodMenuRow(
+                    title: "Click Sound",
+                    hasSubmenu: false,
+                    valueBadge: prefs.isClickSoundEnabled ? "ON" : "OFF",
+                    isPositiveToggle: prefs.isClickSoundEnabled
+                ),
+                IPodMenuRow(
+                    title: "Haptics",
+                    hasSubmenu: false,
+                    valueBadge: prefs.isHapticsEnabled ? "ON" : "OFF",
+                    isPositiveToggle: prefs.isHapticsEnabled
                 ),
                 IPodMenuRow(
                     title: "App Icon",
@@ -1559,8 +1590,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 }
                 return
             } else {
-                let haptic = UIImpactFeedbackGenerator(style: .medium)
-                haptic.impactOccurred()
+                IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
                 screenView.setNowPlayingArtworkPressed(true, animated: true)
                 handleNowPlayingArtworkDeleteRequest(for: track)
                 return
@@ -1609,8 +1639,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                         let stationTrack = tracks[trackIdx]
                         if activeRadioSearchQuery != nil && !IPodRadioLibrary.shared.isSaved(trackId: stationTrack.id) {
                             if let added = IPodRadioLibrary.shared.toggleSavedStation(forTrackId: stationTrack.id) {
-                                let haptic = UIImpactFeedbackGenerator(style: .medium)
-                                haptic.impactOccurred()
+                                IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
                                 screenView.updateRadioSearchSelection(trackId: stationTrack.id, isSelected: added)
                                 screenView.showStatusBanner(added ? "Added to Radio" : "Removed from Radio")
                             }
@@ -1636,8 +1665,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 return
 
             case .root:
-                let haptic = UIImpactFeedbackGenerator(style: .medium)
-                haptic.impactOccurred()
+                IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
                 pushMenu(.settings)
                 return
 
@@ -1874,22 +1902,84 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 let allThemes = IPodColorTheme.allCases
                 if let currentIdx = allThemes.firstIndex(of: screenView.theme) {
                     let nextTheme = allThemes[(currentIdx + 1) % allThemes.count]
-                    screenView.theme = nextTheme
+                    UIView.transition(
+                        with: self.view,
+                        duration: 0.24,
+                        options: [.transitionCrossDissolve, .beginFromCurrentState, .allowUserInteraction]
+                    ) {
+                        self.screenView.theme = nextTheme
+                        if self.playingTrackArtwork == nil {
+                            self.updateAmbientGlow(from: nil)
+                        }
+                        self.applyThemeToBodyAndWheel()
+                        self.renderTopMenu(restoreIndex: 0)
+                        self.view.layoutIfNeeded()
+                    }
                     syncAppearanceToLockPod()
-                    applyThemeToBodyAndWheel()
                 }
-                renderTopMenu(restoreIndex: 0)
             } else if idx == 1 {
+                presentTintColorPickerModal()
+            } else if idx == 2 {
                 isAmbientGlowEnabled.toggle()
                 syncAppearanceToLockPod()
                 UIView.animate(withDuration: 0.30) {
                     self.applyGlowColors(self.currentGlowColor)
                 }
-                renderTopMenu(restoreIndex: 1)
-            } else if idx == 2 {
+                renderTopMenu(restoreIndex: 2)
+            } else if idx == 3 {
+                IPodAppearancePreferences.shared.isClickSoundEnabled.toggle()
+                syncAppearanceToLockPod()
+                renderTopMenu(restoreIndex: 3)
+            } else if idx == 4 {
+                let nextHaptics = !IPodAppearancePreferences.shared.isHapticsEnabled
+                IPodAppearancePreferences.shared.isHapticsEnabled = nextHaptics
+                if nextHaptics {
+                    IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
+                }
+                syncAppearanceToLockPod()
+                renderTopMenu(restoreIndex: 4)
+            } else if idx == 5 {
                 toggleHomeScreenAppIcon()
             }
         }
+    }
+
+    private func applyTintChangeRefresh(syncLockPod: Bool) {
+        screenView.refreshAppearance()
+        if playingTrackArtwork == nil {
+            updateAmbientGlow(from: nil)
+        }
+        if !isNowPlayingActive, let top = menuStack.last, case .settings = top.node {
+            renderTopMenu(restoreIndex: 1)
+        }
+        if syncLockPod {
+            syncAppearanceToLockPod()
+        }
+    }
+
+    private func presentTintColorPickerModal() {
+        screenView.presentTintPickerModal(
+            onSelectPreset: { [weak self] presetId in
+                IPodAppearancePreferences.shared.setPreset(id: presetId)
+                self?.applyTintChangeRefresh(syncLockPod: true)
+            },
+            onPreviewCustom: { [weak self] h, s, b in
+                IPodAppearancePreferences.shared.setCustomHSB(hue: h, saturation: s, brightness: b)
+                self?.applyTintChangeRefresh(syncLockPod: false)
+            },
+            onCommitCustom: { [weak self] h, s, b in
+                IPodAppearancePreferences.shared.setCustomHSB(hue: h, saturation: s, brightness: b)
+                self?.applyTintChangeRefresh(syncLockPod: true)
+            },
+            onRestorePreview: { [weak self] savedId, savedH, savedS, savedB in
+                if savedId == "custom" {
+                    IPodAppearancePreferences.shared.setCustomHSB(hue: savedH, saturation: savedS, brightness: savedB)
+                } else {
+                    IPodAppearancePreferences.shared.setPreset(id: savedId)
+                }
+                self?.applyTintChangeRefresh(syncLockPod: false)
+            }
+        )
     }
 
     func clickWheelDidLongPressPlayPause() {
@@ -1951,11 +2041,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     func clickWheelDidPressPlayPause() {
-        if isPlaying {
-            togglePlayPause()
+        screenView.dismissBootOverlayImmediatelyIfNeeded()
+        if screenView.isModalPresented || isWheelTimerMode {
             return
         }
-        if isNowPlayingActive {
+        if isPlaying || isNowPlayingActive {
             togglePlayPause()
             return
         }
@@ -1967,8 +2057,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 return
             case .playlistTracks(let group):
                 let latestTracks = IPodMusicLibrary.shared.playlist(withId: group.id)?.tracks ?? group.tracks
-                triggerShuffleLocalSongs(tracks: latestTracks, sourcePlaylistId: group.id)
-                return
+                if !latestTracks.isEmpty {
+                    triggerShuffleLocalSongs(tracks: latestTracks, sourcePlaylistId: group.id)
+                    return
+                }
             case .streamingSongs:
                 triggerShuffleStreamingSongs()
                 return
@@ -1979,14 +2071,33 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
         if player != nil {
             togglePlayPause()
+            return
+        }
+
+        let allSongs = IPodMusicLibrary.shared.allTracks
+        if !allSongs.isEmpty {
+            pendingShuffleAllSongsOnLibraryLoad = false
+            triggerShuffleLocalSongs(tracks: allSongs)
+        } else if !isMusicLibraryLoaded {
+            pendingShuffleAllSongsOnLibraryLoad = true
+        } else {
+            screenView.showStatusBanner("No Songs")
         }
     }
 
     func clickWheelDidPressNext() {
+        if screenView.isModalPresented {
+            screenView.stepModalHorizontally(by: 1)
+            return
+        }
         playNextTrack()
     }
 
     func clickWheelDidPressPrevious() {
+        if screenView.isModalPresented {
+            screenView.stepModalHorizontally(by: -1)
+            return
+        }
         playPreviousTrack()
     }
 
@@ -2193,8 +2304,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func handleCoverFlowStreamingDeleteRequest(for track: IPodTrack, pageIndex: Int) {
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
+        IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
         screenView.setCenteredCoverFlowArtworkPressed(true, animated: true)
 
         screenView.presentLCDConfirmModal(
@@ -2225,8 +2335,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func handleCoverFlowRadioDeleteRequest(for stationTrack: IPodTrack) {
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
+        IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
         screenView.setCenteredCoverFlowArtworkPressed(true, animated: true)
 
         screenView.presentLCDConfirmModal(
@@ -2272,8 +2381,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func handleNowPlayingRadioDeleteRequest(for stationTrack: IPodTrack) {
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
+        IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
         screenView.setNowPlayingArtworkPressed(true, animated: true)
 
         screenView.presentLCDConfirmModal(
@@ -2300,8 +2408,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func handleNowPlayingStreamingHoldMenu(for track: IPodTrack) {
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
+        IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
         screenView.setNowPlayingArtworkPressed(true, animated: true)
 
         let dlState = IPodStreamingLibrary.shared.downloadState(for: track)
@@ -2357,8 +2464,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func handleCoverFlowVideoDeleteRequest(for videoTrack: IPodTrack) {
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
+        IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
         screenView.setCenteredCoverFlowArtworkPressed(true, animated: true)
 
         screenView.presentLCDConfirmModal(
@@ -2391,8 +2497,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func handleNowPlayingSwitchToAudioOnlyRequest() {
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
+        IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
 
         screenView.presentLCDConfirmModal(
             title: "Audio Only Mode?",
@@ -2410,8 +2515,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func handleNowPlayingVideoAudioOnlyHoldMenu(for videoTrack: IPodTrack) {
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
+        IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
 
         screenView.presentLCDConfirmModal(
             title: "Video Mode?",
@@ -2434,8 +2538,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             return
         }
 
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
+        IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
         screenView.setCenteredCoverFlowArtworkPressed(true, animated: true)
 
         screenView.presentLCDConfirmModal(
@@ -2464,8 +2567,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func handlePlaylistDeleteRequest(for group: IPodPlaylistGroup) {
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.impactOccurred()
+        IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
         screenView.setCenteredCoverFlowArtworkPressed(true, animated: true)
 
         screenView.presentLCDConfirmModal(
@@ -3790,6 +3892,35 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         return true
     }
 
+    private func consumeLockPodShuffleLaunchMarker() -> Bool {
+        let tmpDir = NSTemporaryDirectory()
+        let path = (tmpDir as NSString).appendingPathComponent("lockpod_shuffle_ts")
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: path) else { return false }
+        defer { try? fm.removeItem(atPath: path) }
+        if let raw = try? String(contentsOfFile: path, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           let ts = Double(raw) {
+            return (CFAbsoluteTimeGetCurrent() - ts) < 8.0
+        }
+        return true
+    }
+
+    private func handleShuffleSongsRequestFromLockPod() {
+        _ = consumeLockPodShuffleLaunchMarker()
+        hasStartedLaunchBoot = true
+        hasFinishedLaunchBoot = true
+        screenView.skipLaunchBootOverlaySynchronously()
+        guard player == nil else { return }
+        setupAudioSession()
+        let allSongs = IPodMusicLibrary.shared.allTracks
+        if !allSongs.isEmpty {
+            pendingShuffleAllSongsOnLibraryLoad = false
+            triggerShuffleLocalSongs(tracks: allSongs)
+        } else if !isMusicLibraryLoaded {
+            pendingShuffleAllSongsOnLibraryLoad = true
+        }
+    }
+
     private func postAppReadyToLockPod() {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
@@ -3824,6 +3955,18 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 }
             },
             "com.local.ipod.willUnlockFromLockPod" as CFString,
+            nil,
+            .deliverImmediately
+        )
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            nil,
+            { _, _, _, _, _ in
+                DispatchQueue.main.async {
+                    IPodViewController.activeLockPodObserverTarget?.handleShuffleSongsRequestFromLockPod()
+                }
+            },
+            "com.local.ipod.shuffleSongsRequest" as CFString,
             nil,
             .deliverImmediately
         )
@@ -4062,6 +4205,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private func syncAppearanceToLockPod() {
         UserDefaults.standard.set(screenView.theme.storageKey, forKey: "ipod_color_theme")
         UserDefaults.standard.set(isAmbientGlowEnabled, forKey: "ipod_ambient_glow_enabled")
+        IPodAppearancePreferences.shared.persistAllToUserDefaults()
         UserDefaults.standard.synchronize()
         CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)
 
