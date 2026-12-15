@@ -138,8 +138,8 @@ jobs:
           swift generate_icons.swift
           rm generate_icons.swift
 
-      - name: Install XcodeGen
-        run: brew install xcodegen
+      - name: Install Build Tools
+        run: brew install xcodegen dpkg ldid
 
       - name: Generate Xcode Project
         run: xcodegen generate
@@ -167,15 +167,6 @@ jobs:
         with:
           name: iPod-ipa
           path: iPod.ipa
-
-  build-tweak:
-    runs-on: macos-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install dpkg & ldid
-        run: brew install dpkg ldid
 
       - name: Build LockPod SpringBoard Tweak (.dylib)
         run: |

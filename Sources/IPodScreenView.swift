@@ -2715,6 +2715,7 @@ final class IPodTintPickerModalView: UIView, UITableViewDataSource, UITableViewD
     private var currentTheme: IPodColorTheme = .obsidian
     private var mode: Mode = .presets
     private var presetFocusIndex: Int = 0
+    private var targetPresetsOffsetY: CGFloat = 0
     private var customFocusRow: Int = 0 // 0=Hue, 1=Sat, 2=Bri, 3=Apply, 4=Back
     private var isEditingCustomSlider: Bool = false
 
@@ -2802,6 +2803,9 @@ final class IPodTintPickerModalView: UIView, UITableViewDataSource, UITableViewD
         presetsTableView.delegate = self
         presetsTableView.register(IPodTintPresetRowCell.self, forCellReuseIdentifier: "TintPresetCell")
         presetsTableView.rowHeight = 27
+        presetsTableView.estimatedRowHeight = 0
+        presetsTableView.estimatedSectionHeaderHeight = 0
+        presetsTableView.estimatedSectionFooterHeight = 0
         presetsTableView.separatorStyle = .none
         presetsTableView.layer.cornerRadius = 7
         presetsTableView.layer.borderWidth = 0.8
@@ -2919,10 +2923,10 @@ final class IPodTintPickerModalView: UIView, UITableViewDataSource, UITableViewD
 
         syncModeVisibility()
         applyTheme(theme)
+        layoutIfNeeded()
         presetsTableView.reloadData()
-        if (0...presets.count).contains(presetFocusIndex) {
-            presetsTableView.scrollToRow(at: IndexPath(row: presetFocusIndex, section: 0), at: .middle, animated: false)
-        }
+        presetsTableView.layoutIfNeeded()
+        alignPresetsScrollToSelection(animated: false, centerRow: true)
 
         modalToken &+= 1
         let token = modalToken
@@ -3072,6 +3076,82 @@ final class IPodTintPickerModalView: UIView, UITableViewDataSource, UITableViewD
         refreshCustomControls()
     }
 
+    private func configurePresetCell(_ cell: IPodTintPresetRowCell, at row: Int) {
+        if row < presets.count {
+            let p = presets[row]
+            cell.configure(
+                name: p.name,
+                dotColor: p.color ?? currentTheme.defaultHighlightColors.top,
+                isFocused: row == presetFocusIndex,
+                isActiveSaved: initialSavedTintId == p.id,
+                isSubmenuRow: false,
+                theme: currentTheme
+            )
+        } else {
+            cell.configure(
+                name: "Custom...",
+                dotColor: UIColor(hue: draftHue, saturation: draftSaturation, brightness: draftBrightness, alpha: 1.0),
+                isFocused: row == presetFocusIndex,
+                isActiveSaved: initialSavedTintId == "custom",
+                isSubmenuRow: true,
+                theme: currentTheme
+            )
+        }
+    }
+
+    private func reconfigureVisiblePresetCells() {
+        for visibleCell in presetsTableView.visibleCells {
+            guard let ip = presetsTableView.indexPath(for: visibleCell),
+                  let rowCell = visibleCell as? IPodTintPresetRowCell else { continue }
+            configurePresetCell(rowCell, at: ip.row)
+        }
+    }
+
+    private func alignPresetsScrollToSelection(animated: Bool, centerRow: Bool = false) {
+        let totalRows = presets.count + 1
+        guard totalRows > 0 else { return }
+        let rowH = presetsTableView.rowHeight > 0 ? presetsTableView.rowHeight : 27.0
+        let visH = presetsTableView.bounds.height > 10 ? presetsTableView.bounds.height : 135.0
+        let contentH = CGFloat(totalRows) * rowH
+        let maxY = max(0, contentH - visH)
+        let rowTop = CGFloat(presetFocusIndex) * rowH
+        let rowBottom = rowTop + rowH
+
+        let curY = animated ? targetPresetsOffsetY : presetsTableView.contentOffset.y
+        var nextY: CGFloat? = nil
+        if centerRow {
+            nextY = min(max(0, rowTop - (visH - rowH) * 0.5), maxY)
+        } else if rowTop < curY - 0.5 {
+            nextY = max(0, rowTop)
+        } else if rowBottom > curY + visH + 0.5 {
+            nextY = min(maxY, rowBottom - visH)
+        } else if curY > maxY + 0.5 {
+            nextY = maxY
+        }
+
+        if let targetY = nextY {
+            targetPresetsOffsetY = targetY
+            if animated {
+                UIView.animate(
+                    withDuration: 0.13,
+                    delay: 0,
+                    options: [.curveEaseOut, .allowUserInteraction, .beginFromCurrentState],
+                    animations: {
+                        self.presetsTableView.contentOffset = CGPoint(x: 0, y: targetY)
+                    },
+                    completion: { _ in
+                        self.reconfigureVisiblePresetCells()
+                    }
+                )
+            } else {
+                presetsTableView.contentOffset = CGPoint(x: 0, y: targetY)
+                reconfigureVisiblePresetCells()
+            }
+        } else if !animated {
+            targetPresetsOffsetY = min(max(0, presetsTableView.contentOffset.y), maxY)
+        }
+    }
+
     func moveSelection(by steps: Int) {
         if mode == .presets {
             let maxIdx = presets.count
@@ -3079,8 +3159,8 @@ final class IPodTintPickerModalView: UIView, UITableViewDataSource, UITableViewD
             if next != presetFocusIndex {
                 presetFocusIndex = next
                 updateHeaderPreview()
-                presetsTableView.reloadData()
-                presetsTableView.scrollToRow(at: IndexPath(row: presetFocusIndex, section: 0), at: .none, animated: true)
+                reconfigureVisiblePresetCells()
+                alignPresetsScrollToSelection(animated: true)
             }
             return
         }
@@ -3236,26 +3316,7 @@ final class IPodTintPickerModalView: UIView, UITableViewDataSource, UITableViewD
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "TintPresetCell", for: indexPath) as! IPodTintPresetRowCell
-        if indexPath.row < presets.count {
-            let p = presets[indexPath.row]
-            cell.configure(
-                name: p.name,
-                dotColor: p.color ?? currentTheme.defaultHighlightColors.top,
-                isFocused: indexPath.row == presetFocusIndex,
-                isActiveSaved: initialSavedTintId == p.id,
-                isSubmenuRow: false,
-                theme: currentTheme
-            )
-        } else {
-            cell.configure(
-                name: "Custom...",
-                dotColor: UIColor(hue: draftHue, saturation: draftSaturation, brightness: draftBrightness, alpha: 1.0),
-                isFocused: indexPath.row == presetFocusIndex,
-                isActiveSaved: initialSavedTintId == "custom",
-                isSubmenuRow: true,
-                theme: currentTheme
-            )
-        }
+        configurePresetCell(cell, at: indexPath.row)
         return cell
     }
 
