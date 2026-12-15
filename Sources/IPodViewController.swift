@@ -73,8 +73,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var didAutoEnterAudioOnlyForScreenLock = false
     private var pendingLockScreenAudioOnlyWorkItem: DispatchWorkItem?
     private var screenLockBackgroundTask: UIBackgroundTaskIdentifier = .invalid
+    private var audioTransitionBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     private var isMusicLibraryLoaded = false
     private var pendingShuffleAllSongsOnLibraryLoad = false
+    private var wasPlayingBeforeInterruption = false
+    private var hasRegisteredAudioSessionObservers = false
     private weak static var activeLockPodObserverTarget: IPodViewController?
     private static var hasRegisteredLockPodUnlockObserver = false
 
@@ -681,6 +684,89 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             UIApplication.shared.beginReceivingRemoteControlEvents()
         } catch {
             print("Audio session error: \(error)")
+        }
+
+        if !hasRegisteredAudioSessionObservers {
+            hasRegisteredAudioSessionObservers = true
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleAudioSessionInterruption(_:)),
+                name: AVAudioSession.interruptionNotification,
+                object: nil
+            )
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleAudioSessionRouteChange(_:)),
+                name: AVAudioSession.routeChangeNotification,
+                object: nil
+            )
+        }
+    }
+
+    @objc private func handleAudioSessionInterruption(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let typeRaw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else {
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            switch type {
+            case .began:
+                self.wasPlayingBeforeInterruption = self.isPlaying
+                if self.isPlaying {
+                    if let track = self.currentQueue.indices.contains(self.currentTrackIndex) ? self.currentQueue[self.currentTrackIndex] : nil,
+                       track.id.hasPrefix("radio_") {
+                        self.togglePlayPause()
+                    } else {
+                        self.player?.pause()
+                        self.isPlaying = false
+                        self.resetWatchdogState()
+                        self.screenView.updatePlayState(isPlaying: false)
+                        self.videoFullscreenOverlay.updatePlayState(isPlaying: false)
+                        if let track = self.currentQueue.indices.contains(self.currentTrackIndex) ? self.currentQueue[self.currentTrackIndex] : nil {
+                            let elapsed = self.player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
+                            self.updateNowPlayingInfo(track: track, elapsed: elapsed.isFinite ? elapsed : 0)
+                        }
+                    }
+                }
+            case .ended:
+                let optRaw = (info[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+                let options = AVAudioSession.InterruptionOptions(rawValue: optRaw)
+                let shouldResume = self.wasPlayingBeforeInterruption && options.contains(.shouldResume)
+                self.wasPlayingBeforeInterruption = false
+                guard shouldResume, self.player != nil, !self.isPlaying else { return }
+                try? AVAudioSession.sharedInstance().setActive(true)
+                self.togglePlayPause()
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    @objc private func handleAudioSessionRouteChange(_ notification: Notification) {
+        guard let info = notification.userInfo,
+              let reasonRaw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
+              reason == .oldDeviceUnavailable else {
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isPlaying else { return }
+            if let track = self.currentQueue.indices.contains(self.currentTrackIndex) ? self.currentQueue[self.currentTrackIndex] : nil,
+               track.id.hasPrefix("radio_") {
+                self.togglePlayPause()
+            } else {
+                self.player?.pause()
+                self.isPlaying = false
+                self.resetWatchdogState()
+                self.screenView.updatePlayState(isPlaying: false)
+                self.videoFullscreenOverlay.updatePlayState(isPlaying: false)
+                if let track = self.currentQueue.indices.contains(self.currentTrackIndex) ? self.currentQueue[self.currentTrackIndex] : nil {
+                    let elapsed = self.player.map { CMTimeGetSeconds($0.currentTime()) } ?? 0
+                    self.updateNowPlayingInfo(track: track, elapsed: elapsed.isFinite ? elapsed : 0)
+                }
+            }
         }
     }
 
@@ -2837,6 +2923,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
 
         let isVideoTrack = IPodVideoLibrary.isVideoTrackId(track.id)
+        if UIApplication.shared.applicationState != .active || isVideoTrack || track.id.hasPrefix("innertube_") || track.id.hasPrefix("radio_") {
+            beginAudioTransitionBackgroundTask()
+        }
         isPlaying = true
         playingTrackArtwork = track.artworkImage
         screenView.updatePlayState(isPlaying: true)
@@ -3122,6 +3211,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
                 switch observedItem.status {
                 case .readyToPlay:
+                    self.endAudioTransitionBackgroundTask()
                     self.screenView.setVideoBuffering(false)
                     self.videoFullscreenOverlay.setBuffering(false)
                     if IPodVideoLibrary.isVideoTrackId(track.id) && self.isVideoAudioOnlyMode {
@@ -3138,6 +3228,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                         self.screenView.updatePortraitVideoAspectRatio(presSize.width / presSize.height)
                     }
                 case .failed:
+                    self.endAudioTransitionBackgroundTask()
                     self.screenView.setVideoBuffering(false)
                     self.videoFullscreenOverlay.setBuffering(false)
                     self.handlePlayerItemFailure(for: track, item: observedItem)
@@ -3679,7 +3770,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         trackChangeSequenceToken &+= 1
         let seq = trackChangeSequenceToken
 
-        if isNowPlayingActive && nowPlayingBarMode == .lyrics {
+        if isNowPlayingActive && nowPlayingBarMode == .lyrics && UIApplication.shared.applicationState == .active {
             player?.pause()
             screenView.retractCDForTrackChange { [weak self] in
                 guard let self = self, self.trackChangeSequenceToken == seq else { return }
@@ -3991,6 +4082,26 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         UIApplication.shared.endBackgroundTask(taskId)
     }
 
+    private func beginAudioTransitionBackgroundTask() {
+        guard UIApplication.shared.applicationState != .active else { return }
+        if audioTransitionBackgroundTask != .invalid {
+            return
+        }
+        audioTransitionBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "IPodAudioTrackSwitch") { [weak self] in
+            self?.endAudioTransitionBackgroundTask()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12.0) { [weak self] in
+            self?.endAudioTransitionBackgroundTask()
+        }
+    }
+
+    private func endAudioTransitionBackgroundTask() {
+        guard audioTransitionBackgroundTask != .invalid else { return }
+        let taskId = audioTransitionBackgroundTask
+        audioTransitionBackgroundTask = .invalid
+        UIApplication.shared.endBackgroundTask(taskId)
+    }
+
     private func ensureAudioKeepsPlayingDuringLockTransition() {
         guard isPlaying, let p = player else { return }
         if p.rate == 0 {
@@ -4230,31 +4341,67 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         )
     }
 
+    private func triggerQuickShuffleSongsFromRemote() {
+        setupAudioSession()
+        let allSongs = IPodMusicLibrary.shared.allTracks
+        if !allSongs.isEmpty {
+            pendingShuffleAllSongsOnLibraryLoad = false
+            triggerShuffleLocalSongs(tracks: allSongs)
+        } else if !isMusicLibraryLoaded {
+            pendingShuffleAllSongsOnLibraryLoad = true
+        }
+    }
+
     private func setupRemoteCommands() {
         let cc = MPRemoteCommandCenter.shared()
         cc.playCommand.isEnabled = true
         cc.playCommand.addTarget { [weak self] _ in
-            if self?.isPlaying == false { self?.togglePlayPause() }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if self.player == nil {
+                    self.triggerQuickShuffleSongsFromRemote()
+                } else if !self.isPlaying {
+                    self.togglePlayPause()
+                }
+            }
             return .success
         }
         cc.pauseCommand.isEnabled = true
         cc.pauseCommand.addTarget { [weak self] _ in
-            if self?.isPlaying == true { self?.togglePlayPause() }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if self.isPlaying { self.togglePlayPause() }
+            }
             return .success
         }
         cc.togglePlayPauseCommand.isEnabled = true
         cc.togglePlayPauseCommand.addTarget { [weak self] _ in
-            self?.togglePlayPause()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if self.player == nil {
+                    self.triggerQuickShuffleSongsFromRemote()
+                } else {
+                    self.togglePlayPause()
+                }
+            }
             return .success
         }
         cc.nextTrackCommand.isEnabled = true
         cc.nextTrackCommand.addTarget { [weak self] _ in
-            self?.playNextTrack()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.beginAudioTransitionBackgroundTask()
+                self.playNextTrack()
+            }
             return .success
         }
         cc.previousTrackCommand.isEnabled = true
         cc.previousTrackCommand.addTarget { [weak self] _ in
-            self?.playPreviousTrack()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.beginAudioTransitionBackgroundTask()
+                self.playPreviousTrack()
+            }
             return .success
         }
     }
