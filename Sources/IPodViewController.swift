@@ -775,11 +775,16 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func toggleHomeScreenAppIcon() {
-        guard UIApplication.shared.supportsAlternateIcons else { return }
+        guard UIApplication.shared.supportsAlternateIcons else {
+            screenView.showStatusBanner("App Icon switch unsupported")
+            return
+        }
         let nextIconName: String? = isLightAppIconActive ? nil : "AppIconLight"
         UIApplication.shared.setAlternateIconName(nextIconName) { [weak self] _ in
             DispatchQueue.main.async {
-                self?.renderTopMenu(restoreIndex: 5)
+                guard let self = self else { return }
+                let isDarkIcon = !self.isLightAppIconActive
+                self.updateSettingsSwitchRow(at: 5, title: "Dark App Icon", isOn: isDarkIcon)
             }
         }
     }
@@ -1172,9 +1177,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     isPositiveToggle: prefs.isHapticsEnabled
                 ),
                 IPodMenuRow(
-                    title: "App Icon",
+                    title: "Dark App Icon",
                     hasSubmenu: false,
-                    valueBadge: isLightAppIconActive ? "Light" : "Dark"
+                    valueBadge: !isLightAppIconActive ? "ON" : "OFF",
+                    isPositiveToggle: !isLightAppIconActive
                 )
             ])
         }
@@ -2011,11 +2017,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 UIView.animate(withDuration: 0.30) {
                     self.applyGlowColors(self.currentGlowColor)
                 }
-                renderTopMenu(restoreIndex: 2)
+                updateSettingsSwitchRow(at: 2, title: "Ambient Glow", isOn: isAmbientGlowEnabled)
             } else if idx == 3 {
                 IPodAppearancePreferences.shared.isClickSoundEnabled.toggle()
                 syncAppearanceToLockPod()
-                renderTopMenu(restoreIndex: 3)
+                updateSettingsSwitchRow(at: 3, title: "Click Sound", isOn: IPodAppearancePreferences.shared.isClickSoundEnabled)
             } else if idx == 4 {
                 let nextHaptics = !IPodAppearancePreferences.shared.isHapticsEnabled
                 IPodAppearancePreferences.shared.isHapticsEnabled = nextHaptics
@@ -2023,11 +2029,24 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
                 }
                 syncAppearanceToLockPod()
-                renderTopMenu(restoreIndex: 4)
+                updateSettingsSwitchRow(at: 4, title: "Haptics", isOn: nextHaptics)
             } else if idx == 5 {
                 toggleHomeScreenAppIcon()
             }
         }
+    }
+
+    private func updateSettingsSwitchRow(at index: Int, title: String, isOn: Bool) {
+        guard !isNowPlayingActive, let top = menuStack.last, case .settings = top.node else {
+            return
+        }
+        let updated = IPodMenuRow(
+            title: title,
+            hasSubmenu: false,
+            valueBadge: isOn ? "ON" : "OFF",
+            isPositiveToggle: isOn
+        )
+        screenView.updateMenuRow(updated, at: index, animated: true)
     }
 
     private func applyTintChangeRefresh(syncLockPod: Bool) {
