@@ -3242,20 +3242,36 @@ final class IPodStreamingLibrary {
                             videoId: videoId,
                             allowPassthrough: true,
                             onExportFailureFallback: { [weak self] errMsg in
+                                // Skip duplicate HLS URLs from the same host so we never download the exact same playlist twice
+                                var nextIdx = index + 1
+                                if StreamAudioDownloadSession.isHLSURL(cand.url), let failedHost = cand.url.host {
+                                    while candidates.indices.contains(nextIdx),
+                                          StreamAudioDownloadSession.isHLSURL(candidates[nextIdx].url),
+                                          candidates[nextIdx].url.host == failedHost {
+                                        nextIdx += 1
+                                    }
+                                }
                                 self?.downloadFromCandidates(
                                     candidates,
-                                    index: index + 1,
+                                    index: nextIdx,
                                     track: track,
                                     videoId: videoId,
                                     expectedDuration: expectedDuration,
                                     artworkGroup: artworkGroup,
-                                    lastErrorReason: errMsg,
+                                    lastErrorReason: "Export: \(errMsg)",
                                     didFallbackAlternate: didFallbackAlternate
                                 )
                             }
                         )
                     }
                 } else {
+                    // Preserve an earlier specific Export/Truncated reason over generic fallback HTTP 403
+                    let nextReason: String?
+                    if let prev = lastErrorReason, prev.hasPrefix("Export:") || prev.hasPrefix("Audio truncated") {
+                        nextReason = prev
+                    } else {
+                        nextReason = errorReason ?? lastErrorReason
+                    }
                     self.downloadFromCandidates(
                         candidates,
                         index: index + 1,
@@ -3263,7 +3279,7 @@ final class IPodStreamingLibrary {
                         videoId: videoId,
                         expectedDuration: expectedDuration,
                         artworkGroup: artworkGroup,
-                        lastErrorReason: errorReason ?? lastErrorReason,
+                        lastErrorReason: nextReason,
                         didFallbackAlternate: didFallbackAlternate
                     )
                 }
@@ -3406,7 +3422,9 @@ final class IPodStreamingLibrary {
             AVLinearPCMBitDepthKey: 16,
             AVLinearPCMIsBigEndianKey: false,
             AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsNonInterleaved: false
+            AVLinearPCMIsNonInterleaved: false,
+            AVSampleRateKey: 44100.0,
+            AVNumberOfChannelsKey: 2
         ]
         let readerOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: decodeSettings)
         readerOutput.alwaysCopiesSampleData = false
@@ -3496,8 +3514,36 @@ final class IPodStreamingLibrary {
         emitDownloadState(videoId: videoId, state: .downloading(progress: 0.85))
 
         var workingSourceURL = tempFileURL
-        if workingSourceURL.pathExtension.lowercased() == "ts",
-           let extractedAAC = extractADTSFromMPEGTSFile(workingSourceURL) {
+        // Sniff actual container bytes in case HLS segment extension did not match container format
+        if let sniffHandle = try? FileHandle(forReadingFrom: workingSourceURL) {
+            let head = sniffHandle.readData(ofLength: 512)
+            sniffHandle.closeFile()
+            if head.count >= 189 && head[0] == 0x47 && head[188] == 0x47 {
+                if let extractedAAC = extractADTSFromMPEGTSFile(workingSourceURL) {
+                    try? FileManager.default.removeItem(at: workingSourceURL)
+                    workingSourceURL = extractedAAC
+                }
+            } else if workingSourceURL.pathExtension.lowercased() == "ts",
+                      let extractedAAC = extractADTSFromMPEGTSFile(workingSourceURL) {
+                try? FileManager.default.removeItem(at: workingSourceURL)
+                workingSourceURL = extractedAAC
+            } else if head.count >= 8 && head[4] == 0x66 && head[5] == 0x74 && head[6] == 0x79 && head[7] == 0x70,
+                      workingSourceURL.pathExtension.lowercased() != "mp4" {
+                let renamed = workingSourceURL.deletingPathExtension().appendingPathExtension("mp4")
+                try? FileManager.default.removeItem(at: renamed)
+                if (try? FileManager.default.moveItem(at: workingSourceURL, to: renamed)) != nil {
+                    workingSourceURL = renamed
+                }
+            } else if head.count >= 2 && head[0] == 0xFF && (head[1] & 0xF6) == 0xF0,
+                      workingSourceURL.pathExtension.lowercased() != "aac" {
+                let renamed = workingSourceURL.deletingPathExtension().appendingPathExtension("aac")
+                try? FileManager.default.removeItem(at: renamed)
+                if (try? FileManager.default.moveItem(at: workingSourceURL, to: renamed)) != nil {
+                    workingSourceURL = renamed
+                }
+            }
+        } else if workingSourceURL.pathExtension.lowercased() == "ts",
+                  let extractedAAC = extractADTSFromMPEGTSFile(workingSourceURL) {
             try? FileManager.default.removeItem(at: workingSourceURL)
             workingSourceURL = extractedAAC
         }
