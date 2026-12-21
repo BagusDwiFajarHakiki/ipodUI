@@ -39,7 +39,9 @@ enum IPodTrackDownloadState: Equatable {
 private final class StreamAudioDownloadSession: NSObject, URLSessionDownloadDelegate {
     private let onProgress: (Double) -> Void
     private let onComplete: (URL?, String?) -> Void
+    private let stateLock = NSLock()
     private var session: URLSession?
+    private var activeDataTasks: [URLSessionDataTask] = []
     private var isFinished = false
 
     init(
@@ -54,23 +56,367 @@ private final class StreamAudioDownloadSession: NSObject, URLSessionDownloadDele
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 20.0
         cfg.timeoutIntervalForResource = 180.0
-        let urlSession = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
-        self.session = urlSession
-        urlSession.downloadTask(with: request).resume()
+        cfg.httpMaximumConnectionsPerHost = 4
+
+        if let url = request.url, Self.isHLSURL(url) {
+            let urlSession = URLSession(configuration: cfg)
+            self.session = urlSession
+            startHLSDownload(initialRequest: request, urlSession: urlSession)
+        } else {
+            let urlSession = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
+            self.session = urlSession
+            urlSession.downloadTask(with: request).resume()
+        }
+    }
+
+    static func isHLSURL(_ url: URL) -> Bool {
+        let abs = url.absoluteString.lowercased()
+        return url.pathExtension.lowercased() == "m3u8"
+            || abs.contains(".m3u8")
+            || abs.contains("/manifest/hls")
     }
 
     func cancel() {
+        stateLock.lock()
         isFinished = true
-        session?.invalidateAndCancel()
+        let tasks = activeDataTasks
+        activeDataTasks.removeAll()
+        let activeSession = session
         session = nil
+        stateLock.unlock()
+
+        for t in tasks { t.cancel() }
+        activeSession?.invalidateAndCancel()
+    }
+
+    private func isCancelledOrFinished() -> Bool {
+        stateLock.lock()
+        let done = isFinished
+        stateLock.unlock()
+        return done
+    }
+
+    private func trackDataTask(_ task: URLSessionDataTask) {
+        stateLock.lock()
+        if !isFinished {
+            activeDataTasks.append(task)
+        }
+        stateLock.unlock()
+    }
+
+    private func untrackDataTask(_ task: URLSessionDataTask) {
+        stateLock.lock()
+        activeDataTasks.removeAll { $0 === task }
+        stateLock.unlock()
     }
 
     private func finish(fileURL: URL?, errorReason: String?) {
-        guard !isFinished else { return }
+        stateLock.lock()
+        guard !isFinished else {
+            stateLock.unlock()
+            if let fileURL = fileURL { try? FileManager.default.removeItem(at: fileURL) }
+            return
+        }
         isFinished = true
-        session?.finishTasksAndInvalidate()
+        let tasks = activeDataTasks
+        activeDataTasks.removeAll()
+        let activeSession = session
         session = nil
+        stateLock.unlock()
+
+        for t in tasks { t.cancel() }
+        activeSession?.finishTasksAndInvalidate()
         onComplete(fileURL, errorReason)
+    }
+
+    private func startHLSDownload(initialRequest: URLRequest, urlSession: URLSession) {
+        let ua = initialRequest.value(forHTTPHeaderField: "User-Agent") ?? ""
+        fetchPlaylistText(url: initialRequest.url!, userAgent: ua, urlSession: urlSession) { [weak self] text, finalURL, errReason in
+            guard let self = self, !self.isCancelledOrFinished() else { return }
+            guard let text = text, let resolvedURL = finalURL else {
+                self.finish(fileURL: nil, errorReason: errReason ?? "HLS playlist failed")
+                return
+            }
+
+            if text.contains("#EXT-X-MEDIA:") && text.contains("TYPE=AUDIO") {
+                guard let audioMediaURL = IPodStreamingLibrary.bestHLSAudioURL(fromMasterText: text, baseURL: resolvedURL) else {
+                    self.finish(fileURL: nil, errorReason: "No HLS audio track")
+                    return
+                }
+                self.fetchPlaylistText(url: audioMediaURL, userAgent: ua, urlSession: urlSession) { [weak self] mediaText, mediaFinalURL, mediaErr in
+                    guard let self = self, !self.isCancelledOrFinished() else { return }
+                    guard let mediaText = mediaText, let mediaURL = mediaFinalURL else {
+                        self.finish(fileURL: nil, errorReason: mediaErr ?? "HLS audio playlist failed")
+                        return
+                    }
+                    self.downloadMediaPlaylist(text: mediaText, baseURL: mediaURL, userAgent: ua, urlSession: urlSession)
+                }
+                return
+            }
+
+            if text.contains("#EXT-X-STREAM-INF:") {
+                guard let variantURL = IPodStreamingLibrary.lowestBandwidthHLSVariantURL(fromMasterText: text, baseURL: resolvedURL) else {
+                    self.finish(fileURL: nil, errorReason: "No HLS stream variant")
+                    return
+                }
+                self.fetchPlaylistText(url: variantURL, userAgent: ua, urlSession: urlSession) { [weak self] mediaText, mediaFinalURL, mediaErr in
+                    guard let self = self, !self.isCancelledOrFinished() else { return }
+                    guard let mediaText = mediaText, let mediaURL = mediaFinalURL else {
+                        self.finish(fileURL: nil, errorReason: mediaErr ?? "HLS variant playlist failed")
+                        return
+                    }
+                    self.downloadMediaPlaylist(text: mediaText, baseURL: mediaURL, userAgent: ua, urlSession: urlSession)
+                }
+                return
+            }
+
+            self.downloadMediaPlaylist(text: text, baseURL: resolvedURL, userAgent: ua, urlSession: urlSession)
+        }
+    }
+
+    private func fetchPlaylistText(
+        url: URL,
+        userAgent: String,
+        urlSession: URLSession,
+        completion: @escaping (String?, URL?, String?) -> Void
+    ) {
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 15.0
+        if !userAgent.isEmpty {
+            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        var taskRef: URLSessionDataTask?
+        let task = urlSession.dataTask(with: req) { [weak self] data, response, error in
+            if let t = taskRef { self?.untrackDataTask(t) }
+            if let error = error {
+                completion(nil, nil, error.localizedDescription)
+                return
+            }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(code), let data = data, let text = String(data: data, encoding: .utf8) else {
+                completion(nil, nil, "HLS HTTP \(code)")
+                return
+            }
+            completion(text, response?.url ?? url, nil)
+        }
+        taskRef = task
+        trackDataTask(task)
+        task.resume()
+    }
+
+    private struct HLSSegmentPart {
+        let url: URL
+        let rangeHeader: String?
+    }
+
+    private func downloadMediaPlaylist(text: String, baseURL: URL, userAgent: String, urlSession: URLSession) {
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        var hasInitMap = false
+        var parts: [HLSSegmentPart] = []
+        var pendingByteRange: String?
+        var lastRangeEnd: Int64 = 0
+
+        for line in lines where !line.isEmpty {
+            if line.hasPrefix("#EXT-X-KEY:") {
+                if !line.contains("METHOD=NONE") {
+                    finish(fileURL: nil, errorReason: "Encrypted HLS stream")
+                    return
+                }
+                continue
+            }
+            if line.hasPrefix("#EXT-X-MAP:") {
+                if let uri = Self.extractQuotedAttr("URI", from: line),
+                   let mapURL = URL(string: uri, relativeTo: baseURL)?.absoluteURL {
+                    hasInitMap = true
+                    var rangeHdr: String?
+                    if let br = Self.extractQuotedAttr("BYTERANGE", from: line),
+                       let parsed = Self.parseByteRangeHeader(br, previousEnd: 0) {
+                        rangeHdr = parsed.header
+                    }
+                    parts.append(HLSSegmentPart(url: mapURL, rangeHeader: rangeHdr))
+                }
+                continue
+            }
+            if line.hasPrefix("#EXT-X-BYTERANGE:") {
+                let raw = String(line.dropFirst("#EXT-X-BYTERANGE:".count)).trimmingCharacters(in: .whitespaces)
+                if let parsed = Self.parseByteRangeHeader(raw, previousEnd: lastRangeEnd) {
+                    pendingByteRange = parsed.header
+                    lastRangeEnd = parsed.nextEnd
+                }
+                continue
+            }
+            if line.hasPrefix("#") {
+                continue
+            }
+            if let segURL = URL(string: line, relativeTo: baseURL)?.absoluteURL {
+                parts.append(HLSSegmentPart(url: segURL, rangeHeader: pendingByteRange))
+                pendingByteRange = nil
+            }
+        }
+
+        guard !parts.isEmpty else {
+            finish(fileURL: nil, errorReason: "Empty HLS playlist")
+            return
+        }
+
+        let ext: String
+        if hasInitMap {
+            ext = "mp4"
+        } else if let firstSeg = parts.first?.url.pathExtension.lowercased(), firstSeg == "aac" {
+            ext = "aac"
+        } else {
+            ext = "ts"
+        }
+
+        let tempDest = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ipod_dl_\(UUID().uuidString).\(ext)")
+        FileManager.default.createFile(atPath: tempDest.path, contents: nil)
+        guard let handle = try? FileHandle(forWritingTo: tempDest) else {
+            try? FileManager.default.removeItem(at: tempDest)
+            finish(fileURL: nil, errorReason: "Cannot open temp audio file")
+            return
+        }
+
+        let totalParts = parts.count
+        var completedParts = 0
+        let batchSize = 4
+
+        func cleanupAndFail(_ reason: String) {
+            handle.closeFile()
+            try? FileManager.default.removeItem(at: tempDest)
+            finish(fileURL: nil, errorReason: reason)
+        }
+
+        func fetchSegment(_ part: HLSSegmentPart, retriesLeft: Int, completion: @escaping (Data?, String?) -> Void) {
+            guard !isCancelledOrFinished() else {
+                completion(nil, "Cancelled")
+                return
+            }
+            var req = URLRequest(url: part.url)
+            req.timeoutInterval = 18.0
+            if !userAgent.isEmpty {
+                req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            }
+            if let r = part.rangeHeader {
+                req.setValue(r, forHTTPHeaderField: "Range")
+            }
+            var taskRef: URLSessionDataTask?
+            let task = urlSession.dataTask(with: req) { [weak self] data, response, error in
+                if let t = taskRef { self?.untrackDataTask(t) }
+                guard let self = self, !self.isCancelledOrFinished() else {
+                    completion(nil, "Cancelled")
+                    return
+                }
+                let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if error == nil, (200...299).contains(code), let data = data, !data.isEmpty {
+                    completion(data, nil)
+                } else if retriesLeft > 0 {
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.2) {
+                        fetchSegment(part, retriesLeft: retriesLeft - 1, completion: completion)
+                    }
+                } else {
+                    let msg = error?.localizedDescription ?? "Segment HTTP \(code)"
+                    completion(nil, msg)
+                }
+            }
+            taskRef = task
+            trackDataTask(task)
+            task.resume()
+        }
+
+        func processBatch(startIndex: Int) {
+            if isCancelledOrFinished() {
+                handle.closeFile()
+                try? FileManager.default.removeItem(at: tempDest)
+                return
+            }
+            guard startIndex < totalParts else {
+                handle.closeFile()
+                let attrs = try? FileManager.default.attributesOfItem(atPath: tempDest.path)
+                let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
+                if size < 24_000 {
+                    try? FileManager.default.removeItem(at: tempDest)
+                    finish(fileURL: nil, errorReason: "Incomplete HLS audio")
+                } else {
+                    finish(fileURL: tempDest, errorReason: nil)
+                }
+                return
+            }
+
+            let endIndex = min(startIndex + batchSize, totalParts)
+            let group = DispatchGroup()
+            let batchLock = NSLock()
+            var chunkDataByIdx: [Int: Data] = [:]
+            var batchError: String?
+
+            for idx in startIndex..<endIndex {
+                group.enter()
+                fetchSegment(parts[idx], retriesLeft: 1) { [weak self] data, err in
+                    guard let self = self else {
+                        group.leave()
+                        return
+                    }
+                    batchLock.lock()
+                    if let data = data {
+                        chunkDataByIdx[idx] = data
+                        completedParts += 1
+                        let ratio = min(max(Double(completedParts) / Double(totalParts), 0.0), 1.0)
+                        batchLock.unlock()
+                        if !self.isCancelledOrFinished() {
+                            self.onProgress(ratio)
+                        }
+                    } else {
+                        if batchError == nil { batchError = err }
+                        batchLock.unlock()
+                    }
+                    group.leave()
+                }
+            }
+
+            group.notify(queue: DispatchQueue.global(qos: .userInitiated)) { [weak self] in
+                guard let self = self, !self.isCancelledOrFinished() else {
+                    handle.closeFile()
+                    try? FileManager.default.removeItem(at: tempDest)
+                    return
+                }
+                if let err = batchError {
+                    cleanupAndFail(err)
+                    return
+                }
+                for idx in startIndex..<endIndex {
+                    guard let chunk = chunkDataByIdx[idx] else {
+                        cleanupAndFail("Missing HLS audio chunk")
+                        return
+                    }
+                    handle.write(chunk)
+                }
+                processBatch(startIndex: endIndex)
+            }
+        }
+
+        processBatch(startIndex: 0)
+    }
+
+    private static func extractQuotedAttr(_ key: String, from line: String) -> String? {
+        guard let r = line.range(of: "\(key)=\"") else { return nil }
+        let after = line[r.upperBound...]
+        guard let end = after.firstIndex(of: "\"") else { return nil }
+        let val = String(after[..<end])
+        return val.isEmpty ? nil : val
+    }
+
+    private static func parseByteRangeHeader(_ spec: String, previousEnd: Int64) -> (header: String, nextEnd: Int64)? {
+        let parts = spec.split(separator: "@")
+        guard let len = Int64(parts[0]), len > 0 else { return nil }
+        let start: Int64
+        if parts.count > 1, let explicitStart = Int64(parts[1]), explicitStart >= 0 {
+            start = explicitStart
+        } else {
+            start = previousEnd
+        }
+        let end = start + len - 1
+        return ("bytes=\(start)-\(end)", end + 1)
     }
 
     func urlSession(
@@ -80,7 +426,7 @@ private final class StreamAudioDownloadSession: NSObject, URLSessionDownloadDele
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard !isFinished, totalBytesExpectedToWrite > 0 else { return }
+        guard !isCancelledOrFinished(), totalBytesExpectedToWrite > 0 else { return }
         let ratio = min(max(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite), 0.0), 1.0)
         onProgress(ratio)
     }
@@ -114,6 +460,8 @@ private final class StreamAudioDownloadSession: NSObject, URLSessionDownloadDele
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let error = error {
             finish(fileURL: nil, errorReason: error.localizedDescription)
+        } else if !isCancelledOrFinished() {
+            finish(fileURL: nil, errorReason: "Incomplete audio transfer")
         }
     }
 }
@@ -207,8 +555,10 @@ private enum InnerTubeClient {
         }
         switch self {
         case .visionOS:
+            ctx["deviceMake"] = "Apple"
+            ctx["deviceModel"] = "RealityDevice17,1"
             ctx["osName"] = "visionOS"
-            ctx["osVersion"] = "2.4"
+            ctx["osVersion"] = "26.5.23O471"
             ctx["platform"] = "DESKTOP"
         case .androidVR:
             ctx["deviceMake"] = "Oculus"
@@ -1263,7 +1613,7 @@ final class IPodStreamingLibrary {
             return
         }
 
-        let attempts = buildPlayerAttempts(preferAlternateClient: true)
+        let attempts = buildPlayerAttempts(preferAlternateClient: preferAlternateClient)
         resolvePlayerStream(
             videoId: videoId,
             attempts: attempts,
@@ -1936,7 +2286,7 @@ final class IPodStreamingLibrary {
                             self.clientVisitorData[client.clientName] = usedVD
                             self.clientVisitorDataLock.unlock()
                         }
-                        if !preferHighQuality && stream.url.absoluteString.contains(".m3u8") {
+                        if stream.url.absoluteString.contains(".m3u8") {
                             self.extractHLSAudioOnlyURL(from: stream.url, userAgent: client.userAgent) { audioOnlyHLSURL in
                                 if let audioOnlyHLSURL = audioOnlyHLSURL, audioOnlyHLSURL != stream.url {
                                     var mergedFallbacks: [(url: URL, userAgent: String)] = [(url: stream.url, userAgent: client.userAgent)]
@@ -2021,6 +2371,75 @@ final class IPodStreamingLibrary {
         }
     }
 
+    static func bestHLSAudioURL(fromMasterText text: String, baseURL: URL) -> URL? {
+        var fallbackURI: String?
+        var bestAudioURI: String?
+        var bestGroupScore: Int = -1
+        let lines = text.components(separatedBy: .newlines)
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("#EXT-X-MEDIA:"), line.contains("TYPE=AUDIO") else { continue }
+            guard let uriRange = line.range(of: "URI=\"") else { continue }
+            let afterURI = line[uriRange.upperBound...]
+            guard let endQuote = afterURI.firstIndex(of: "\"") else { continue }
+            let uri = String(afterURI[..<endQuote])
+            guard !uri.isEmpty else { continue }
+            if fallbackURI == nil { fallbackURI = uri }
+
+            var score = 0
+            if line.contains("DEFAULT=YES") { score += 10 }
+            if let groupRange = line.range(of: "GROUP-ID=\"") {
+                let afterGroup = line[groupRange.upperBound...]
+                if let gEnd = afterGroup.firstIndex(of: "\"") {
+                    let gid = String(afterGroup[..<gEnd])
+                    let digits = gid.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
+                    if let val = Int(digits) { score += val }
+                }
+            }
+            if score > bestGroupScore {
+                bestGroupScore = score
+                bestAudioURI = uri
+            }
+        }
+
+        if let picked = bestAudioURI ?? fallbackURI {
+            return URL(string: picked, relativeTo: baseURL)?.absoluteURL
+        }
+        return nil
+    }
+
+    static func lowestBandwidthHLSVariantURL(fromMasterText text: String, baseURL: URL) -> URL? {
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var bestURL: URL?
+        var bestBandwidth = Int.max
+        var pendingBandwidth: Int?
+
+        for line in lines where !line.isEmpty {
+            if line.hasPrefix("#EXT-X-STREAM-INF:") {
+                if let bwRange = line.range(of: "BANDWIDTH=") {
+                    let after = line[bwRange.upperBound...]
+                    let digits = String(after.prefix { $0.isNumber })
+                    pendingBandwidth = Int(digits)
+                } else {
+                    pendingBandwidth = nil
+                }
+                continue
+            }
+            if line.hasPrefix("#") {
+                continue
+            }
+            if let url = URL(string: line, relativeTo: baseURL)?.absoluteURL {
+                let bw = pendingBandwidth ?? Int.max
+                if bestURL == nil || bw < bestBandwidth {
+                    bestBandwidth = bw
+                    bestURL = url
+                }
+            }
+            pendingBandwidth = nil
+        }
+        return bestURL
+    }
+
     private func extractHLSAudioOnlyURL(
         from masterURL: URL,
         userAgent: String,
@@ -2038,43 +2457,7 @@ final class IPodStreamingLibrary {
                 completion(nil)
                 return
             }
-
-            var fallbackURI: String?
-            var bestAudioURI: String?
-            var bestGroupScore: Int = -1
-            let lines = text.components(separatedBy: .newlines)
-            for rawLine in lines {
-                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard line.hasPrefix("#EXT-X-MEDIA:"), line.contains("TYPE=AUDIO") else { continue }
-                guard let uriRange = line.range(of: "URI=\"") else { continue }
-                let afterURI = line[uriRange.upperBound...]
-                guard let endQuote = afterURI.firstIndex(of: "\"") else { continue }
-                let uri = String(afterURI[..<endQuote])
-                guard !uri.isEmpty else { continue }
-                if fallbackURI == nil { fallbackURI = uri }
-
-                var score = 0
-                if line.contains("DEFAULT=YES") { score += 10 }
-                if let groupRange = line.range(of: "GROUP-ID=\"") {
-                    let afterGroup = line[groupRange.upperBound...]
-                    if let gEnd = afterGroup.firstIndex(of: "\"") {
-                        let gid = String(afterGroup[..<gEnd])
-                        let digits = gid.components(separatedBy: CharacterSet.decimalDigits.inverted).joined()
-                        if let val = Int(digits) { score += val }
-                    }
-                }
-                if score > bestGroupScore {
-                    bestGroupScore = score
-                    bestAudioURI = uri
-                }
-            }
-
-            if let picked = bestAudioURI ?? fallbackURI,
-               let resolved = URL(string: picked, relativeTo: masterURL)?.absoluteURL {
-                completion(resolved)
-            } else {
-                completion(nil)
-            }
+            completion(Self.bestHLSAudioURL(fromMasterText: text, baseURL: masterURL))
         }.resume()
     }
 
@@ -2138,11 +2521,16 @@ final class IPodStreamingLibrary {
 
         let hasFullLengthStream: Bool
         if preferHighQuality {
-            // For offline file download: prioritize full-length progressive MP4 (ANDROID_VR itag=18)
-            // so downloaded files never truncate at ~59s HTTP 403 on adaptiveFormats.
+            // For offline file download: prioritize full-length progressive MP4 (e.g. ANDROID_VR itag=18),
+            // then full-length HLS audio/muxed manifest (VISIONOS/IOS), before adaptive formats.
             appendFormats(mp4StandardDescending)
-            hasFullLengthStream = !mp4StandardDescending.isEmpty
-            appendFormats(mp4AudioDescending)
+            if let hlsStr = streamingData["hlsManifestUrl"] as? String {
+                appendCandidate(hlsStr)
+            }
+            hasFullLengthStream = !candidates.isEmpty
+            if !hasFullLengthStream {
+                appendFormats(mp4AudioDescending)
+            }
         } else {
             // For live streaming: prefer HLS manifest or smaller progressive MP4 for fast full-track buffering
             if let hlsStr = streamingData["hlsManifestUrl"] as? String {
@@ -2590,10 +2978,10 @@ final class IPodStreamingLibrary {
             artworkGroup.leave()
         }
 
-        collectDirectDownloadCandidates(for: track) { [weak self] candidates, expectedDuration in
+        collectDownloadCandidates(for: track) { [weak self] candidates, expectedDuration, resolveErrorReason in
             guard let self = self, self.isDownloadActive(videoId: vid) else { return }
             guard !candidates.isEmpty else {
-                self.finishDownloadWithFailure(videoId: vid, reason: "Download unavailable for stream")
+                self.finishDownloadWithFailure(videoId: vid, reason: resolveErrorReason ?? "Download unavailable for stream")
                 return
             }
 
@@ -2603,7 +2991,8 @@ final class IPodStreamingLibrary {
                 track: track,
                 videoId: vid,
                 expectedDuration: expectedDuration,
-                artworkGroup: artworkGroup
+                artworkGroup: artworkGroup,
+                lastErrorReason: resolveErrorReason
             )
         }
     }
@@ -2683,37 +3072,68 @@ final class IPodStreamingLibrary {
         }.resume()
     }
 
-    private func collectDirectDownloadCandidates(
+    private func orderDownloadCandidates(_ list: [(url: URL, userAgent: String)]) -> [(url: URL, userAgent: String)] {
+        let progressive = list.filter { !StreamAudioDownloadSession.isHLSURL($0.url) && !$0.url.absoluteString.contains("mime=audio") }
+        let hls = list.filter { StreamAudioDownloadSession.isHLSURL($0.url) }
+        let others = list.filter { item in
+            !progressive.contains(where: { $0.url == item.url }) && !hls.contains(where: { $0.url == item.url })
+        }
+        return progressive + hls + others
+    }
+
+    private func collectDownloadCandidates(
         for track: IPodTrack,
-        completion: @escaping ([(url: URL, userAgent: String)], TimeInterval?) -> Void
+        completion: @escaping ([(url: URL, userAgent: String)], TimeInterval?, String?) -> Void
     ) {
-        func extractNonHLS(from stream: IPodResolvedStream) -> [(url: URL, userAgent: String)] {
-            var list: [(url: URL, userAgent: String)] = []
-            let all = [(url: stream.url, userAgent: stream.userAgent)] + stream.fallbackCandidates
-            for item in all {
-                let abs = item.url.absoluteString.lowercased()
-                if item.url.pathExtension.lowercased() == "m3u8" || abs.contains(".m3u8") || abs.contains("/manifest/hls") {
-                    continue
-                }
-                list.append(item)
+        var combined: [(url: URL, userAgent: String)] = []
+        var seenURLs = Set<String>()
+        var expectedDur: TimeInterval? = track.duration > 0 ? track.duration : nil
+        var errorNotes: [String] = []
+
+        func appendStream(_ stream: IPodResolvedStream) {
+            if expectedDur == nil, let d = stream.duration, d > 0 {
+                expectedDur = d
             }
-            return list
+            let items = [(url: stream.url, userAgent: stream.userAgent)] + stream.fallbackCandidates
+            for item in items {
+                let key = item.url.absoluteString
+                guard !seenURLs.contains(key) else { continue }
+                seenURLs.insert(key)
+                combined.append(item)
+            }
         }
 
-        resolveDownloadAudio(for: track, preferAlternateClient: false) { result in
-            if case .playable(let stream) = result {
-                let direct = extractNonHLS(from: stream)
-                if !direct.isEmpty {
-                    completion(direct, stream.duration ?? track.duration)
+        resolveDownloadAudio(for: track, preferAlternateClient: false) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .playable(let stream):
+                appendStream(stream)
+                if stream.hasFullLengthStream && !combined.isEmpty {
+                    completion(self.orderDownloadCandidates(combined), expectedDur, nil)
                     return
                 }
+            case .failed(let reason):
+                errorNotes.append(reason)
             }
+
             self.resolveDownloadAudio(for: track, preferAlternateClient: true) { altResult in
-                if case .playable(let stream) = altResult {
-                    completion(extractNonHLS(from: stream), stream.duration ?? track.duration)
-                } else {
-                    completion([], nil)
+                switch altResult {
+                case .playable(let altStream):
+                    appendStream(altStream)
+                case .failed(let altReason):
+                    errorNotes.append(altReason)
                 }
+
+                if combined.isEmpty {
+                    self.streamCacheLock.lock()
+                    let cached = self.resolvedStreamCache[track.id]
+                    self.streamCacheLock.unlock()
+                    if let entry = cached, Self.isStreamURLFresh(entry.stream.url, resolvedAt: entry.resolvedAt) {
+                        appendStream(entry.stream)
+                    }
+                }
+
+                completion(self.orderDownloadCandidates(combined), expectedDur, errorNotes.last)
             }
         }
     }
@@ -2724,11 +3144,38 @@ final class IPodStreamingLibrary {
         track: IPodTrack,
         videoId: String,
         expectedDuration: TimeInterval?,
-        artworkGroup: DispatchGroup
+        artworkGroup: DispatchGroup,
+        lastErrorReason: String? = nil,
+        didFallbackAlternate: Bool = false
     ) {
         guard isDownloadActive(videoId: videoId) else { return }
         guard candidates.indices.contains(index) else {
-            finishDownloadWithFailure(videoId: videoId, reason: "Failed to download audio")
+            if !didFallbackAlternate {
+                resolveDownloadAudio(for: track, preferAlternateClient: true) { [weak self] altResult in
+                    guard let self = self, self.isDownloadActive(videoId: videoId) else { return }
+                    if case .playable(let altStream) = altResult {
+                        let existingSet = Set(candidates.map { $0.url.absoluteString })
+                        let rawAlt = [(url: altStream.url, userAgent: altStream.userAgent)] + altStream.fallbackCandidates
+                        let freshAlt = self.orderDownloadCandidates(rawAlt.filter { !existingSet.contains($0.url.absoluteString) })
+                        if !freshAlt.isEmpty {
+                            self.downloadFromCandidates(
+                                freshAlt,
+                                index: 0,
+                                track: track,
+                                videoId: videoId,
+                                expectedDuration: expectedDuration ?? altStream.duration,
+                                artworkGroup: artworkGroup,
+                                lastErrorReason: lastErrorReason,
+                                didFallbackAlternate: true
+                            )
+                            return
+                        }
+                    }
+                    self.finishDownloadWithFailure(videoId: videoId, reason: lastErrorReason ?? "Failed to download audio")
+                }
+                return
+            }
+            finishDownloadWithFailure(videoId: videoId, reason: lastErrorReason ?? "Failed to download audio")
             return
         }
 
@@ -2767,10 +3214,11 @@ final class IPodStreamingLibrary {
                 }
 
                 if let tempURL = tempURL {
-                    // Reject partial ~59s / 1MB YouTube throttled adaptive downloads and fallback to full-length format
+                    // Reject partial ~59s YouTube throttled downloads and fallback to full-length format
                     if let expected = expectedDuration, expected > 75.0 {
-                        let actualDur = CMTimeGetSeconds(AVURLAsset(url: tempURL).duration)
-                        if !actualDur.isFinite || actualDur < expected * 0.88 {
+                        let asset = AVURLAsset(url: tempURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+                        let actualDur = CMTimeGetSeconds(asset.duration)
+                        if actualDur.isFinite && actualDur > 0 && actualDur < expected * 0.88 {
                             try? FileManager.default.removeItem(at: tempURL)
                             self.downloadFromCandidates(
                                 candidates,
@@ -2778,7 +3226,9 @@ final class IPodStreamingLibrary {
                                 track: track,
                                 videoId: videoId,
                                 expectedDuration: expectedDuration,
-                                artworkGroup: artworkGroup
+                                artworkGroup: artworkGroup,
+                                lastErrorReason: "Audio truncated at \(Int(actualDur))s",
+                                didFallbackAlternate: didFallbackAlternate
                             )
                             return
                         }
@@ -2800,9 +3250,10 @@ final class IPodStreamingLibrary {
                         track: track,
                         videoId: videoId,
                         expectedDuration: expectedDuration,
-                        artworkGroup: artworkGroup
+                        artworkGroup: artworkGroup,
+                        lastErrorReason: errorReason ?? lastErrorReason,
+                        didFallbackAlternate: didFallbackAlternate
                     )
-                    _ = errorReason
                 }
             }
         )
