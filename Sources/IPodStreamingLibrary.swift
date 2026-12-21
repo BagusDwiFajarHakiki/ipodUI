@@ -3240,7 +3240,19 @@ final class IPodStreamingLibrary {
                             tempFileURL: tempURL,
                             track: track,
                             videoId: videoId,
-                            allowPassthrough: true
+                            allowPassthrough: true,
+                            onExportFailureFallback: { [weak self] errMsg in
+                                self?.downloadFromCandidates(
+                                    candidates,
+                                    index: index + 1,
+                                    track: track,
+                                    videoId: videoId,
+                                    expectedDuration: expectedDuration,
+                                    artworkGroup: artworkGroup,
+                                    lastErrorReason: errMsg,
+                                    didFallbackAlternate: didFallbackAlternate
+                                )
+                            }
                         )
                     }
                 } else {
@@ -3268,44 +3280,86 @@ final class IPodStreamingLibrary {
         downloadStateLock.unlock()
     }
 
-    private func exportDownloadedAudioToM4A(
-        tempFileURL: URL,
-        track: IPodTrack,
-        videoId: String,
-        allowPassthrough: Bool = true
-    ) {
-        downloadStateLock.lock()
-        guard activeDownloadStates[videoId] != nil else {
-            downloadStateLock.unlock()
-            try? FileManager.default.removeItem(at: tempFileURL)
-            return
+    private func extractADTSFromMPEGTSFile(_ tsURL: URL) -> URL? {
+        guard let data = try? Data(contentsOf: tsURL), data.count >= 188 else { return nil }
+        // Find initial 0x47 sync byte
+        var syncOffset = 0
+        while syncOffset + 376 < data.count {
+            if data[syncOffset] == 0x47 && data[syncOffset + 188] == 0x47 {
+                break
+            }
+            syncOffset += 1
         }
-        activeDownloadStates[videoId] = 0.85
-        downloadStateLock.unlock()
-        emitDownloadState(videoId: videoId, state: .downloading(progress: 0.85))
+        guard syncOffset + 188 <= data.count, data[syncOffset] == 0x47 else { return nil }
 
-        let asset = AVURLAsset(url: tempFileURL)
-        let isPureAudio = asset.tracks(withMediaType: .video).isEmpty
-        var usedPassthrough = false
-        let exporter: AVAssetExportSession
-        if allowPassthrough,
-           isPureAudio,
-           let passthrough = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough),
-           passthrough.supportedFileTypes.contains(.m4a) {
-            exporter = passthrough
-            usedPassthrough = true
-        } else if let m4aExporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) {
-            exporter = m4aExporter
-        } else {
-            try? FileManager.default.removeItem(at: tempFileURL)
-            finishDownloadWithFailure(videoId: videoId, reason: "M4A export unsupported")
-            return
+        var audioPIDs = Set<UInt16>()
+        var aacData = Data()
+        var pos = syncOffset
+
+        while pos + 188 <= data.count {
+            if data[pos] != 0x47 {
+                pos += 1
+                continue
+            }
+            let b1 = data[pos + 1]
+            let b2 = data[pos + 2]
+            let b3 = data[pos + 3]
+            let payloadUnitStart = (b1 & 0x40) != 0
+            let pid = (UInt16(b1 & 0x1F) << 8) | UInt16(b2)
+            let adaptationCtrl = (b3 >> 4) & 0x03
+
+            var payloadStart = pos + 4
+            if adaptationCtrl == 0 || adaptationCtrl == 2 {
+                pos += 188
+                continue
+            } else if adaptationCtrl == 3 {
+                guard payloadStart < pos + 188 else {
+                    pos += 188
+                    continue
+                }
+                let adaptLen = Int(data[payloadStart])
+                payloadStart += 1 + adaptLen
+            }
+
+            let packetEnd = pos + 188
+            guard payloadStart < packetEnd else {
+                pos += 188
+                continue
+            }
+
+            if payloadUnitStart,
+               payloadStart + 9 <= packetEnd,
+               data[payloadStart] == 0x00,
+               data[payloadStart + 1] == 0x00,
+               data[payloadStart + 2] == 0x01 {
+                let streamId = data[payloadStart + 3]
+                if streamId >= 0xC0 && streamId <= 0xDF {
+                    audioPIDs.insert(pid)
+                    let pesHdrLen = Int(data[payloadStart + 8])
+                    let esStart = payloadStart + 9 + pesHdrLen
+                    if esStart < packetEnd {
+                        aacData.append(data[esStart..<packetEnd])
+                    }
+                }
+            } else if audioPIDs.contains(pid) {
+                aacData.append(data[payloadStart..<packetEnd])
+            }
+
+            pos += 188
         }
 
-        let filename = sanitizedAudioFilename(title: track.title, videoId: videoId)
-        let destURL = documentsDirectoryURL().appendingPathComponent(filename)
-        try? FileManager.default.removeItem(at: destURL)
+        guard aacData.count >= 8_000 else { return nil }
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ipod_ts_\(UUID().uuidString).aac")
+        do {
+            try aacData.write(to: outURL)
+            return outURL
+        } catch {
+            return nil
+        }
+    }
 
+    private func buildExportMetadata(for track: IPodTrack, videoId: String) -> [AVMetadataItem] {
         var metadata: [AVMetadataItem] = []
         let titleItem = AVMutableMetadataItem()
         titleItem.identifier = .commonIdentifierTitle
@@ -3333,7 +3387,160 @@ final class IPodStreamingLibrary {
             artItem.value = jpegData as NSData
             metadata.append(artItem)
         }
+        return metadata
+    }
 
+    private func transcodeViaAssetReaderWriter(
+        sourceURL: URL,
+        destURL: URL,
+        metadata: [AVMetadataItem]
+    ) -> Bool {
+        let asset = AVURLAsset(url: sourceURL)
+        guard let audioTrack = asset.tracks(withMediaType: .audio).first,
+              let reader = try? AVAssetReader(asset: asset) else {
+            return false
+        }
+
+        let decodeSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        let readerOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: decodeSettings)
+        readerOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(readerOutput) else { return false }
+        reader.add(readerOutput)
+
+        try? FileManager.default.removeItem(at: destURL)
+        guard let writer = try? AVAssetWriter(outputURL: destURL, fileType: .m4a) else {
+            return false
+        }
+        let encodeSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVNumberOfChannelsKey: 2,
+            AVSampleRateKey: 44100.0,
+            AVEncoderBitRateKey: 192_000
+        ]
+        let writerInput = AVAssetWriterInput(mediaType: .audio, outputSettings: encodeSettings)
+        writerInput.expectsMediaDataInRealTime = false
+        guard writer.canAdd(writerInput) else { return false }
+        writer.add(writerInput)
+        writer.metadata = metadata
+
+        guard reader.startReading(), writer.startWriting() else {
+            return false
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        let doneSem = DispatchSemaphore(value: 0)
+        let writeQueue = DispatchQueue(label: "com.local.ipod.m4aWriter", qos: .userInitiated)
+        writerInput.requestMediaDataWhenReady(on: writeQueue) {
+            while writerInput.isReadyForMoreMediaData {
+                if let sample = readerOutput.copyNextSampleBuffer() {
+                    if !writerInput.append(sample) {
+                        reader.cancelReading()
+                        break
+                    }
+                } else {
+                    writerInput.markAsFinished()
+                    doneSem.signal()
+                    break
+                }
+            }
+        }
+
+        _ = doneSem.wait(timeout: .now() + 60.0)
+        let finishSem = DispatchSemaphore(value: 0)
+        writer.finishWriting {
+            finishSem.signal()
+        }
+        _ = finishSem.wait(timeout: .now() + 10.0)
+
+        return writer.status == .completed && FileManager.default.fileExists(atPath: destURL.path)
+    }
+
+    private func completeSuccessfulDownload(videoId: String, filename: String) {
+        downloadStateLock.lock()
+        var map = loadDownloadedMap()
+        map[videoId] = filename
+        saveDownloadedMap(map)
+        activeDownloadStates.removeValue(forKey: videoId)
+        downloadStateLock.unlock()
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            IPodMusicLibrary.shared.reloadAllSources()
+            DispatchQueue.main.async {
+                self.onDownloadStateChanged?(videoId, .downloaded)
+                self.onDownloadCompleted?(videoId, true, nil)
+            }
+        }
+    }
+
+    private func exportDownloadedAudioToM4A(
+        tempFileURL: URL,
+        track: IPodTrack,
+        videoId: String,
+        allowPassthrough: Bool = true,
+        onExportFailureFallback: ((String) -> Void)? = nil
+    ) {
+        downloadStateLock.lock()
+        guard activeDownloadStates[videoId] != nil else {
+            downloadStateLock.unlock()
+            try? FileManager.default.removeItem(at: tempFileURL)
+            return
+        }
+        activeDownloadStates[videoId] = 0.85
+        downloadStateLock.unlock()
+        emitDownloadState(videoId: videoId, state: .downloading(progress: 0.85))
+
+        var workingSourceURL = tempFileURL
+        if workingSourceURL.pathExtension.lowercased() == "ts",
+           let extractedAAC = extractADTSFromMPEGTSFile(workingSourceURL) {
+            try? FileManager.default.removeItem(at: workingSourceURL)
+            workingSourceURL = extractedAAC
+        }
+
+        let asset = AVURLAsset(url: workingSourceURL)
+        let isPureAudio = asset.tracks(withMediaType: .video).isEmpty
+        let filename = sanitizedAudioFilename(title: track.title, videoId: videoId)
+        let destURL = documentsDirectoryURL().appendingPathComponent(filename)
+        let metadata = buildExportMetadata(for: track, videoId: videoId)
+
+        var usedPassthrough = false
+        let exporter: AVAssetExportSession
+        if allowPassthrough,
+           isPureAudio,
+           let passthrough = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough),
+           passthrough.supportedFileTypes.contains(.m4a) {
+            exporter = passthrough
+            usedPassthrough = true
+        } else if let m4aExporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) {
+            exporter = m4aExporter
+        } else {
+            if transcodeViaAssetReaderWriter(sourceURL: workingSourceURL, destURL: destURL, metadata: metadata) {
+                try? FileManager.default.removeItem(at: workingSourceURL)
+                completeSuccessfulDownload(videoId: videoId, filename: filename)
+                return
+            }
+            if isPureAudio && asset.isPlayable && workingSourceURL.pathExtension.lowercased() == "mp4" {
+                try? FileManager.default.removeItem(at: destURL)
+                if (try? FileManager.default.moveItem(at: workingSourceURL, to: destURL)) != nil {
+                    completeSuccessfulDownload(videoId: videoId, filename: filename)
+                    return
+                }
+            }
+            try? FileManager.default.removeItem(at: workingSourceURL)
+            if let fallback = onExportFailureFallback {
+                fallback("M4A export unsupported")
+            } else {
+                finishDownloadWithFailure(videoId: videoId, reason: "M4A export unsupported")
+            }
+            return
+        }
+
+        try? FileManager.default.removeItem(at: destURL)
         exporter.outputURL = destURL
         exporter.outputFileType = .m4a
         exporter.metadata = metadata
@@ -3342,7 +3549,7 @@ final class IPodStreamingLibrary {
         downloadStateLock.lock()
         guard activeDownloadStates[videoId] != nil else {
             downloadStateLock.unlock()
-            try? FileManager.default.removeItem(at: tempFileURL)
+            try? FileManager.default.removeItem(at: workingSourceURL)
             return
         }
         activeDownloadExporters[videoId] = exporter
@@ -3376,7 +3583,7 @@ final class IPodStreamingLibrary {
                 DispatchQueue.main.async { pollTimer.invalidate() }
 
                 guard let self = self else {
-                    try? FileManager.default.removeItem(at: tempFileURL)
+                    try? FileManager.default.removeItem(at: workingSourceURL)
                     return
                 }
                 self.downloadStateLock.lock()
@@ -3385,45 +3592,53 @@ final class IPodStreamingLibrary {
                 self.downloadStateLock.unlock()
 
                 if exporter.status == .cancelled || !stillActive {
-                    try? FileManager.default.removeItem(at: tempFileURL)
+                    try? FileManager.default.removeItem(at: workingSourceURL)
                     try? FileManager.default.removeItem(at: destURL)
                     return
                 }
 
                 if exporter.status != .completed && usedPassthrough {
                     try? FileManager.default.removeItem(at: destURL)
-                    self.exportDownloadedAudioToM4A(
-                        tempFileURL: tempFileURL,
-                        track: track,
-                        videoId: videoId,
-                        allowPassthrough: false
-                    )
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        self.exportDownloadedAudioToM4A(
+                            tempFileURL: workingSourceURL,
+                            track: track,
+                            videoId: videoId,
+                            allowPassthrough: false,
+                            onExportFailureFallback: onExportFailureFallback
+                        )
+                    }
                     return
                 }
 
-                try? FileManager.default.removeItem(at: tempFileURL)
-
                 switch exporter.status {
                 case .completed:
-                    self.downloadStateLock.lock()
-                    var map = self.loadDownloadedMap()
-                    map[videoId] = filename
-                    self.saveDownloadedMap(map)
-                    self.activeDownloadStates.removeValue(forKey: videoId)
-                    self.downloadStateLock.unlock()
-
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        IPodMusicLibrary.shared.reloadAllSources()
-                        DispatchQueue.main.async {
-                            self.onDownloadStateChanged?(videoId, .downloaded)
-                            self.onDownloadCompleted?(videoId, true, nil)
-                        }
-                    }
+                    try? FileManager.default.removeItem(at: workingSourceURL)
+                    self.completeSuccessfulDownload(videoId: videoId, filename: filename)
 
                 default:
                     try? FileManager.default.removeItem(at: destURL)
-                    let msg = exporter.error?.localizedDescription ?? "Failed to save song"
-                    self.finishDownloadWithFailure(videoId: videoId, reason: msg)
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        if self.transcodeViaAssetReaderWriter(sourceURL: workingSourceURL, destURL: destURL, metadata: metadata) {
+                            try? FileManager.default.removeItem(at: workingSourceURL)
+                            self.completeSuccessfulDownload(videoId: videoId, filename: filename)
+                            return
+                        }
+                        if isPureAudio && asset.isPlayable && workingSourceURL.pathExtension.lowercased() == "mp4" {
+                            try? FileManager.default.removeItem(at: destURL)
+                            if (try? FileManager.default.moveItem(at: workingSourceURL, to: destURL)) != nil {
+                                self.completeSuccessfulDownload(videoId: videoId, filename: filename)
+                                return
+                            }
+                        }
+                        try? FileManager.default.removeItem(at: workingSourceURL)
+                        let msg = exporter.error?.localizedDescription ?? "Failed to save song"
+                        if let fallback = onExportFailureFallback {
+                            fallback(msg)
+                        } else {
+                            self.finishDownloadWithFailure(videoId: videoId, reason: msg)
+                        }
+                    }
                 }
             }
         }
