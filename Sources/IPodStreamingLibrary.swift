@@ -2881,12 +2881,71 @@ final class IPodStreamingLibrary {
         return nil
     }
 
+    private static func normalizedMatchKey(_ raw: String, stripVideoTags: Bool) -> String {
+        var text = raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+        if stripVideoTags {
+            let tagPattern = #"\s*[\(\[](?:official\s*(?:music\s*)?(?:video|audio|lyric(?:s)?(?:\s*video)?|visualizer)|lyric(?:s)?(?:\s*video)?|audio|mv|hd|4k|hq|live|remaster(?:ed)?|explicit|clean|feat\.?[^\]\)]*|ft\.?[^\]\)]*)[\)\]]"#
+            if let regex = try? NSRegularExpression(pattern: tagPattern, options: [.caseInsensitive]) {
+                text = regex.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: " ")
+            }
+        }
+        let cleaned = text.components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func isGenericArtistName(_ normalized: String) -> Bool {
+        return normalized.isEmpty
+            || normalized == "unknown"
+            || normalized == "unknown artist"
+            || normalized == "youtube music"
+            || normalized == "streaming"
+            || normalized == "music"
+    }
+
+    private func matchingLibraryTrack(for track: IPodTrack) -> IPodTrack? {
+        let targetTitle = Self.normalizedMatchKey(track.title, stripVideoTags: true)
+        guard targetTitle.count >= 2 else { return nil }
+        let targetArtist = Self.normalizedMatchKey(track.artist, stripVideoTags: false)
+        let targetHasArtist = !isGenericArtistName(targetArtist)
+
+        for local in IPodMusicLibrary.shared.allTracks {
+            let localTitle = Self.normalizedMatchKey(local.title, stripVideoTags: true)
+            let localArtist = Self.normalizedMatchKey(local.artist, stripVideoTags: false)
+            let localHasArtist = !isGenericArtistName(localArtist)
+
+            if localTitle == targetTitle {
+                if targetHasArtist && localHasArtist {
+                    if localArtist == targetArtist || localArtist.contains(targetArtist) || targetArtist.contains(localArtist) {
+                        return local
+                    }
+                } else if targetTitle.count >= 6 {
+                    return local
+                }
+            } else if targetHasArtist && !localHasArtist {
+                // Handle manual files named like "Artist - Song Title.mp3" without ID3 tags
+                if localTitle.contains(targetTitle) && localTitle.contains(targetArtist) {
+                    return local
+                }
+            }
+        }
+        return nil
+    }
+
     func downloadState(for track: IPodTrack) -> IPodTrackDownloadState {
         guard track.id.hasPrefix("innertube_"),
               let vid = videoId(for: track), !vid.isEmpty else {
             return .notDownloaded
         }
-        return downloadState(forVideoId: vid)
+        let state = downloadState(forVideoId: vid)
+        if state != .notDownloaded {
+            return state
+        }
+        if matchingLibraryTrack(for: track) != nil {
+            return .downloaded
+        }
+        return .notDownloaded
     }
 
     func downloadState(forVideoId videoId: String) -> IPodTrackDownloadState {
@@ -3375,6 +3434,235 @@ final class IPodStreamingLibrary {
         }
     }
 
+    private func extractADTSFromFMP4File(_ fmp4URL: URL) -> URL? {
+        guard let data = try? Data(contentsOf: fmp4URL), data.count >= 32 else { return nil }
+
+        func readU32(_ offset: Int) -> UInt32 {
+            return (UInt32(data[offset]) << 24)
+                | (UInt32(data[offset + 1]) << 16)
+                | (UInt32(data[offset + 2]) << 8)
+                | UInt32(data[offset + 3])
+        }
+
+        func readU64(_ offset: Int) -> UInt64 {
+            return (UInt64(readU32(offset)) << 32) | UInt64(readU32(offset + 4))
+        }
+
+        func readFourCC(_ offset: Int) -> String {
+            return String(bytes: data[offset..<(offset + 4)], encoding: .ascii) ?? ""
+        }
+
+        struct MP4Box {
+            let type: String
+            let start: Int
+            let headerSize: Int
+            let end: Int
+            var payloadStart: Int { start + headerSize }
+        }
+
+        func iterateBoxes(from rangeStart: Int, to rangeEnd: Int) -> [MP4Box] {
+            var boxes: [MP4Box] = []
+            var pos = rangeStart
+            while pos + 8 <= rangeEnd {
+                let rawSize = readU32(pos)
+                let type = readFourCC(pos + 4)
+                var headerSize = 8
+                var boxEnd = 0
+                if rawSize == 1 {
+                    guard pos + 16 <= rangeEnd else { break }
+                    let extSize = readU64(pos + 8)
+                    headerSize = 16
+                    guard extSize >= 16, pos + Int(extSize) <= rangeEnd else { break }
+                    boxEnd = pos + Int(extSize)
+                } else if rawSize == 0 {
+                    boxEnd = rangeEnd
+                } else {
+                    guard rawSize >= 8, pos + Int(rawSize) <= rangeEnd else { break }
+                    boxEnd = pos + Int(rawSize)
+                }
+                boxes.append(MP4Box(type: type, start: pos, headerSize: headerSize, end: boxEnd))
+                pos = boxEnd
+            }
+            return boxes
+        }
+
+        func findChild(_ type: String, in parent: MP4Box, skipBytes: Int = 0) -> MP4Box? {
+            let boxes = iterateBoxes(from: parent.payloadStart + skipBytes, to: parent.end)
+            return boxes.first { $0.type == type }
+        }
+
+        func sampleRateToFreqIndex(_ sr: Int) -> Int {
+            switch sr {
+            case 96000: return 0
+            case 88200: return 1
+            case 64000: return 2
+            case 48000: return 3
+            case 44100: return 4
+            case 32000: return 5
+            case 24000: return 6
+            case 22050: return 7
+            case 16000: return 8
+            case 12000: return 9
+            case 11025: return 10
+            case 8000:  return 11
+            case 7350:  return 12
+            default:    return 4
+            }
+        }
+
+        let topBoxes = iterateBoxes(from: 0, to: data.count)
+        guard let moov = topBoxes.first(where: { $0.type == "moov" }) else { return nil }
+
+        // 1. Parse audio config (AAC profile, freqIdx, chanCfg) and optional default sample size
+        var profile = 2 // AAC-LC default
+        var freqIdx = 4 // 44100 Hz default
+        var chanCfg = 2 // stereo default
+        var trexDefaultSampleSize: UInt32 = 0
+        var foundAudioTrack = false
+
+        for mvex in iterateBoxes(from: moov.payloadStart, to: moov.end) where mvex.type == "mvex" {
+            if let trex = findChild("trex", in: mvex), trex.payloadStart + 20 <= trex.end {
+                trexDefaultSampleSize = readU32(trex.payloadStart + 12)
+            }
+        }
+
+        for trak in iterateBoxes(from: moov.payloadStart, to: moov.end) where trak.type == "trak" {
+            guard let mdia = findChild("mdia", in: trak),
+                  let minf = findChild("minf", in: mdia),
+                  let stbl = findChild("stbl", in: minf),
+                  let stsd = findChild("stsd", in: stbl),
+                  stsd.payloadStart + 8 <= stsd.end else {
+                continue
+            }
+            for entry in iterateBoxes(from: stsd.payloadStart + 8, to: stsd.end) where entry.type == "mp4a" {
+                foundAudioTrack = true
+                // AudioSampleEntry: 8 bytes reserved/data_ref, 8 reserved, 2 chan, 2 sampleSize, 4 reserved, 4 sampleRate (16.16)
+                if entry.payloadStart + 28 <= entry.end {
+                    let ch = (Int(data[entry.payloadStart + 16]) << 8) | Int(data[entry.payloadStart + 17])
+                    let sr = Int(readU32(entry.payloadStart + 24) >> 16)
+                    if ch >= 1 && ch <= 8 { chanCfg = ch }
+                    if sr >= 7350 { freqIdx = sampleRateToFreqIndex(sr) }
+                }
+                // Parse esds box for exact AudioSpecificConfig (profile, freqIdx, chanCfg)
+                if let esds = findChild("esds", in: entry, skipBytes: 28), esds.payloadStart + 4 < esds.end {
+                    var p = esds.payloadStart + 4 // skip version/flags
+                    while p + 3 < esds.end {
+                        if data[p] == 0x05 { // DecoderSpecificInfoTag
+                            var q = p + 1
+                            // Skip variable-length descriptor size
+                            while q < esds.end && (data[q] & 0x80) != 0 { q += 1 }
+                            q += 1
+                            if q + 1 < esds.end {
+                                let b0 = Int(data[q])
+                                let b1 = Int(data[q + 1])
+                                let objType = b0 >> 3
+                                let fIdx = ((b0 & 0x07) << 1) | (b1 >> 7)
+                                let cCfg = (b1 >> 3) & 0x0F
+                                if objType >= 1 && objType <= 4 { profile = objType }
+                                if fIdx >= 0 && fIdx <= 12 { freqIdx = fIdx }
+                                if cCfg >= 1 && cCfg <= 7 { chanCfg = cCfg }
+                            }
+                            break
+                        }
+                        p += 1
+                    }
+                }
+                break
+            }
+            if foundAudioTrack { break }
+        }
+
+        guard foundAudioTrack else { return nil }
+
+        // 2. Walk every (moof, mdat) pair and wrap each raw AAC sample with a 7-byte ADTS header
+        var aacData = Data()
+        var idx = 0
+        while idx < topBoxes.count {
+            let box = topBoxes[idx]
+            if box.type == "moof", idx + 1 < topBoxes.count, topBoxes[idx + 1].type == "mdat" {
+                let mdat = topBoxes[idx + 1]
+                for traf in iterateBoxes(from: box.payloadStart, to: box.end) where traf.type == "traf" {
+                    var defaultSampleSize = trexDefaultSampleSize
+                    if let tfhd = findChild("tfhd", in: traf), tfhd.payloadStart + 8 <= tfhd.end {
+                        let tfhdFlags = readU32(tfhd.payloadStart) & 0x00FFFFFF
+                        var p = tfhd.payloadStart + 8 // version/flags + track_ID
+                        if (tfhdFlags & 0x000001) != 0 { p += 8 } // base_data_offset
+                        if (tfhdFlags & 0x000002) != 0 { p += 4 } // sample_description_index
+                        if (tfhdFlags & 0x000008) != 0 { p += 4 } // default_sample_duration
+                        if (tfhdFlags & 0x000010) != 0, p + 4 <= tfhd.end {
+                            defaultSampleSize = readU32(p)
+                        }
+                    }
+
+                    guard let trun = findChild("trun", in: traf), trun.payloadStart + 8 <= trun.end else {
+                        continue
+                    }
+                    let trunFlags = readU32(trun.payloadStart) & 0x00FFFFFF
+                    let sampleCount = Int(readU32(trun.payloadStart + 4))
+                    var p = trun.payloadStart + 8
+                    var sampleStart = mdat.payloadStart
+                    if (trunFlags & 0x000001) != 0, p + 4 <= trun.end {
+                        let dataOffset = Int(Int32(bitPattern: readU32(p)))
+                        let computed = box.start + dataOffset
+                        if computed >= mdat.payloadStart && computed <= mdat.end {
+                            sampleStart = computed
+                        }
+                        p += 4
+                    }
+                    if (trunFlags & 0x000004) != 0 { p += 4 } // first_sample_flags
+
+                    let hasDuration = (trunFlags & 0x000100) != 0
+                    let hasSize = (trunFlags & 0x000200) != 0
+                    let hasFlags = (trunFlags & 0x000400) != 0
+                    let hasCTO = (trunFlags & 0x000800) != 0
+
+                    for _ in 0..<sampleCount {
+                        if hasDuration { p += 4 }
+                        let sSize: Int
+                        if hasSize {
+                            guard p + 4 <= trun.end else { break }
+                            sSize = Int(readU32(p))
+                            p += 4
+                        } else {
+                            sSize = Int(defaultSampleSize)
+                        }
+                        if hasFlags { p += 4 }
+                        if hasCTO { p += 4 }
+
+                        guard sSize > 0, sampleStart + sSize <= mdat.end else { break }
+
+                        let frameLen = sSize + 7
+                        var adts = [UInt8](repeating: 0, count: 7)
+                        adts[0] = 0xFF
+                        adts[1] = 0xF1
+                        adts[2] = UInt8((((profile - 1) & 0x03) << 6) | ((freqIdx & 0x0F) << 2) | ((chanCfg >> 2) & 0x01))
+                        adts[3] = UInt8(((chanCfg & 0x03) << 6) | ((frameLen >> 11) & 0x03))
+                        adts[4] = UInt8((frameLen >> 3) & 0xFF)
+                        adts[5] = UInt8(((frameLen & 0x07) << 5) | 0x1F)
+                        adts[6] = 0xFC
+
+                        aacData.append(contentsOf: adts)
+                        aacData.append(data[sampleStart..<(sampleStart + sSize)])
+                        sampleStart += sSize
+                    }
+                }
+                idx += 2
+            } else {
+                idx += 1
+            }
+        }
+
+        guard aacData.count >= 8_000 else { return nil }
+        let outURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ipod_fmp4_\(UUID().uuidString).aac")
+        do {
+            try aacData.write(to: outURL)
+            return outURL
+        } catch {
+            return nil
+        }
+    }
+
     private func buildExportMetadata(for track: IPodTrack, videoId: String) -> [AVMetadataItem] {
         var metadata: [AVMetadataItem] = []
         let titleItem = AVMutableMetadataItem()
@@ -3544,6 +3832,13 @@ final class IPodStreamingLibrary {
             }
         } else if workingSourceURL.pathExtension.lowercased() == "ts",
                   let extractedAAC = extractADTSFromMPEGTSFile(workingSourceURL) {
+            try? FileManager.default.removeItem(at: workingSourceURL)
+            workingSourceURL = extractedAAC
+        }
+
+        // Convert concatenated fragmented MP4 (HLS fMP4) to clean ADTS AAC before exporting on iOS 12
+        if workingSourceURL.pathExtension.lowercased() == "mp4",
+           let extractedAAC = extractADTSFromFMP4File(workingSourceURL) {
             try? FileManager.default.removeItem(at: workingSourceURL)
             workingSourceURL = extractedAAC
         }
@@ -3719,6 +4014,8 @@ final class IPodStreamingLibrary {
         if let name = filename {
             let fileURL = documentsDirectoryURL().appendingPathComponent(name)
             try? FileManager.default.removeItem(at: fileURL)
+        } else if let matchedURL = matchingLibraryTrack(for: track)?.assetURL, matchedURL.isFileURL {
+            try? FileManager.default.removeItem(at: matchedURL)
         }
 
         IPodMusicLibrary.shared.reloadAllSources()
