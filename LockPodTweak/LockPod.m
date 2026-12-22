@@ -2374,6 +2374,7 @@ static void LockPodCleanupTransitionWindow(void);
 - (void)applyBatteryColorsForFraction:(double)fraction {
     UIDeviceBatteryState state = [UIDevice currentDevice].batteryState;
     BOOL isChargingOrFull = (state == UIDeviceBatteryStateCharging || state == UIDeviceBatteryStateFull);
+    BOOL isFullPercent = (state == UIDeviceBatteryStateFull || fraction >= 0.995);
     BOOL isLowPowerMode = [NSProcessInfo processInfo].isLowPowerModeEnabled;
     BOOL isLow = (!isChargingOrFull && !isLowPowerMode && fraction <= 0.15);
 
@@ -2384,7 +2385,7 @@ static void LockPodCleanupTransitionWindow(void);
     UIColor *tint = nil;
     if (isLowPowerMode) {
         tint = lowPowerOrange;
-    } else if (isChargingOrFull) {
+    } else if (isChargingOrFull && !isFullPercent) {
         tint = chargingAccent;
     } else if (isLow) {
         tint = lowRed;

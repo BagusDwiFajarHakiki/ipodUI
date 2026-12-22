@@ -4835,6 +4835,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private func applyBatteryThemeColors(fraction: Double) {
         let state = UIDevice.current.batteryState
         let isChargingOrFull = (state == .charging || state == .full)
+        let isFullPercent = (state == .full || fraction >= 0.995)
         let isLowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
         let isLow = !isChargingOrFull && !isLowPowerMode && fraction <= 0.15
 
@@ -4845,7 +4846,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         let activeColor: UIColor?
         if isLowPowerMode {
             activeColor = lowPowerOrange
-        } else if isChargingOrFull {
+        } else if isChargingOrFull && !isFullPercent {
             activeColor = chargingAccent
         } else if isLow {
             activeColor = lowRed
