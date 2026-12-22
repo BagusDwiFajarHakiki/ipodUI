@@ -3987,8 +3987,17 @@ final class IPodStreamingLibrary {
                                 return
                             }
                         }
+                        let fileSize = (try? FileManager.default.attributesOfItem(atPath: workingSourceURL.path)[.size] as? Int64) ?? -1
+                        var headHex = "none"
+                        if let h = try? FileHandle(forReadingFrom: workingSourceURL) {
+                            let bytes = h.readData(ofLength: 8)
+                            h.closeFile()
+                            headHex = bytes.map { String(format: "%02x", $0) }.joined()
+                        }
+                        let diag = "[\(ext),\(fileSize)B,\(headHex)]"
                         try? FileManager.default.removeItem(at: workingSourceURL)
-                        let msg = exporter.error?.localizedDescription ?? "Failed to save song"
+                        let baseMsg = exporter.error?.localizedDescription ?? "Failed to save song"
+                        let msg = "\(baseMsg) \(diag)"
                         if let fallback = onExportFailureFallback {
                             fallback(msg)
                         } else {

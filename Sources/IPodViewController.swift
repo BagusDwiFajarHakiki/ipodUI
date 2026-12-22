@@ -931,7 +931,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private func loadPodcastsCatalog(discoverRandom: Bool = false, transitionDirection: Int = 0) {
         activePodcastSearchQuery = nil
         if discoverRandom {
-            screenView.showCoverFlowLoading(title: "Discover", loadingText: "Loading Podcasts", transitionDirection: transitionDirection)
+            screenView.showCoverFlowLoading(title: "Browse", loadingText: "Loading Podcasts", transitionDirection: transitionDirection)
             IPodPodcastLibrary.shared.discoverRecommendedShows { [weak self] found in
                 guard let self = self,
                       let top = self.menuStack.last,
@@ -1432,7 +1432,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         if case .podcasts = top.node {
             let isSearching = (activePodcastSearchQuery != nil)
             let isDiscovering = !isSearching && IPodPodcastLibrary.shared.isShowingDiscovery
-            let baseTitle = activePodcastSearchQuery ?? (isDiscovering ? "Discover" : "Podcasts")
+            let baseTitle = activePodcastSearchQuery ?? (isDiscovering ? "Browse" : "Podcasts")
             if IPodPodcastLibrary.shared.isFetchingShows {
                 screenView.showCoverFlowLoading(title: baseTitle, loadingText: isSearching ? "Searching podcasts..." : "Loading Podcasts", transitionDirection: transitionDirection)
                 return
@@ -1452,11 +1452,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 showTrailingRefresh: true,
                 searchQuery: activePodcastSearchQuery,
                 searchSubtitle: "Podcast title or creator",
+                refreshTitle: "Browse",
                 refreshSubtitle: isSearching ? "Reload podcast results" : "Discover recommended podcasts",
+                refreshUseBrowseIcon: true,
                 pinnedTrackIds: pinnedIds,
                 showPinnedCheckmark: isSearching || isDiscovering,
                 emptyTitle: "No Podcasts",
-                emptySubtitle: "Tap Search or Refresh",
+                emptySubtitle: "Tap Search or Browse",
                 transitionDirection: transitionDirection
             )
             return

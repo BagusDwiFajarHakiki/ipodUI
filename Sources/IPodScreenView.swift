@@ -3649,6 +3649,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let statusBannerAccentView = UIView()
     private let statusBannerLabel = UILabel()
     private var statusBannerWidthConstraint: NSLayoutConstraint!
+    private var statusBannerHeightConstraint: NSLayoutConstraint!
     private var statusBannerIsError = false
     private var statusBannerTimer: Timer?
     private var statusBannerSequence: Int = 0
@@ -3706,7 +3707,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private var coverPickerSelectedIds = Set<String>()
     private var coverPinnedIds = Set<String>()
     private var coverSearchSubtitle: String = "Song title, artist, or album"
+    private var coverRefreshTitle: String = "Refresh"
     private var coverRefreshSubtitle: String = "Reload latest songs"
+    private var coverRefreshUseBrowseIcon: Bool = false
     private var coverEmptyTitle: String = "No Songs"
     private var coverEmptySubtitle: String = "Sync music to Library/Documents"
     private var activeSearchQuery: String?
@@ -4208,6 +4211,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         addSubview(tintModalView)
 
         statusBannerWidthConstraint = statusBannerContainer.widthAnchor.constraint(equalToConstant: 22)
+        statusBannerHeightConstraint = statusBannerContainer.heightAnchor.constraint(equalToConstant: 22)
 
         UIDevice.current.isBatteryMonitoringEnabled = true
         let level = UIDevice.current.batteryLevel
@@ -4422,7 +4426,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
             statusBannerContainer.centerXAnchor.constraint(equalTo: headerBar.centerXAnchor),
             statusBannerContainer.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            statusBannerContainer.heightAnchor.constraint(equalToConstant: 22),
+            statusBannerHeightConstraint,
             statusBannerWidthConstraint,
 
             statusBannerPillView.topAnchor.constraint(equalTo: statusBannerContainer.topAnchor),
@@ -4520,14 +4524,20 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 || lower.contains("missing")
                 || lower.contains("error")
 
+            let isDiagMessage = message.contains("[") && message.contains("B,")
+            self.statusBannerLabel.numberOfLines = isDiagMessage ? 0 : 1
+            self.statusBannerLabel.lineBreakMode = isDiagMessage ? .byWordWrapping : .byTruncatingTail
             self.statusBannerLabel.text = message
             self.applyStatusBannerTheme()
             self.headerBar.bringSubviewToFront(self.statusBannerContainer)
 
             let barWidth = self.headerBar.bounds.width > 40 ? self.headerBar.bounds.width : max(260, self.bounds.width)
-            let maxWidth = max(140.0, barWidth - 20.0)
-            let measuredTextW = ceil(self.statusBannerLabel.sizeThatFits(CGSize(width: maxWidth - 34.0, height: 22.0)).width)
+            let maxWidth = max(140.0, barWidth - 10.0)
+            let measuredSize = self.statusBannerLabel.sizeThatFits(CGSize(width: maxWidth - 34.0, height: isDiagMessage ? 80.0 : 22.0))
+            let measuredTextW = ceil(measuredSize.width)
             let expandedWidth = min(maxWidth, max(92.0, measuredTextW + 34.0))
+            let expandedHeight: CGFloat = isDiagMessage ? max(22.0, ceil(measuredSize.height) + 10.0) : 22.0
+            self.statusBannerHeightConstraint.constant = expandedHeight
             let statusItems = self.statusBarAccessoryViews()
 
             if self.isStatusBannerVisible {
@@ -5649,7 +5659,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         showPlaylistsCard: Bool = false,
         searchQuery: String? = nil,
         searchSubtitle: String = "Song title, artist, or album",
+        refreshTitle: String = "Refresh",
         refreshSubtitle: String = "Reload latest songs",
+        refreshUseBrowseIcon: Bool = false,
         isPickerMode: Bool = false,
         pickerSelectedTrackIds: Set<String> = [],
         pinnedTrackIds: Set<String> = [],
@@ -5686,7 +5698,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         self.coverPickerSelectedIds = pickerSelectedTrackIds
         self.coverPinnedIds = pinnedTrackIds
         self.coverSearchSubtitle = searchSubtitle
+        self.coverRefreshTitle = refreshTitle
         self.coverRefreshSubtitle = refreshSubtitle
+        self.coverRefreshUseBrowseIcon = refreshUseBrowseIcon
         self.coverEmptyTitle = emptyTitle
         self.coverEmptySubtitle = emptySubtitle
         self.activeSearchQuery = searchQuery
@@ -6249,7 +6263,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             }
             onActiveCoverImageChanged?(nil)
         case .refresh:
-            coverTitleLabel.text = "Refresh"
+            coverTitleLabel.text = coverRefreshTitle
             coverArtistLabel.text = coverRefreshSubtitle
             onActiveCoverImageChanged?(nil)
         }
@@ -8485,6 +8499,63 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         return UIGraphicsGetImageFromCurrentImageContext()
     }
 
+    private func makeBrowseCoverImage() -> UIImage? {
+        let size = CGSize(width: 100, height: 100)
+        UIGraphicsBeginImageContextWithOptions(size, false, 0)
+        defer { UIGraphicsEndImageContext() }
+
+        let glyphColor: UIColor = theme == .obsidian
+            ? UIColor(white: 0.92, alpha: 1.0)
+            : theme.primaryText
+
+        let center = CGPoint(x: size.width / 2.0, y: size.height / 2.0)
+        let radius: CGFloat = 20.0
+
+        let circle = UIBezierPath(
+            arcCenter: center,
+            radius: radius,
+            startAngle: 0,
+            endAngle: .pi * 2.0,
+            clockwise: true
+        )
+        circle.lineWidth = 3.2
+        glyphColor.setStroke()
+        circle.stroke()
+
+        // Compass needle (tilted 45 degrees)
+        let needle = UIBezierPath()
+        let angle: CGFloat = -.pi / 4.0
+        let tipLen: CGFloat = 11.5
+        let sideLen: CGFloat = 4.2
+        let perpAngle = angle + .pi / 2.0
+
+        let north = CGPoint(x: center.x + tipLen * cos(angle), y: center.y + tipLen * sin(angle))
+        let south = CGPoint(x: center.x - tipLen * cos(angle), y: center.y - tipLen * sin(angle))
+        let east = CGPoint(x: center.x + sideLen * cos(perpAngle), y: center.y + sideLen * sin(perpAngle))
+        let west = CGPoint(x: center.x - sideLen * cos(perpAngle), y: center.y - sideLen * sin(perpAngle))
+
+        // Filled top half
+        needle.move(to: north)
+        needle.addLine(to: east)
+        needle.addLine(to: west)
+        needle.close()
+        glyphColor.setFill()
+        needle.fill()
+
+        // Outlined bottom half
+        let southHalf = UIBezierPath()
+        southHalf.move(to: south)
+        southHalf.addLine(to: east)
+        southHalf.addLine(to: west)
+        southHalf.close()
+        southHalf.lineWidth = 2.0
+        southHalf.lineJoinStyle = .round
+        glyphColor.setStroke()
+        southHalf.stroke()
+
+        return UIGraphicsGetImageFromCurrentImageContext()
+    }
+
     private func makeNewPlaylistCoverImage() -> UIImage? {
         let size = CGSize(width: 100, height: 100)
         UIGraphicsBeginImageContextWithOptions(size, false, 0)
@@ -8597,7 +8668,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         case .search:
             cell.configure(image: makeSearchCoverImage(), showReflection: false, isVideoAspect: isCoverVideoMode)
         case .refresh:
-            cell.configure(image: makeRefreshCoverImage(), showReflection: false, isVideoAspect: isCoverVideoMode)
+            let icon = coverRefreshUseBrowseIcon ? makeBrowseCoverImage() : makeRefreshCoverImage()
+            cell.configure(image: icon, showReflection: false, isVideoAspect: isCoverVideoMode)
         }
         if hiddenCoverReturnIndex == indexPath.item {
             cell.coverImageView.alpha = 0.0
