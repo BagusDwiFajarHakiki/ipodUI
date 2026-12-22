@@ -25,7 +25,9 @@ final class IPodPodcastLibrary {
 
     private(set) var savedShows: [IPodPodcastShow] = []
     private(set) var searchShows: [IPodPodcastShow] = []
+    private(set) var discoveryShows: [IPodPodcastShow] = []
     private(set) var isSearchingCatalog = false
+    private(set) var isShowingDiscovery = false
     private(set) var isFetchingShows = false
     private(set) var isFetchingEpisodes = false
     private(set) var lastFetchWasNetworkError = false
@@ -37,10 +39,23 @@ final class IPodPodcastLibrary {
     private var fetchGeneration: Int = 0
     private var episodeFetchGeneration: Int = 0
     private var progressByEpisodeId: [String: TimeInterval] = [:]
+    private var listenCountsByShowId: [String: Int] = [:]
+    private var discoveryQueryCursor: Int = 0
+    private let discoveryQueries = [
+        "podcast indonesia",
+        "podcast teknologi",
+        "podcast komedi indonesia",
+        "podcast bisnis indonesia",
+        "podcast horor indonesia",
+        "podcast sejarah cerita",
+        "podcast edukasi sains",
+        "podcast obrolan santai"
+    ]
     private let lock = NSLock()
 
     private let savedDefaultsKey = "ipod_saved_podcasts_v1"
     private let progressDefaultsKey = "ipod_podcast_progress_v1"
+    private let listenCountsDefaultsKey = "ipod_podcast_listen_counts_v1"
 
     private lazy var session: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -53,6 +68,7 @@ final class IPodPodcastLibrary {
     private init() {
         savedShows = loadSavedShows()
         progressByEpisodeId = loadSavedProgress()
+        listenCountsByShowId = UserDefaults.standard.dictionary(forKey: listenCountsDefaultsKey) as? [String: Int] ?? [:]
         loadArtworksAsync(for: savedShows)
     }
 
@@ -79,19 +95,39 @@ final class IPodPodcastLibrary {
     }
 
     var displayShowTracks: [IPodTrack] {
-        let list = isSearchingCatalog ? searchShows : savedShows
+        let list: [IPodPodcastShow]
+        if isSearchingCatalog {
+            list = searchShows
+        } else if isShowingDiscovery {
+            list = discoveryShows
+        } else {
+            list = savedShows
+        }
         return list.map { makeTrack(from: $0) }
     }
 
     func show(forTrackId trackId: String) -> IPodPodcastShow? {
         let sid = Self.showId(fromTrackId: trackId)
         if let s = savedShows.first(where: { $0.id == sid }) { return s }
+        if let s = discoveryShows.first(where: { $0.id == sid }) { return s }
         return searchShows.first(where: { $0.id == sid })
     }
 
     func show(withId showId: String) -> IPodPodcastShow? {
         if let s = savedShows.first(where: { $0.id == showId }) { return s }
+        if let s = discoveryShows.first(where: { $0.id == showId }) { return s }
         return searchShows.first(where: { $0.id == showId })
+    }
+
+    func recordShowListen(forEpisodeTrackId trackId: String) {
+        let epId = Self.episodeId(fromTrackId: trackId)
+        let sid = epId.components(separatedBy: "_").first ?? ""
+        guard !sid.isEmpty else { return }
+        lock.lock()
+        listenCountsByShowId[sid] = (listenCountsByShowId[sid] ?? 0) + 1
+        let snap = listenCountsByShowId
+        lock.unlock()
+        UserDefaults.standard.set(snap, forKey: listenCountsDefaultsKey)
     }
 
     func isSaved(trackId: String) -> Bool {
@@ -117,11 +153,117 @@ final class IPodPodcastLibrary {
     @discardableResult
     func restoreMainCatalogAfterSearch() -> Bool {
         isSearchingCatalog = false
+        isShowingDiscovery = false
         isFetchingShows = false
         searchShows = []
         lastFetchWasNetworkError = false
         loadArtworksAsync(for: savedShows)
         return true
+    }
+
+    func discoverRecommendedShows(completion: @escaping (Bool) -> Void) {
+        isSearchingCatalog = false
+        isShowingDiscovery = true
+        isFetchingShows = true
+        lastFetchWasNetworkError = false
+        fetchGeneration &+= 1
+        let activeGen = fetchGeneration
+
+        var terms: [String] = []
+        let topShows = savedShows.sorted {
+            (listenCountsByShowId[$0.id] ?? 0) > (listenCountsByShowId[$1.id] ?? 0)
+        }
+        for show in topShows.prefix(2) {
+            let author = show.author.trimmingCharacters(in: .whitespacesAndNewlines)
+            if author.count >= 3 && author.lowercased() != "podcast" {
+                terms.append(author)
+            } else {
+                let firstWord = show.title.split(separator: " ").prefix(2).joined(separator: " ")
+                if firstWord.count >= 3 {
+                    terms.append(firstWord)
+                }
+            }
+        }
+        let q1 = discoveryQueries[discoveryQueryCursor % discoveryQueries.count]
+        discoveryQueryCursor = (discoveryQueryCursor + 1) % discoveryQueries.count
+        let q2 = discoveryQueries[discoveryQueryCursor % discoveryQueries.count]
+        discoveryQueryCursor = (discoveryQueryCursor + 1) % discoveryQueries.count
+        terms.append(q1)
+        terms.append(q2)
+
+        let group = DispatchGroup()
+        let resultLock = NSLock()
+        var collected: [IPodPodcastShow] = []
+        var seenIds = Set<String>(savedShows.map { $0.id })
+        var anyHTTP200 = false
+
+        for term in terms {
+            var components = URLComponents(string: "https://itunes.apple.com/search")
+            components?.queryItems = [
+                URLQueryItem(name: "media", value: "podcast"),
+                URLQueryItem(name: "entity", value: "podcast"),
+                URLQueryItem(name: "limit", value: "15"),
+                URLQueryItem(name: "term", value: term)
+            ]
+            guard let url = components?.url else { continue }
+            group.enter()
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 10.0
+            session.dataTask(with: req) { data, response, error in
+                defer { group.leave() }
+                guard error == nil,
+                      let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                      let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let results = json["results"] as? [[String: Any]] else {
+                    return
+                }
+                resultLock.lock()
+                anyHTTP200 = true
+                for item in results {
+                    guard let feedURL = (item["feedUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !feedURL.isEmpty,
+                          let title = (item["collectionName"] as? String ?? item["trackName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !title.isEmpty else {
+                        continue
+                    }
+                    let rawId: String
+                    if let colId = item["collectionId"] as? NSNumber {
+                        rawId = colId.stringValue
+                    } else {
+                        rawId = String(abs(feedURL.hashValue))
+                    }
+                    guard !seenIds.contains(rawId) else { continue }
+                    seenIds.insert(rawId)
+                    let author = (item["artistName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Podcast"
+                    let artURL = (item["artworkUrl600"] as? String) ?? (item["artworkUrl100"] as? String) ?? ""
+                    collected.append(IPodPodcastShow(
+                        id: rawId,
+                        title: title,
+                        author: author.isEmpty ? "Podcast" : author,
+                        feedURL: feedURL,
+                        artworkURL: artURL
+                    ))
+                }
+                resultLock.unlock()
+            }.resume()
+        }
+
+        group.notify(queue: .main) { [weak self] in
+            guard let self = self, self.fetchGeneration == activeGen else { return }
+            self.isFetchingShows = false
+            if !anyHTTP200 && collected.isEmpty {
+                self.lastFetchWasNetworkError = true
+                self.discoveryShows = []
+                completion(false)
+                return
+            }
+            let shuffled = Array(collected.shuffled().prefix(30))
+            self.lastFetchWasNetworkError = false
+            self.discoveryShows = shuffled
+            self.loadArtworksAsync(for: shuffled)
+            completion(!shuffled.isEmpty)
+        }
     }
 
     func cachedEpisodeTracks(for show: IPodPodcastShow) -> [IPodTrack] {

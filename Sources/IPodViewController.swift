@@ -928,12 +928,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
     }
 
-    private func loadPodcastsCatalog(refreshFeeds: Bool = false, transitionDirection: Int = 0) {
+    private func loadPodcastsCatalog(discoverRandom: Bool = false, transitionDirection: Int = 0) {
         activePodcastSearchQuery = nil
-        _ = IPodPodcastLibrary.shared.restoreMainCatalogAfterSearch()
-        if refreshFeeds && !IPodPodcastLibrary.shared.savedShows.isEmpty {
-            screenView.showCoverFlowLoading(title: "Podcasts", loadingText: "Refreshing Podcasts", transitionDirection: transitionDirection)
-            IPodPodcastLibrary.shared.refreshAllSavedShowFeeds { [weak self] in
+        if discoverRandom {
+            screenView.showCoverFlowLoading(title: "Discover", loadingText: "Loading Podcasts", transitionDirection: transitionDirection)
+            IPodPodcastLibrary.shared.discoverRecommendedShows { [weak self] found in
                 guard let self = self,
                       let top = self.menuStack.last,
                       case .podcasts = top.node,
@@ -942,9 +941,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 let idx = tracks.isEmpty ? 0 : 1
                 self.menuStack[self.menuStack.count - 1] = (.podcasts, idx)
                 self.renderTopMenu(restoreIndex: idx)
+                if !found && !IPodPodcastLibrary.shared.lastFetchWasNetworkError {
+                    self.screenView.showStatusBanner("No recommendations found")
+                }
             }
             return
         }
+        _ = IPodPodcastLibrary.shared.restoreMainCatalogAfterSearch()
         let tracks = IPodPodcastLibrary.shared.displayShowTracks
         let initialIndex = tracks.isEmpty ? 0 : 1
         if !menuStack.isEmpty, case .podcasts = menuStack[menuStack.count - 1].node {
@@ -1428,17 +1431,18 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
         if case .podcasts = top.node {
             let isSearching = (activePodcastSearchQuery != nil)
-            let baseTitle = activePodcastSearchQuery ?? "Podcasts"
+            let isDiscovering = !isSearching && IPodPodcastLibrary.shared.isShowingDiscovery
+            let baseTitle = activePodcastSearchQuery ?? (isDiscovering ? "Discover" : "Podcasts")
             if IPodPodcastLibrary.shared.isFetchingShows {
                 screenView.showCoverFlowLoading(title: baseTitle, loadingText: isSearching ? "Searching podcasts..." : "Loading Podcasts", transitionDirection: transitionDirection)
                 return
             }
             let tracks = IPodPodcastLibrary.shared.displayShowTracks
-            if isSearching && tracks.isEmpty && IPodPodcastLibrary.shared.lastFetchWasNetworkError {
+            if (isSearching || isDiscovering) && tracks.isEmpty && IPodPodcastLibrary.shared.lastFetchWasNetworkError {
                 screenView.showCoverFlowNoInternet(title: baseTitle, transitionDirection: transitionDirection)
                 return
             }
-            let pinnedIds = isSearching ? Set(IPodPodcastLibrary.shared.savedShows.map { "podshow_\($0.id)" }) : []
+            let pinnedIds = (isSearching || isDiscovering) ? Set(IPodPodcastLibrary.shared.savedShows.map { "podshow_\($0.id)" }) : []
             screenView.showSongsCoverFlow(
                 title: baseTitle,
                 tracks: tracks,
@@ -1448,11 +1452,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 showTrailingRefresh: true,
                 searchQuery: activePodcastSearchQuery,
                 searchSubtitle: "Podcast title or creator",
-                refreshSubtitle: isSearching ? "Reload podcast results" : "Refresh favorite podcasts",
+                refreshSubtitle: isSearching ? "Reload podcast results" : "Discover recommended podcasts",
                 pinnedTrackIds: pinnedIds,
-                showPinnedCheckmark: isSearching,
+                showPinnedCheckmark: isSearching || isDiscovering,
                 emptyTitle: "No Podcasts",
-                emptySubtitle: "Tap Search to find podcasts",
+                emptySubtitle: "Tap Search or Refresh",
                 transitionDirection: transitionDirection
             )
             return
@@ -1844,8 +1848,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             return
         }
         if let top = menuStack.last, case .podcasts = top.node,
-           let query = activePodcastSearchQuery, !query.isEmpty {
-            loadPodcastsCatalog(transitionDirection: -1)
+           ((activePodcastSearchQuery?.isEmpty == false) || IPodPodcastLibrary.shared.isShowingDiscovery) {
+            loadPodcastsCatalog(discoverRandom: false, transitionDirection: -1)
             return
         }
         if menuStack.count > 1 {
@@ -1965,7 +1969,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     let tracks = IPodPodcastLibrary.shared.displayShowTracks
                     if let trackIdx = screenView.selectedCoverTrackIndex, tracks.indices.contains(trackIdx) {
                         let showTrack = tracks[trackIdx]
-                        if activePodcastSearchQuery != nil && !IPodPodcastLibrary.shared.isSaved(trackId: showTrack.id) {
+                        if (activePodcastSearchQuery != nil || IPodPodcastLibrary.shared.isShowingDiscovery) && !IPodPodcastLibrary.shared.isSaved(trackId: showTrack.id) {
                             if let added = IPodPodcastLibrary.shared.toggleSavedShow(forTrackId: showTrack.id) {
                                 IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
                                 screenView.updateRadioSearchSelection(trackId: showTrack.id, isSelected: added)
@@ -2215,7 +2219,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 if let query = activePodcastSearchQuery, !query.isEmpty {
                     performPodcastSearch(query: query)
                 } else {
-                    loadPodcastsCatalog(refreshFeeds: true)
+                    loadPodcastsCatalog(discoverRandom: true)
                 }
                 return
             }
@@ -3486,6 +3490,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         if let url = track.assetURL {
             let effectiveResume: Double
             if resumeFromSeconds <= 0 && !isWatchdogRetry && IPodPodcastLibrary.isEpisodeTrackId(track.id) {
+                IPodPodcastLibrary.shared.recordShowListen(forEpisodeTrackId: track.id)
                 effectiveResume = IPodPodcastLibrary.shared.savedProgress(forEpisodeTrackId: track.id)
             } else {
                 effectiveResume = resumeFromSeconds

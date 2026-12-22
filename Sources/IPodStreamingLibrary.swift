@@ -3965,7 +3965,22 @@ final class IPodStreamingLibrary {
                             self.completeSuccessfulDownload(videoId: videoId, filename: filename)
                             return
                         }
-                        if isPureAudio && asset.isPlayable && workingSourceURL.pathExtension.lowercased() == "mp4" {
+                        if self.transcodeViaAssetReaderWriter(sourceURL: workingSourceURL, destURL: destURL, metadata: []) {
+                            try? FileManager.default.removeItem(at: workingSourceURL)
+                            self.completeSuccessfulDownload(videoId: videoId, filename: filename)
+                            return
+                        }
+                        let ext = workingSourceURL.pathExtension.lowercased()
+                        if ext == "aac" {
+                            let aacFilename = (filename as NSString).deletingPathExtension + ".aac"
+                            let aacDestURL = self.documentsDirectoryURL().appendingPathComponent(aacFilename)
+                            try? FileManager.default.removeItem(at: aacDestURL)
+                            if (try? FileManager.default.moveItem(at: workingSourceURL, to: aacDestURL)) != nil {
+                                self.completeSuccessfulDownload(videoId: videoId, filename: aacFilename)
+                                return
+                            }
+                        }
+                        if isPureAudio && asset.isPlayable && ext == "mp4" {
                             try? FileManager.default.removeItem(at: destURL)
                             if (try? FileManager.default.moveItem(at: workingSourceURL, to: destURL)) != nil {
                                 self.completeSuccessfulDownload(videoId: videoId, filename: filename)

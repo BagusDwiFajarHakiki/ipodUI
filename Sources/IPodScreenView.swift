@@ -330,7 +330,7 @@ enum IPodColorTheme: CaseIterable {
     }
 
     var usesWhiteObsidianDefaultAccent: Bool {
-        return self == .obsidian && !IPodAppearancePreferences.shared.isCustomTintActive
+        return self == .obsidian
     }
 
     var activeAccentColor: UIColor {
