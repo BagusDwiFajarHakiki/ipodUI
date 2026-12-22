@@ -1443,22 +1443,24 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 return
             }
             let pinnedIds = (isSearching || isDiscovering) ? Set(IPodPodcastLibrary.shared.savedShows.map { "podshow_\($0.id)" }) : []
+            let isBrowseHome = (!isSearching && !isDiscovering)
             screenView.showSongsCoverFlow(
                 title: baseTitle,
                 tracks: tracks,
                 selectedIndex: restoreIndex,
                 animateFromNowPlaying: false,
                 showStreamingRefresh: true,
-                showTrailingRefresh: true,
+                showTrailingRefresh: !isBrowseHome,
                 searchQuery: activePodcastSearchQuery,
-                searchSubtitle: "Podcast title or creator",
-                refreshTitle: "Browse",
-                refreshSubtitle: isSearching ? "Reload podcast results" : "Discover recommended podcasts",
-                refreshUseBrowseIcon: true,
+                searchSubtitle: isBrowseHome ? "Discover recommended podcasts" : "Podcast title or creator",
+                refreshTitle: "Refresh",
+                refreshSubtitle: isSearching ? "Reload podcast results" : "More recommended podcasts",
+                refreshUseBrowseIcon: false,
+                leadingIsBrowse: isBrowseHome,
                 pinnedTrackIds: pinnedIds,
                 showPinnedCheckmark: isSearching || isDiscovering,
                 emptyTitle: "No Podcasts",
-                emptySubtitle: "Tap Search or Browse",
+                emptySubtitle: isBrowseHome ? "Tap Browse to discover" : "Tap Search or Refresh",
                 transitionDirection: transitionDirection
             )
             return
@@ -2214,7 +2216,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 return
             }
             if screenView.isSearchItemSelected {
-                presentPodcastSearchPopup()
+                let isSearching = (activePodcastSearchQuery != nil)
+                let isDiscovering = !isSearching && IPodPodcastLibrary.shared.isShowingDiscovery
+                if !isSearching && !isDiscovering {
+                    loadPodcastsCatalog(discoverRandom: true)
+                } else {
+                    presentPodcastSearchPopup()
+                }
                 return
             }
             if screenView.isRefreshItemSelected {

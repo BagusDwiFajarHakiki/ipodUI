@@ -3784,6 +3784,65 @@ final class IPodStreamingLibrary {
         }
     }
 
+    private func extractADTSFromID3AACFile(_ sourceURL: URL) -> URL? {
+        guard let data = try? Data(contentsOf: sourceURL, options: .mappedIfSafe),
+              data.count >= 16 else {
+            return nil
+        }
+
+        let total = data.count
+        var out = Data()
+        out.reserveCapacity(total)
+        var i = 0
+
+        data.withUnsafeBytes { (rawBuf: UnsafeRawBufferPointer) in
+            guard let ptr = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            while i < total {
+                // Skip ID3v2 tag (header = 10 bytes, synchsafe size at bytes 6..9)
+                if i + 10 <= total &&
+                   ptr[i] == 0x49 && ptr[i + 1] == 0x44 && ptr[i + 2] == 0x33 {
+                    let s0 = Int(ptr[i + 6] & 0x7F)
+                    let s1 = Int(ptr[i + 7] & 0x7F)
+                    let s2 = Int(ptr[i + 8] & 0x7F)
+                    let s3 = Int(ptr[i + 9] & 0x7F)
+                    let tagSize = (s0 << 21) | (s1 << 14) | (s2 << 7) | s3
+                    let footer = (ptr[i + 5] & 0x10) != 0 ? 10 : 0
+                    let step = 10 + tagSize + footer
+                    if step > 0 && i + step <= total {
+                        i += step
+                        continue
+                    } else {
+                        break
+                    }
+                }
+
+                // Read ADTS AAC frame (syncword 0xFFF, layer == 00)
+                if i + 7 <= total && ptr[i] == 0xFF && (ptr[i + 1] & 0xF6) == 0xF0 {
+                    let frameLen = (Int(ptr[i + 3] & 0x03) << 11) |
+                                   (Int(ptr[i + 4]) << 3) |
+                                   (Int(ptr[i + 5]) >> 5)
+                    if frameLen >= 7 && i + frameLen <= total {
+                        out.append(ptr + i, count: frameLen)
+                        i += frameLen
+                        continue
+                    }
+                }
+
+                i += 1
+            }
+        }
+
+        guard out.count > 1024 else { return nil }
+        let outURL = sourceURL.deletingPathExtension().appendingPathExtension("aac")
+        try? FileManager.default.removeItem(at: outURL)
+        do {
+            try out.write(to: outURL, options: .atomic)
+            return outURL
+        } catch {
+            return nil
+        }
+    }
+
     private func exportDownloadedAudioToM4A(
         tempFileURL: URL,
         track: IPodTrack,
@@ -3806,7 +3865,11 @@ final class IPodStreamingLibrary {
         if let sniffHandle = try? FileHandle(forReadingFrom: workingSourceURL) {
             let head = sniffHandle.readData(ofLength: 512)
             sniffHandle.closeFile()
-            if head.count >= 189 && head[0] == 0x47 && head[188] == 0x47 {
+            if head.count >= 3 && head[0] == 0x49 && head[1] == 0x44 && head[2] == 0x33,
+               let extractedAAC = extractADTSFromID3AACFile(workingSourceURL) {
+                try? FileManager.default.removeItem(at: workingSourceURL)
+                workingSourceURL = extractedAAC
+            } else if head.count >= 189 && head[0] == 0x47 && head[188] == 0x47 {
                 if let extractedAAC = extractADTSFromMPEGTSFile(workingSourceURL) {
                     try? FileManager.default.removeItem(at: workingSourceURL)
                     workingSourceURL = extractedAAC
@@ -3987,17 +4050,8 @@ final class IPodStreamingLibrary {
                                 return
                             }
                         }
-                        let fileSize = (try? FileManager.default.attributesOfItem(atPath: workingSourceURL.path)[.size] as? Int64) ?? -1
-                        var headHex = "none"
-                        if let h = try? FileHandle(forReadingFrom: workingSourceURL) {
-                            let bytes = h.readData(ofLength: 8)
-                            h.closeFile()
-                            headHex = bytes.map { String(format: "%02x", $0) }.joined()
-                        }
-                        let diag = "[\(ext),\(fileSize)B,\(headHex)]"
                         try? FileManager.default.removeItem(at: workingSourceURL)
-                        let baseMsg = exporter.error?.localizedDescription ?? "Failed to save song"
-                        let msg = "\(baseMsg) \(diag)"
+                        let msg = exporter.error?.localizedDescription ?? "Failed to save song"
                         if let fallback = onExportFailureFallback {
                             fallback(msg)
                         } else {

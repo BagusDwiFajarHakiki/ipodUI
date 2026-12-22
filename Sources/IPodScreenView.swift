@@ -3649,6 +3649,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let statusBannerAccentView = UIView()
     private let statusBannerLabel = UILabel()
     private var statusBannerWidthConstraint: NSLayoutConstraint!
+    private var playStateWidthConstraint: NSLayoutConstraint!
+    private var playStateTrailingConstraint: NSLayoutConstraint!
     private var statusBannerHeightConstraint: NSLayoutConstraint!
     private var statusBannerIsError = false
     private var statusBannerTimer: Timer?
@@ -3710,6 +3712,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private var coverRefreshTitle: String = "Refresh"
     private var coverRefreshSubtitle: String = "Reload latest songs"
     private var coverRefreshUseBrowseIcon: Bool = false
+    private var coverLeadingIsBrowse: Bool = false
     private var coverEmptyTitle: String = "No Songs"
     private var coverEmptySubtitle: String = "Sync music to Library/Documents"
     private var activeSearchQuery: String?
@@ -4210,6 +4213,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         tintModalView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(tintModalView)
 
+        playStateWidthConstraint = playStateIcon.widthAnchor.constraint(equalToConstant: 0)
+        playStateTrailingConstraint = playStateIcon.trailingAnchor.constraint(equalTo: batteryView.leadingAnchor, constant: 0)
+        playStateIcon.isHidden = true
         statusBannerWidthConstraint = statusBannerContainer.widthAnchor.constraint(equalToConstant: 22)
         statusBannerHeightConstraint = statusBannerContainer.heightAnchor.constraint(equalToConstant: 22)
 
@@ -4251,9 +4257,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             batteryView.widthAnchor.constraint(equalToConstant: 15),
             batteryView.heightAnchor.constraint(equalToConstant: 15),
 
-            playStateIcon.trailingAnchor.constraint(equalTo: batteryView.leadingAnchor, constant: -6),
+            playStateTrailingConstraint,
             playStateIcon.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            playStateIcon.widthAnchor.constraint(equalToConstant: 9),
+            playStateWidthConstraint,
             playStateIcon.heightAnchor.constraint(equalToConstant: 11),
             playStateIcon.leadingAnchor.constraint(greaterThanOrEqualTo: clockLabel.trailingAnchor, constant: 4),
 
@@ -4524,20 +4530,17 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
                 || lower.contains("missing")
                 || lower.contains("error")
 
-            let isDiagMessage = message.contains("[") && message.contains("B,")
-            self.statusBannerLabel.numberOfLines = isDiagMessage ? 0 : 1
-            self.statusBannerLabel.lineBreakMode = isDiagMessage ? .byWordWrapping : .byTruncatingTail
+            self.statusBannerLabel.numberOfLines = 1
+            self.statusBannerLabel.lineBreakMode = .byTruncatingTail
             self.statusBannerLabel.text = message
             self.applyStatusBannerTheme()
             self.headerBar.bringSubviewToFront(self.statusBannerContainer)
 
             let barWidth = self.headerBar.bounds.width > 40 ? self.headerBar.bounds.width : max(260, self.bounds.width)
-            let maxWidth = max(140.0, barWidth - 10.0)
-            let measuredSize = self.statusBannerLabel.sizeThatFits(CGSize(width: maxWidth - 34.0, height: isDiagMessage ? 80.0 : 22.0))
-            let measuredTextW = ceil(measuredSize.width)
+            let maxWidth = max(140.0, barWidth - 20.0)
+            let measuredTextW = ceil(self.statusBannerLabel.sizeThatFits(CGSize(width: maxWidth - 34.0, height: 22.0)).width)
             let expandedWidth = min(maxWidth, max(92.0, measuredTextW + 34.0))
-            let expandedHeight: CGFloat = isDiagMessage ? max(22.0, ceil(measuredSize.height) + 10.0) : 22.0
-            self.statusBannerHeightConstraint.constant = expandedHeight
+            self.statusBannerHeightConstraint.constant = 22.0
             let statusItems = self.statusBarAccessoryViews()
 
             if self.isStatusBannerVisible {
@@ -5416,7 +5419,11 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         )
     }
 
-    func updatePlayState(isPlaying: Bool) {
+    func updatePlayState(isPlaying: Bool, hasActiveMedia: Bool? = nil) {
+        let shouldShow = hasActiveMedia ?? isPlaying || (!playStateIcon.isHidden && hasActiveMedia == nil)
+        playStateIcon.isHidden = !shouldShow
+        playStateWidthConstraint?.constant = shouldShow ? 9 : 0
+        playStateTrailingConstraint?.constant = shouldShow ? -6 : 0
         playStateIcon.isPlayingState = isPlaying
         isPlaybackRunningForLyrics = isPlaying
         if isPlaying {
@@ -5662,6 +5669,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         refreshTitle: String = "Refresh",
         refreshSubtitle: String = "Reload latest songs",
         refreshUseBrowseIcon: Bool = false,
+        leadingIsBrowse: Bool = false,
         isPickerMode: Bool = false,
         pickerSelectedTrackIds: Set<String> = [],
         pinnedTrackIds: Set<String> = [],
@@ -5701,6 +5709,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         self.coverRefreshTitle = refreshTitle
         self.coverRefreshSubtitle = refreshSubtitle
         self.coverRefreshUseBrowseIcon = refreshUseBrowseIcon
+        self.coverLeadingIsBrowse = leadingIsBrowse
         self.coverEmptyTitle = emptyTitle
         self.coverEmptySubtitle = emptySubtitle
         self.activeSearchQuery = searchQuery
@@ -6257,6 +6266,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             if let q = activeSearchQuery, !q.isEmpty {
                 coverTitleLabel.text = q
                 coverArtistLabel.text = "Search results"
+            } else if coverLeadingIsBrowse {
+                coverTitleLabel.text = "Browse"
+                coverArtistLabel.text = coverSearchSubtitle
             } else {
                 coverTitleLabel.text = "Search"
                 coverArtistLabel.text = coverSearchSubtitle
@@ -8666,7 +8678,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         case .newPlaylist:
             cell.configure(image: makeNewPlaylistCoverImage(), showReflection: false, isVideoAspect: false)
         case .search:
-            cell.configure(image: makeSearchCoverImage(), showReflection: false, isVideoAspect: isCoverVideoMode)
+            let icon = coverLeadingIsBrowse ? makeBrowseCoverImage() : makeSearchCoverImage()
+            cell.configure(image: icon, showReflection: false, isVideoAspect: isCoverVideoMode)
         case .refresh:
             let icon = coverRefreshUseBrowseIcon ? makeBrowseCoverImage() : makeRefreshCoverImage()
             cell.configure(image: icon, showReflection: false, isVideoAspect: isCoverVideoMode)
