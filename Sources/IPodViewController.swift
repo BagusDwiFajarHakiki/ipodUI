@@ -134,6 +134,10 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private weak var lastNowPlayingArtworkImage: UIImage?
     private var cachedNowPlayingArtwork: MPMediaItemArtwork?
 
+    override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+        return [.top]
+    }
+
     override var prefersStatusBarHidden: Bool {
         return true
     }

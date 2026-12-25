@@ -3173,7 +3173,6 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
 static const NSInteger kLockPodOverlayTag = 0x4C504F44;
 static IMP orig_dashViewDidLoad = NULL;
 static IMP orig_dashViewWillAppear = NULL;
-static IMP orig_dashViewDidAppear = NULL;
 static IMP orig_dashViewDidDisappear = NULL;
 static IMP orig_dashViewDidLayoutSubviews = NULL;
 static IMP orig_dashSetInScreenOffMode = NULL;
@@ -3274,40 +3273,6 @@ static void hook_dashViewWillAppear(UIViewController *self, SEL _cmd, BOOL anima
     }
     LockPodLockScreenView *overlay = LockPodEnsureOverlayInDashBoard(self);
     [overlay activateOnLockScreen];
-
-    // When pulling down CoverSheet from inside the iPod app (not locked), clip the overlay to ONLY the LCD
-    // so only the LCD curtain slides down while the body & scroll wheel stay anchored underneath.
-    BOOL isLocked = YES;
-    Class lsMgrCls = NSClassFromString(@"SBLockScreenManager");
-    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-    SEL isUILockedSel = NSSelectorFromString(@"isUILocked");
-    if (lsMgrCls && [lsMgrCls respondsToSelector:sharedSel]) {
-        id lsMgr = ((id (*)(id, SEL))objc_msgSend)(lsMgrCls, sharedSel);
-        if (lsMgr && [lsMgr respondsToSelector:isUILockedSel]) {
-            isLocked = ((BOOL (*)(id, SEL))objc_msgSend)(lsMgr, isUILockedSel);
-        }
-    }
-    NSString *targetBID = LockPodDiscoverIPodBundleID(NULL);
-    if (!isLocked && LockPodIsIPodFrontmost(targetBID)) {
-        CAShapeLayer *lcdMask = [CAShapeLayer layer];
-        lcdMask.frame = overlay.bounds;
-        if (overlay.screenView && !CGRectIsEmpty(overlay.screenView.frame)) {
-            lcdMask.path = [UIBezierPath bezierPathWithRoundedRect:overlay.screenView.frame cornerRadius:8.0].CGPath;
-        }
-        overlay.layer.mask = lcdMask;
-    } else {
-        overlay.layer.mask = nil;
-    }
-}
-
-static void hook_dashViewDidAppear(UIViewController *self, SEL _cmd, BOOL animated) {
-    if (orig_dashViewDidAppear) {
-        ((void (*)(id, SEL, BOOL))orig_dashViewDidAppear)(self, _cmd, animated);
-    }
-    LockPodLockScreenView *overlay = (LockPodLockScreenView *)[self.view viewWithTag:kLockPodOverlayTag];
-    if ([overlay isKindOfClass:[LockPodLockScreenView class]]) {
-        overlay.layer.mask = nil;
-    }
 }
 
 static void hook_dashViewDidDisappear(UIViewController *self, SEL _cmd, BOOL animated) {
@@ -3330,11 +3295,6 @@ static void hook_dashViewDidLayoutSubviews(UIViewController *self, SEL _cmd) {
     if ([rawOverlay isKindOfClass:[LockPodLockScreenView class]]) {
         LockPodLockScreenView *overlay = (LockPodLockScreenView *)rawOverlay;
         LockPodLayoutOverlayInHostView(overlay, self.view, self);
-        if ([overlay.layer.mask isKindOfClass:[CAShapeLayer class]] && overlay.screenView && !CGRectIsEmpty(overlay.screenView.frame)) {
-            CAShapeLayer *lcdMask = (CAShapeLayer *)overlay.layer.mask;
-            lcdMask.frame = overlay.bounds;
-            lcdMask.path = [UIBezierPath bezierPathWithRoundedRect:overlay.screenView.frame cornerRadius:8.0].CGPath;
-        }
         [overlay updateClockOrientationAnimated:YES];
         if (self.view.subviews.lastObject != overlay) {
             [self.view bringSubviewToFront:overlay];
@@ -3482,7 +3442,6 @@ static void LockPodInit(void) {
         LockPodHookMessage(dashCls, @selector(prefersStatusBarHidden), (IMP)hook_dashPrefersStatusBarHidden, &orig_dashPrefersStatusBarHidden);
         LockPodHookMessage(dashCls, @selector(viewDidLoad), (IMP)hook_dashViewDidLoad, &orig_dashViewDidLoad);
         LockPodHookMessage(dashCls, @selector(viewWillAppear:), (IMP)hook_dashViewWillAppear, &orig_dashViewWillAppear);
-        LockPodHookMessage(dashCls, @selector(viewDidAppear:), (IMP)hook_dashViewDidAppear, &orig_dashViewDidAppear);
         LockPodHookMessage(dashCls, @selector(viewDidDisappear:), (IMP)hook_dashViewDidDisappear, &orig_dashViewDidDisappear);
         LockPodHookMessage(dashCls, @selector(viewDidLayoutSubviews), (IMP)hook_dashViewDidLayoutSubviews, &orig_dashViewDidLayoutSubviews);
         SEL offModeSel = NSSelectorFromString(@"setInScreenOffMode:");
