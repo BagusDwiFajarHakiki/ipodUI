@@ -3114,7 +3114,7 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
                 pollCount++;
                 if (LockPodIsIPodFrontmost(targetBID) || pollCount >= 22) {
                     waitForFrontmost = nil;
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.36 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockCurtain);
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.50 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockCurtain);
                     return;
                 }
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), waitForFrontmost);
@@ -3288,10 +3288,12 @@ static void hook_dashViewWillAppear(UIViewController *self, SEL _cmd, BOOL anima
         }
     }
     NSString *targetBID = LockPodDiscoverIPodBundleID(NULL);
-    if (!isLocked && animated && LockPodIsIPodFrontmost(targetBID) && overlay.screenView && !CGRectIsEmpty(overlay.screenView.frame)) {
+    if (!isLocked && LockPodIsIPodFrontmost(targetBID)) {
         CAShapeLayer *lcdMask = [CAShapeLayer layer];
         lcdMask.frame = overlay.bounds;
-        lcdMask.path = [UIBezierPath bezierPathWithRoundedRect:overlay.screenView.frame cornerRadius:8.0].CGPath;
+        if (overlay.screenView && !CGRectIsEmpty(overlay.screenView.frame)) {
+            lcdMask.path = [UIBezierPath bezierPathWithRoundedRect:overlay.screenView.frame cornerRadius:8.0].CGPath;
+        }
         overlay.layer.mask = lcdMask;
     } else {
         overlay.layer.mask = nil;
@@ -3328,6 +3330,11 @@ static void hook_dashViewDidLayoutSubviews(UIViewController *self, SEL _cmd) {
     if ([rawOverlay isKindOfClass:[LockPodLockScreenView class]]) {
         LockPodLockScreenView *overlay = (LockPodLockScreenView *)rawOverlay;
         LockPodLayoutOverlayInHostView(overlay, self.view, self);
+        if ([overlay.layer.mask isKindOfClass:[CAShapeLayer class]] && overlay.screenView && !CGRectIsEmpty(overlay.screenView.frame)) {
+            CAShapeLayer *lcdMask = (CAShapeLayer *)overlay.layer.mask;
+            lcdMask.frame = overlay.bounds;
+            lcdMask.path = [UIBezierPath bezierPathWithRoundedRect:overlay.screenView.frame cornerRadius:8.0].CGPath;
+        }
         [overlay updateClockOrientationAnimated:YES];
         if (self.view.subviews.lastObject != overlay) {
             [self.view bringSubviewToFront:overlay];
