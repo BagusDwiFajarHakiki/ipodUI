@@ -3112,9 +3112,9 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
                     return;
                 }
                 pollCount++;
-                if (LockPodIsIPodFrontmost(targetBID) || pollCount >= 18) {
+                if (LockPodIsIPodFrontmost(targetBID) || pollCount >= 22) {
                     waitForFrontmost = nil;
-                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockCurtain);
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.36 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockCurtain);
                     return;
                 }
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), waitForFrontmost);
@@ -3129,8 +3129,8 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
         }
     };
 
-    // Start unlock + launch immediately in parallel with CoverSheet dismissal so cold launch wastes 0ms
-    if (!wasProcessRunning) {
+    // Start unlock + launch immediately in parallel with CoverSheet dismissal when cold-launching or switching from another app
+    if (!wasProcessRunning || !wasIPodFrontmost) {
         Class lsMgrCls = NSClassFromString(@"SBLockScreenManager");
         SEL sharedSel = NSSelectorFromString(@"sharedInstance");
         if (lsMgrCls && [lsMgrCls respondsToSelector:sharedSel]) {
