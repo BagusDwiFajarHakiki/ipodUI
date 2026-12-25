@@ -2259,7 +2259,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         case .playlistTracks(let group):
             let latestTracks = IPodMusicLibrary.shared.playlist(withId: group.id)?.tracks ?? group.tracks
             if let trackIdx = screenView.selectedCoverTrackIndex, latestTracks.indices.contains(trackIdx) {
-                startQueue(tracks: latestTracks, at: trackIdx, useRelatedOrder: false, sourcePlaylistId: group.id)
+                let selected = latestTracks[trackIdx]
+                var remaining = latestTracks
+                remaining.remove(at: trackIdx)
+                let shuffledQueue = [selected] + remaining.shuffled()
+                startQueue(tracks: shuffledQueue, at: 0, useRelatedOrder: false, sourcePlaylistId: group.id)
             }
 
         case .playlistSongPicker(let playlistId):
@@ -2278,7 +2282,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             }
             let songs = IPodMusicLibrary.shared.allTracks
             if let trackIdx = screenView.selectedCoverTrackIndex, songs.indices.contains(trackIdx) {
-                startQueue(tracks: songs, at: trackIdx, useRelatedOrder: false)
+                let selected = songs[trackIdx]
+                var remaining = songs
+                remaining.remove(at: trackIdx)
+                let shuffledQueue = [selected] + remaining.shuffled()
+                startQueue(tracks: shuffledQueue, at: 0, useRelatedOrder: false)
             }
 
         case .settings:

@@ -3027,6 +3027,7 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
 
     NSString *targetBID = LockPodDiscoverIPodBundleID(NULL);
     BOOL wasProcessRunning = LockPodIsIPodProcessRunning(targetBID);
+    BOOL wasIPodFrontmost = LockPodIsIPodFrontmost(targetBID);
     if (!wasProcessRunning) {
         LockPodWriteUnlockLaunchMarker(targetBID);
     }
@@ -3099,8 +3100,26 @@ static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
             }
         });
 
-        if (wasProcessRunning) {
+        if (wasProcessRunning && wasIPodFrontmost) {
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockCurtain);
+        } else if (wasProcessRunning) {
+            // Coming from another app: wait until iPod app is actually frontmost + settle delay so the previous app never flickers through the LCD cutout.
+            __block int pollCount = 0;
+            void (^__block waitForFrontmost)(void) = nil;
+            waitForFrontmost = ^{
+                if (didStartCurtain) {
+                    waitForFrontmost = nil;
+                    return;
+                }
+                pollCount++;
+                if (LockPodIsIPodFrontmost(targetBID) || pollCount >= 18) {
+                    waitForFrontmost = nil;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.22 * NSEC_PER_SEC)), dispatch_get_main_queue(), runLCDUnlockCurtain);
+                    return;
+                }
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.04 * NSEC_PER_SEC)), dispatch_get_main_queue(), waitForFrontmost);
+            };
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.08 * NSEC_PER_SEC)), dispatch_get_main_queue(), waitForFrontmost);
         } else {
             gPendingAppReadyCurtainBlock = ^{
                 // Give SpringBoard app-launch workspace zoom (~0.26s) time to settle behind gLockPodTransitionWindow before lifting the LCD curtain
