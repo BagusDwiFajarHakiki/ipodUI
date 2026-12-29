@@ -1946,11 +1946,25 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         if isNowPlayingActive, currentQueue.indices.contains(currentTrackIndex) {
             let track = currentQueue[currentTrackIndex]
             if IPodVideoLibrary.isVideoTrackId(track.id) {
-                if !isVideoAudioOnlyMode {
-                    handleNowPlayingSwitchToAudioOnlyRequest()
-                } else {
-                    handleNowPlayingVideoAudioOnlyHoldMenu(for: track)
+                IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
+                let modeAction = IPodLCDModalAction(
+                    title: isVideoAudioOnlyMode ? "Video" : "Audio Only",
+                    style: .primary,
+                    iconKind: isVideoAudioOnlyMode ? .speaker : .headphones
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    if self.isVideoAudioOnlyMode {
+                        self.switchVideoToAudioOnlyMode(false)
+                    } else {
+                        self.handleNowPlayingSwitchToAudioOnlyRequest()
+                    }
                 }
+                let outputAction = makeAudioOutputModalAction()
+                screenView.presentLCDActionTilesModal(
+                    actions: [modeAction, outputAction],
+                    defaultFocusIndex: 0,
+                    onCancel: nil
+                )
                 return
             }
             if track.id.hasPrefix("innertube_") {
@@ -1958,14 +1972,37 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 return
             }
             if track.id.hasPrefix("radio_") {
+                IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
+                screenView.setNowPlayingArtworkPressed(true, animated: true)
+                var actions: [IPodLCDModalAction] = []
                 if IPodRadioLibrary.shared.isSaved(trackId: track.id) {
-                    handleNowPlayingRadioDeleteRequest(for: track)
+                    actions.append(IPodLCDModalAction(title: "Delete", style: .destructive, iconKind: .trash) { [weak self] _ in
+                        self?.handleNowPlayingRadioDeleteRequest(for: track)
+                    })
                 }
+                actions.append(makeAudioOutputModalAction())
+                screenView.presentLCDActionTilesModal(
+                    actions: actions,
+                    defaultFocusIndex: 0,
+                    onCancel: { [weak self] in
+                        self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
+                    }
+                )
                 return
             } else {
                 IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
                 screenView.setNowPlayingArtworkPressed(true, animated: true)
-                handleNowPlayingArtworkDeleteRequest(for: track)
+                let deleteAction = IPodLCDModalAction(title: "Delete", style: .destructive, iconKind: .trash) { [weak self] _ in
+                    self?.handleNowPlayingArtworkDeleteRequest(for: track)
+                }
+                let outputAction = makeAudioOutputModalAction()
+                screenView.presentLCDActionTilesModal(
+                    actions: [deleteAction, outputAction],
+                    defaultFocusIndex: 0,
+                    onCancel: { [weak self] in
+                        self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
+                    }
+                )
                 return
             }
         }
@@ -2390,10 +2427,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             } else if idx == 5 {
                 toggleHomeScreenAppIcon()
             } else if idx == 6 {
-                let nextSpeaker = !IPodAppearancePreferences.shared.isSpeakerOutputEnabled
-                IPodAppearancePreferences.shared.isSpeakerOutputEnabled = nextSpeaker
-                applyAudioOutputRouting(preservePlayback: true)
-                updateSettingsSwitchRow(at: 6, title: "Speaker Output", isOn: nextSpeaker)
+                toggleAudioOutputFromShortcut(showBanner: false)
+                updateSettingsSwitchRow(at: 6, title: "Speaker Output", isOn: IPodAppearancePreferences.shared.isSpeakerOutputEnabled)
             }
         }
     }
@@ -2965,7 +3000,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
 
         screenView.presentLCDActionTilesModal(
-            actions: [primaryAction, deleteAction],
+            actions: [primaryAction, deleteAction, makeAudioOutputModalAction()],
             defaultFocusIndex: 0,
             onCancel: { [weak self] in
                 self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
@@ -4499,6 +4534,42 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             nil,
             .deliverImmediately
         )
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            nil,
+            { _, _, _, _, _ in
+                DispatchQueue.main.async {
+                    IPodViewController.activeLockPodObserverTarget?.toggleAudioOutputFromShortcut(showBanner: false)
+                }
+            },
+            "com.local.ipod.toggleAudioOutput" as CFString,
+            nil,
+            .deliverImmediately
+        )
+    }
+
+    private func makeAudioOutputModalAction() -> IPodLCDModalAction {
+        let onSpeaker = IPodAppearancePreferences.shared.isSpeakerOutputEnabled
+        return IPodLCDModalAction(
+            title: onSpeaker ? "Headset" : "Speaker",
+            style: .primary,
+            iconKind: onSpeaker ? .headphones : .speaker
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.screenView.setNowPlayingArtworkPressed(false, animated: true)
+            self.toggleAudioOutputFromShortcut(showBanner: true)
+        }
+    }
+
+    private func toggleAudioOutputFromShortcut(showBanner: Bool) {
+        let nextSpeaker = !IPodAppearancePreferences.shared.isSpeakerOutputEnabled
+        IPodAppearancePreferences.shared.isSpeakerOutputEnabled = nextSpeaker
+        applyAudioOutputRouting(preservePlayback: true)
+        screenView.updateAudioOutputIcon(isSpeaker: nextSpeaker)
+        syncAppearanceToLockPod()
+        if showBanner {
+            screenView.showStatusBanner(nextSpeaker ? "Output: Speaker" : "Output: Headset")
+        }
     }
 
     private func beginShortScreenLockBackgroundTask() {

@@ -1166,6 +1166,8 @@ struct IPodLCDModalAction {
         case download
         case cancelDownload
         case trash
+        case speaker
+        case headphones
     }
     let title: String
     let style: Style
@@ -1606,6 +1608,26 @@ final class IPodLCDModalView: UIView, UITextFieldDelegate, UITableViewDataSource
             ctx.move(to: CGPoint(x: w * 0.64, y: h * 0.36))
             ctx.addLine(to: CGPoint(x: w * 0.36, y: h * 0.64))
             ctx.strokePath()
+
+        case .speaker:
+            ctx.move(to: CGPoint(x: w * 0.18, y: h * 0.36))
+            ctx.addLine(to: CGPoint(x: w * 0.36, y: h * 0.36))
+            ctx.addLine(to: CGPoint(x: w * 0.56, y: h * 0.20))
+            ctx.addLine(to: CGPoint(x: w * 0.56, y: h * 0.80))
+            ctx.addLine(to: CGPoint(x: w * 0.36, y: h * 0.64))
+            ctx.addLine(to: CGPoint(x: w * 0.18, y: h * 0.64))
+            ctx.closePath()
+            ctx.strokePath()
+            ctx.addArc(center: CGPoint(x: w * 0.56, y: h * 0.50), radius: w * 0.16, startAngle: -0.75, endAngle: 0.75, clockwise: false)
+            ctx.strokePath()
+            ctx.addArc(center: CGPoint(x: w * 0.56, y: h * 0.50), radius: w * 0.28, startAngle: -0.75, endAngle: 0.75, clockwise: false)
+            ctx.strokePath()
+
+        case .headphones:
+            ctx.addArc(center: CGPoint(x: w * 0.50, y: h * 0.50), radius: w * 0.30, startAngle: .pi, endAngle: 0, clockwise: false)
+            ctx.strokePath()
+            ctx.stroke(CGRect(x: w * 0.14, y: h * 0.50, width: w * 0.15, height: h * 0.30))
+            ctx.stroke(CGRect(x: w * 0.71, y: h * 0.50, width: w * 0.15, height: h * 0.30))
 
         case .trash:
             // Clean minimalist bin
@@ -3304,12 +3326,14 @@ private enum IPodStatusWiFiState {
     case off
     case connected
     case noInternet
+    case cellular
 }
 
 private final class IPodStatusWiFiView: UIView {
     private let fanLayer = CAShapeLayer()
     private let fanMaskLayer = CAShapeLayer()
     private let exclamationLayer = CAShapeLayer()
+    private let cellularLayer = CAShapeLayer()
 
     var wifiState: IPodStatusWiFiState = .off {
         didSet {
@@ -3324,6 +3348,7 @@ private final class IPodStatusWiFiView: UIView {
             fanLayer.fillColor = iconColor.cgColor
             fanLayer.strokeColor = iconColor.cgColor
             exclamationLayer.fillColor = iconColor.cgColor
+            cellularLayer.fillColor = iconColor.cgColor
         }
     }
 
@@ -3341,6 +3366,10 @@ private final class IPodStatusWiFiView: UIView {
 
         exclamationLayer.fillColor = iconColor.cgColor
         layer.addSublayer(exclamationLayer)
+
+        cellularLayer.fillColor = iconColor.cgColor
+        cellularLayer.isHidden = true
+        layer.addSublayer(cellularLayer)
 
         updateAppearance()
     }
@@ -3383,23 +3412,111 @@ private final class IPodStatusWiFiView: UIView {
         exclPath.append(UIBezierPath(ovalIn: dotRect))
         exclamationLayer.frame = bounds
         exclamationLayer.path = exclPath.cgPath
+
+        let barsPath = UIBezierPath()
+        let barW: CGFloat = 2.0
+        let gap: CGFloat = 1.4
+        let startX: CGFloat = max(0.0, (w - (4.0 * barW + 3.0 * gap)) * 0.5)
+        let heights: [CGFloat] = [0.34, 0.54, 0.74, 0.94]
+        for (i, frac) in heights.enumerated() {
+            let bh = max(2.2, h * frac)
+            let bx = startX + CGFloat(i) * (barW + gap)
+            let by = h - bh - 0.5
+            barsPath.append(UIBezierPath(roundedRect: CGRect(x: bx, y: by, width: barW, height: bh), cornerRadius: 0.7))
+        }
+        cellularLayer.frame = bounds
+        cellularLayer.path = barsPath.cgPath
     }
 
     private func updateAppearance() {
         switch wifiState {
         case .off:
             isHidden = true
+            fanLayer.isHidden = true
             fanLayer.mask = nil
             exclamationLayer.isHidden = true
+            cellularLayer.isHidden = true
         case .connected:
             isHidden = false
+            fanLayer.isHidden = false
             fanLayer.mask = nil
             exclamationLayer.isHidden = true
+            cellularLayer.isHidden = true
         case .noInternet:
             isHidden = false
+            fanLayer.isHidden = false
             fanLayer.mask = fanMaskLayer
             exclamationLayer.isHidden = false
+            cellularLayer.isHidden = true
+        case .cellular:
+            isHidden = false
+            fanLayer.isHidden = true
+            fanLayer.mask = nil
+            exclamationLayer.isHidden = true
+            cellularLayer.isHidden = false
         }
+    }
+}
+
+private final class IPodStatusAudioOutputView: UIView {
+    private let shapeLayer = CAShapeLayer()
+    var isSpeaker: Bool = false {
+        didSet {
+            if oldValue != isSpeaker {
+                rebuildPath()
+            }
+        }
+    }
+    var iconColor: UIColor = .white {
+        didSet {
+            shapeLayer.strokeColor = iconColor.cgColor
+            shapeLayer.fillColor = UIColor.clear.cgColor
+        }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        shapeLayer.lineWidth = 1.25
+        shapeLayer.lineCap = .round
+        shapeLayer.lineJoin = .round
+        shapeLayer.strokeColor = iconColor.cgColor
+        shapeLayer.fillColor = UIColor.clear.cgColor
+        layer.addSublayer(shapeLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        shapeLayer.frame = bounds
+        rebuildPath()
+    }
+
+    private func rebuildPath() {
+        let w = bounds.width
+        let h = bounds.height
+        guard w > 3, h > 3 else { return }
+        let path = UIBezierPath()
+        if isSpeaker {
+            path.move(to: CGPoint(x: w * 0.10, y: h * 0.36))
+            path.addLine(to: CGPoint(x: w * 0.32, y: h * 0.36))
+            path.addLine(to: CGPoint(x: w * 0.54, y: h * 0.16))
+            path.addLine(to: CGPoint(x: w * 0.54, y: h * 0.84))
+            path.addLine(to: CGPoint(x: w * 0.32, y: h * 0.64))
+            path.addLine(to: CGPoint(x: w * 0.10, y: h * 0.64))
+            path.close()
+            path.move(to: CGPoint(x: w * 0.72, y: h * 0.32))
+            path.addArc(withCenter: CGPoint(x: w * 0.56, y: h * 0.50), radius: w * 0.22, startAngle: -0.75, endAngle: 0.75, clockwise: true)
+            path.move(to: CGPoint(x: w * 0.86, y: h * 0.18))
+            path.addArc(withCenter: CGPoint(x: w * 0.56, y: h * 0.50), radius: w * 0.39, startAngle: -0.75, endAngle: 0.75, clockwise: true)
+        } else {
+            path.addArc(withCenter: CGPoint(x: w * 0.50, y: h * 0.52), radius: w * 0.34, startAngle: .pi, endAngle: 0, clockwise: true)
+            path.append(UIBezierPath(roundedRect: CGRect(x: w * 0.08, y: h * 0.52, width: w * 0.20, height: h * 0.36), cornerRadius: 0.9))
+            path.append(UIBezierPath(roundedRect: CGRect(x: w * 0.72, y: h * 0.52, width: w * 0.20, height: h * 0.36), cornerRadius: 0.9))
+        }
+        shapeLayer.path = path.cgPath
     }
 }
 
@@ -3631,6 +3748,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private var isSleepTimerHeaderActive: Bool = false
     private let clockLabel = UILabel()
     private let wifiView = IPodStatusWiFiView()
+    private let audioOutputIcon = IPodStatusAudioOutputView()
     private let playStateIcon = IPodStatusPlayStateView()
     private let batteryView = IPodCircularBatteryView()
     private var clockTimer: Timer?
@@ -3905,6 +4023,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
 
         wifiView.translatesAutoresizingMaskIntoConstraints = false
         headerBar.addSubview(wifiView)
+        audioOutputIcon.translatesAutoresizingMaskIntoConstraints = false
+        audioOutputIcon.isSpeaker = IPodAppearancePreferences.shared.isSpeakerOutputEnabled
+        headerBar.addSubview(audioOutputIcon)
 
         playStateIcon.translatesAutoresizingMaskIntoConstraints = false
         headerBar.addSubview(playStateIcon)
@@ -4275,7 +4396,11 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             wifiView.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             wifiView.widthAnchor.constraint(equalToConstant: 14),
             wifiView.heightAnchor.constraint(equalToConstant: 11),
-            wifiView.leadingAnchor.constraint(greaterThanOrEqualTo: clockLabel.trailingAnchor, constant: 4),
+            audioOutputIcon.trailingAnchor.constraint(equalTo: wifiView.leadingAnchor, constant: -5),
+            audioOutputIcon.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
+            audioOutputIcon.widthAnchor.constraint(equalToConstant: 12),
+            audioOutputIcon.heightAnchor.constraint(equalToConstant: 11),
+            audioOutputIcon.leadingAnchor.constraint(greaterThanOrEqualTo: clockLabel.trailingAnchor, constant: 4),
 
             coverLoadingStack.centerXAnchor.constraint(equalTo: coverFlowContainer.centerXAnchor),
             coverLoadingStack.centerYAnchor.constraint(equalTo: coverFlowContainer.centerYAnchor, constant: -6),
@@ -4490,7 +4615,7 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     }
 
     private func statusBarAccessoryViews() -> [UIView] {
-        return [headerTitleLabel, clockLabel, wifiView, playStateIcon, batteryView]
+        return [headerTitleLabel, clockLabel, audioOutputIcon, wifiView, playStateIcon, batteryView]
     }
 
     private func applyStatusBannerTheme() {
@@ -4800,7 +4925,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         guard isWiFiInterfaceUp else {
             wifiProbeTask?.cancel()
             wifiProbeTask = nil
-            applyWiFiState(.off)
+            let isCellular = (defPath?.usesInterfaceType(.cellular) == true && defPath?.status == .satisfied)
+            applyWiFiState(isCellular ? .cellular : .off)
             return
         }
 
@@ -4845,6 +4971,10 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         }
         wifiProbeTask = task
         task.resume()
+    }
+
+    func updateAudioOutputIcon(isSpeaker: Bool) {
+        audioOutputIcon.isSpeaker = isSpeaker
     }
 
     private func applyWiFiState(_ state: IPodStatusWiFiState) {
@@ -4944,16 +5074,19 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         if theme == .obsidian {
             headerSubtleTint.colors = [UIColor(white: 1.0, alpha: 0.06).cgColor, UIColor.clear.cgColor]
             wifiView.iconColor = .white
+            audioOutputIcon.iconColor = .white
             playStateIcon.iconColor = .white
             coverLoadingSpinner.color = .white
         } else if theme == .glacier {
             headerSubtleTint.colors = [UIColor(white: 0.0, alpha: 0.05).cgColor, UIColor.clear.cgColor]
             wifiView.iconColor = theme.primaryText
+            audioOutputIcon.iconColor = theme.primaryText
             playStateIcon.iconColor = theme.primaryText
             coverLoadingSpinner.color = theme.primaryText
         } else {
             headerSubtleTint.colors = [UIColor(white: 0.0, alpha: 0.05).cgColor, UIColor.clear.cgColor]
             wifiView.iconColor = theme.primaryText
+            audioOutputIcon.iconColor = theme.primaryText
             playStateIcon.iconColor = theme.primaryText
             coverLoadingSpinner.color = theme.primaryText
         }

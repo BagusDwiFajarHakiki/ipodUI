@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   build-app:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -173,16 +173,24 @@ jobs:
           path: iPod.ipa
 
   build-tweak:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install ldid (Prebuilt, No Homebrew)
         run: |
-          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_macosx_x86_64" -o /usr/local/bin/ldid
-          chmod +x /usr/local/bin/ldid
-          ldid -h >/dev/null 2>&1 || true
+          ARCH="$(uname -m)"
+          if [ "$ARCH" = "arm64" ]; then
+            LDID_URL="https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_macosx_arm64"
+            LDID_BIN="/opt/homebrew/bin/ldid"
+          else
+            LDID_URL="https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_macosx_x86_64"
+            LDID_BIN="/usr/local/bin/ldid"
+          fi
+          curl -fsSL "$LDID_URL" -o "$LDID_BIN"
+          chmod +x "$LDID_BIN"
+          "$LDID_BIN" -h >/dev/null 2>&1 || true
 
       - name: Build LockPod SpringBoard Tweak (.dylib)
         run: |

@@ -163,6 +163,7 @@ static CGFloat gDarwinSyncedTintG = 0.52;
 static CGFloat gDarwinSyncedTintB = 0.92;
 static BOOL gClickSoundEnabled = YES;
 static BOOL gHapticsEnabled = YES;
+static BOOL gSpeakerOutputEnabled = NO;
 static BOOL gHasLoadedDiskPreferences = NO;
 static BOOL gHasLandscapeVideoContext = NO;
 static void (^gPendingAppReadyCurtainBlock)(void) = nil;
@@ -434,6 +435,10 @@ static void LockPodRefreshCustomPreferencesFromDisk(void) {
     if (hapticVal) {
         gHapticsEnabled = [hapticVal boolValue];
     }
+    id speakerVal = prefs[@"ipod_force_speaker_output"];
+    if (speakerVal) {
+        gSpeakerOutputEnabled = [speakerVal boolValue];
+    }
     id customTintVal = prefs[@"ipod_tint_is_custom"];
     if (customTintVal) {
         gDarwinSyncedCustomTintEnabled = [customTintVal boolValue];
@@ -542,7 +547,8 @@ static UIColor *LockPodHighlightTop(LockPodTheme t) {
 typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     LockPodWiFiStateOff = 0,
     LockPodWiFiStateConnected,
-    LockPodWiFiStateNoInternet
+    LockPodWiFiStateNoInternet,
+    LockPodWiFiStateCellular
 };
 
 @interface LockPodWiFiView : UIView
@@ -554,6 +560,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     CAShapeLayer *_fanLayer;
     CAShapeLayer *_fanMaskLayer;
     CAShapeLayer *_exclLayer;
+    CAShapeLayer *_cellularLayer;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -575,6 +582,11 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
         _exclLayer = [CAShapeLayer layer];
         _exclLayer.fillColor = _iconColor.CGColor;
         [self.layer addSublayer:_exclLayer];
+
+        _cellularLayer = [CAShapeLayer layer];
+        _cellularLayer.fillColor = _iconColor.CGColor;
+        _cellularLayer.hidden = YES;
+        [self.layer addSublayer:_cellularLayer];
         [self updateAppearance];
     }
     return self;
@@ -592,6 +604,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     _fanLayer.fillColor = _iconColor.CGColor;
     _fanLayer.strokeColor = _iconColor.CGColor;
     _exclLayer.fillColor = _iconColor.CGColor;
+    _cellularLayer.fillColor = _iconColor.CGColor;
 }
 
 - (void)layoutSubviews {
@@ -619,26 +632,124 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     [exclPath appendPath:[UIBezierPath bezierPathWithOvalInRect:CGRectMake(w - 2.55, h - 2.05, 1.4, 1.4)]];
     _exclLayer.frame = self.bounds;
     _exclLayer.path = exclPath.CGPath;
+
+    UIBezierPath *barsPath = [UIBezierPath bezierPath];
+    CGFloat barW = 2.0;
+    CGFloat gap = 1.4;
+    CGFloat startX = MAX(0.0, (w - (4.0 * barW + 3.0 * gap)) * 0.5);
+    CGFloat fracs[4] = {0.34, 0.54, 0.74, 0.94};
+    for (int i = 0; i < 4; i++) {
+        CGFloat bh = MAX(2.2, h * fracs[i]);
+        CGFloat bx = startX + (CGFloat)i * (barW + gap);
+        CGFloat by = h - bh - 0.5;
+        [barsPath appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(bx, by, barW, bh) cornerRadius:0.7]];
+    }
+    _cellularLayer.frame = self.bounds;
+    _cellularLayer.path = barsPath.CGPath;
 }
 
 - (void)updateAppearance {
     switch (_wifiState) {
         case LockPodWiFiStateOff:
             self.hidden = YES;
+            _fanLayer.hidden = YES;
             _fanLayer.mask = nil;
             _exclLayer.hidden = YES;
+            _cellularLayer.hidden = YES;
             break;
         case LockPodWiFiStateConnected:
             self.hidden = NO;
+            _fanLayer.hidden = NO;
             _fanLayer.mask = nil;
             _exclLayer.hidden = YES;
+            _cellularLayer.hidden = YES;
             break;
         case LockPodWiFiStateNoInternet:
             self.hidden = NO;
+            _fanLayer.hidden = NO;
             _fanLayer.mask = _fanMaskLayer;
             _exclLayer.hidden = NO;
+            _cellularLayer.hidden = YES;
+            break;
+        case LockPodWiFiStateCellular:
+            self.hidden = NO;
+            _fanLayer.hidden = YES;
+            _fanLayer.mask = nil;
+            _exclLayer.hidden = YES;
+            _cellularLayer.hidden = NO;
             break;
     }
+}
+@end
+
+@interface LockPodAudioOutputView : UIView
+@property (nonatomic, assign) BOOL isSpeaker;
+@property (nonatomic, strong) UIColor *iconColor;
+@end
+
+@implementation LockPodAudioOutputView {
+    CAShapeLayer *_shapeLayer;
+}
+
+- (instancetype)initWithFrame:(CGRect)frame {
+    self = [super initWithFrame:frame];
+    if (self) {
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = [UIColor clearColor];
+        _iconColor = [UIColor whiteColor];
+        _shapeLayer = [CAShapeLayer layer];
+        _shapeLayer.lineWidth = 1.25;
+        _shapeLayer.lineCap = kCALineCapRound;
+        _shapeLayer.lineJoin = kCALineJoinRound;
+        _shapeLayer.strokeColor = _iconColor.CGColor;
+        _shapeLayer.fillColor = [UIColor clearColor].CGColor;
+        [self.layer addSublayer:_shapeLayer];
+    }
+    return self;
+}
+
+- (void)setIsSpeaker:(BOOL)isSpeaker {
+    if (_isSpeaker != isSpeaker) {
+        _isSpeaker = isSpeaker;
+        [self rebuildPath];
+    }
+}
+
+- (void)setIconColor:(UIColor *)iconColor {
+    _iconColor = iconColor ?: [UIColor whiteColor];
+    _shapeLayer.strokeColor = _iconColor.CGColor;
+    _shapeLayer.fillColor = [UIColor clearColor].CGColor;
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    _shapeLayer.frame = self.bounds;
+    [self rebuildPath];
+}
+
+- (void)rebuildPath {
+    CGFloat w = self.bounds.size.width;
+    CGFloat h = self.bounds.size.height;
+    if (w <= 3.0 || h <= 3.0) return;
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    if (_isSpeaker) {
+        [path moveToPoint:CGPointMake(w * 0.10, h * 0.36)];
+        [path addLineToPoint:CGPointMake(w * 0.32, h * 0.36)];
+        [path addLineToPoint:CGPointMake(w * 0.54, h * 0.16)];
+        [path addLineToPoint:CGPointMake(w * 0.54, h * 0.84)];
+        [path addLineToPoint:CGPointMake(w * 0.32, h * 0.64)];
+        [path addLineToPoint:CGPointMake(w * 0.10, h * 0.64)];
+        [path closePath];
+        [path moveToPoint:CGPointMake(w * 0.72, h * 0.32)];
+        [path addArcWithCenter:CGPointMake(w * 0.56, h * 0.50) radius:w * 0.22 startAngle:-0.75 endAngle:0.75 clockwise:YES];
+        [path moveToPoint:CGPointMake(w * 0.86, h * 0.18)];
+        [path addArcWithCenter:CGPointMake(w * 0.56, h * 0.50) radius:w * 0.39 startAngle:-0.75 endAngle:0.75 clockwise:YES];
+    } else {
+        [path addArcWithCenter:CGPointMake(w * 0.50, h * 0.52) radius:w * 0.34 startAngle:M_PI endAngle:0 clockwise:YES];
+        [path appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(w * 0.08, h * 0.52, w * 0.20, h * 0.36) cornerRadius:0.9]];
+        [path appendPath:[UIBezierPath bezierPathWithRoundedRect:CGRectMake(w * 0.72, h * 0.52, w * 0.20, h * 0.36) cornerRadius:0.9]];
+    }
+    _shapeLayer.path = path.CGPath;
 }
 @end
 
@@ -1365,6 +1476,7 @@ static void LockPodCleanupTransitionWindow(void);
     BOOL _shouldMarqueeBeRunning;
     NSUInteger _marqueeRestartToken;
     LockPodPlayStateView *_playStateView;
+    LockPodAudioOutputView *_audioOutputView;
     LockPodWiFiView *_wifiView;
     UIStackView *_rightIconsStack;
     LockPodCircularBatteryView *_batteryView;
@@ -1509,13 +1621,17 @@ static void LockPodCleanupTransitionWindow(void);
     _batteryView.translatesAutoresizingMaskIntoConstraints = NO;
     [_headerBar addSubview:_batteryView];
 
+    _audioOutputView = [[LockPodAudioOutputView alloc] init];
+    _audioOutputView.translatesAutoresizingMaskIntoConstraints = NO;
+    _audioOutputView.isSpeaker = gSpeakerOutputEnabled;
+
     _wifiView = [[LockPodWiFiView alloc] init];
     _wifiView.translatesAutoresizingMaskIntoConstraints = NO;
 
     _playStateView = [[LockPodPlayStateView alloc] init];
     _playStateView.translatesAutoresizingMaskIntoConstraints = NO;
 
-    _rightIconsStack = [[UIStackView alloc] initWithArrangedSubviews:@[_wifiView, _playStateView]];
+    _rightIconsStack = [[UIStackView alloc] initWithArrangedSubviews:@[_audioOutputView, _wifiView, _playStateView]];
     _rightIconsStack.axis = UILayoutConstraintAxisHorizontal;
     _rightIconsStack.alignment = UIStackViewAlignmentCenter;
     _rightIconsStack.distribution = UIStackViewDistributionFill;
@@ -1635,6 +1751,8 @@ static void LockPodCleanupTransitionWindow(void);
         [_batteryView.widthAnchor constraintEqualToConstant:15],
         [_batteryView.heightAnchor constraintEqualToConstant:15],
 
+        [_audioOutputView.widthAnchor constraintEqualToConstant:12],
+        [_audioOutputView.heightAnchor constraintEqualToConstant:11],
         wifiW,
         [_wifiView.heightAnchor constraintEqualToConstant:11],
         playW,
@@ -1991,6 +2109,7 @@ static void LockPodCleanupTransitionWindow(void);
             self->_clockGroupView.transform = targetTransform;
             self->_batteryView.transform = iconTransform;
             self->_playStateView.transform = iconTransform;
+            self->_audioOutputView.transform = iconTransform;
             self->_wifiView.transform = iconTransform;
             self->_headerLeftContentView.transform = iconTransform;
             [self->_idleClockContainer layoutIfNeeded];
@@ -2004,6 +2123,7 @@ static void LockPodCleanupTransitionWindow(void);
         _clockGroupView.transform = targetTransform;
         _batteryView.transform = iconTransform;
         _playStateView.transform = iconTransform;
+        _audioOutputView.transform = iconTransform;
         _wifiView.transform = iconTransform;
         _headerLeftContentView.transform = iconTransform;
         [self updateClockSweepMaskProgress:_currentUnlockProgress animated:NO];
@@ -2084,6 +2204,8 @@ static void LockPodCleanupTransitionWindow(void);
     UIColor *statusIcon = isObsidian ? [UIColor whiteColor] : pri;
     _playStateView.iconColor = statusIcon;
     _wifiView.iconColor = statusIcon;
+    _audioOutputView.iconColor = statusIcon;
+    _audioOutputView.isSpeaker = gSpeakerOutputEnabled;
     float rawBat = [UIDevice currentDevice].batteryLevel;
     double curBat = (rawBat >= 0.0f) ? (double)rawBat : 0.85;
     [self applyBatteryColorsForFraction:curBat];
@@ -2413,20 +2535,20 @@ static void LockPodCleanupTransitionWindow(void);
 
 - (void)updateWiFiStatus {
     BOOL wifiInterfaceUp = [self isWiFiInterfaceActive];
-    if (!wifiInterfaceUp) {
-        _wifiView.wifiState = LockPodWiFiStateOff;
-        return;
-    }
     SCNetworkReachabilityRef reach = SCNetworkReachabilityCreateWithName(NULL, "apple.com");
-    if (!reach) {
-        _wifiView.wifiState = LockPodWiFiStateConnected;
-        return;
-    }
     SCNetworkReachabilityFlags flags = 0;
-    BOOL ok = SCNetworkReachabilityGetFlags(reach, &flags);
-    CFRelease(reach);
+    BOOL ok = NO;
+    if (reach) {
+        ok = SCNetworkReachabilityGetFlags(reach, &flags);
+        CFRelease(reach);
+    }
     BOOL reachable = ok && ((flags & kSCNetworkReachabilityFlagsReachable) != 0);
     BOOL needsConn = (flags & kSCNetworkReachabilityFlagsConnectionRequired) != 0;
+    BOOL isWWAN = ok && ((flags & kSCNetworkReachabilityFlagsIsWWAN) != 0);
+    if (!wifiInterfaceUp) {
+        _wifiView.wifiState = (reachable && !needsConn && isWWAN) ? LockPodWiFiStateCellular : LockPodWiFiStateOff;
+        return;
+    }
     _wifiView.wifiState = (reachable && !needsConn) ? LockPodWiFiStateConnected : LockPodWiFiStateNoInternet;
 }
 
@@ -2553,9 +2675,17 @@ static void LockPodCleanupTransitionWindow(void);
 }
 
 - (void)lockPodWheelDidLongPressCenter {
-    if (self.onOpenCameraRequest) {
-        self.onOpenCameraRequest();
-    }
+    LockPodResetIdleTimer();
+    LockPodPlayHapticIfEnabled();
+    gSpeakerOutputEnabled = !gSpeakerOutputEnabled;
+    _audioOutputView.isSpeaker = gSpeakerOutputEnabled;
+    CFNotificationCenterPostNotification(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        CFSTR("com.local.ipod.toggleAudioOutput"),
+        NULL,
+        NULL,
+        true
+    );
 }
 
 - (void)lockPodWheelDidPressNext {
