@@ -11,7 +11,6 @@ concurrency:
 
 jobs:
   build-app:
-    needs: build-tweak
     runs-on: macos-15-intel
     steps:
       - name: Checkout repository
@@ -140,6 +139,10 @@ jobs:
           rm generate_icons.swift
 
       - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
         run: brew install xcodegen
 
       - name: Generate Xcode Project
@@ -176,7 +179,13 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install Tweak Packaging Tools
-        run: brew install dpkg ldid
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          brew unlink openssl@1.1 2>/dev/null || true
+          brew install dpkg ldid || (brew install --ignore-dependencies dpkg && brew link --overwrite openssl@3 2>/dev/null || true)
 
       - name: Build LockPod SpringBoard Tweak (.dylib)
         run: |
