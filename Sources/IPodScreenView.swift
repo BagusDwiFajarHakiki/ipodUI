@@ -3774,6 +3774,8 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
     private let statusBannerPillView = UIView()
     private let statusBannerAccentView = UIView()
     private let statusBannerLabel = UILabel()
+    private var audioOutputWidthConstraint: NSLayoutConstraint!
+    private var audioOutputTrailingConstraint: NSLayoutConstraint!
     private var statusBannerWidthConstraint: NSLayoutConstraint!
     private var playStateWidthConstraint: NSLayoutConstraint!
     private var playStateTrailingConstraint: NSLayoutConstraint!
@@ -4342,6 +4344,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         tintModalView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(tintModalView)
 
+        audioOutputWidthConstraint = audioOutputIcon.widthAnchor.constraint(equalToConstant: 0)
+        audioOutputTrailingConstraint = audioOutputIcon.trailingAnchor.constraint(equalTo: wifiView.leadingAnchor, constant: 0)
+        audioOutputIcon.isHidden = true
         playStateWidthConstraint = playStateIcon.widthAnchor.constraint(equalToConstant: 0)
         playStateTrailingConstraint = playStateIcon.trailingAnchor.constraint(equalTo: batteryView.leadingAnchor, constant: 0)
         playStateIcon.isHidden = true
@@ -4396,9 +4401,9 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
             wifiView.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
             wifiView.widthAnchor.constraint(equalToConstant: 14),
             wifiView.heightAnchor.constraint(equalToConstant: 11),
-            audioOutputIcon.trailingAnchor.constraint(equalTo: wifiView.leadingAnchor, constant: -5),
+            audioOutputTrailingConstraint,
             audioOutputIcon.centerYAnchor.constraint(equalTo: headerBar.centerYAnchor),
-            audioOutputIcon.widthAnchor.constraint(equalToConstant: 12),
+            audioOutputWidthConstraint,
             audioOutputIcon.heightAnchor.constraint(equalToConstant: 11),
             audioOutputIcon.leadingAnchor.constraint(greaterThanOrEqualTo: clockLabel.trailingAnchor, constant: 4),
 
@@ -4973,8 +4978,11 @@ class IPodScreenView: UIView, UITableViewDataSource, UITableViewDelegate, UIColl
         task.resume()
     }
 
-    func updateAudioOutputIcon(isSpeaker: Bool) {
+    func updateAudioOutputIcon(isSpeaker: Bool, isHeadsetConnected: Bool) {
         audioOutputIcon.isSpeaker = isSpeaker
+        audioOutputIcon.isHidden = !isHeadsetConnected
+        audioOutputWidthConstraint?.constant = isHeadsetConnected ? 12 : 0
+        audioOutputTrailingConstraint?.constant = isHeadsetConnected ? -5 : 0
     }
 
     private func applyWiFiState(_ state: IPodStatusWiFiState) {

@@ -712,9 +712,49 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private var isApplyingAudioRouteOverride = false
+    private var lastKnownHeadsetConnected = false
+
+    private func rawExternalHeadsetConnected() -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        return session.currentRoute.outputs.contains { port in
+            port.portType == .headphones
+                || port.portType == .bluetoothA2DP
+                || port.portType == .bluetoothHFP
+                || port.portType == .bluetoothLE
+                || port.portType == .usbAudio
+        }
+    }
+
+    private func currentHeadsetConnected() -> Bool {
+        if rawExternalHeadsetConnected() {
+            return true
+        }
+        if IPodAppearancePreferences.shared.isSpeakerOutputEnabled {
+            let session = AVAudioSession.sharedInstance()
+            if session.availableInputs?.contains(where: { $0.portType == .headsetMic || $0.portType == .bluetoothHFP }) == true {
+                return true
+            }
+            return lastKnownHeadsetConnected
+        }
+        return false
+    }
+
+    private func refreshHeadsetConnectionState(syncToLockPod: Bool) {
+        let connected = currentHeadsetConnected()
+        let changed = (connected != lastKnownHeadsetConnected)
+        lastKnownHeadsetConnected = connected
+        screenView.updateAudioOutputIcon(
+            isSpeaker: IPodAppearancePreferences.shared.isSpeakerOutputEnabled,
+            isHeadsetConnected: connected
+        )
+        if syncToLockPod && changed {
+            applyAudioOutputRouting(preservePlayback: true)
+            syncAppearanceToLockPod()
+        }
+    }
 
     private func applyAudioOutputRouting(preservePlayback: Bool = true) {
-        let useSpeaker = IPodAppearancePreferences.shared.isSpeakerOutputEnabled
+        let useSpeaker = IPodAppearancePreferences.shared.isSpeakerOutputEnabled && currentHeadsetConnected()
         let session = AVAudioSession.sharedInstance()
         let wasActivePlaying = preservePlayback && isPlaying
         isApplyingAudioRouteOverride = true
@@ -748,6 +788,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     private func setupAudioSession() {
         applyAudioOutputRouting(preservePlayback: false)
+        lastKnownHeadsetConnected = currentHeadsetConnected()
+        screenView.updateAudioOutputIcon(
+            isSpeaker: IPodAppearancePreferences.shared.isSpeakerOutputEnabled,
+            isHeadsetConnected: lastKnownHeadsetConnected
+        )
         UIApplication.shared.beginReceivingRemoteControlEvents()
 
         if !hasRegisteredAudioSessionObservers {
@@ -816,6 +861,33 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         }
         if isApplyingAudioRouteOverride {
             return
+        }
+        if reason == .newDeviceAvailable || reason == .oldDeviceUnavailable || reason == .categoryChange || reason == .override {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                if reason == .newDeviceAvailable {
+                    // Always start on Headset (pure .playback) when a headset is plugged in.
+                    IPodAppearancePreferences.shared.isSpeakerOutputEnabled = false
+                    self.lastKnownHeadsetConnected = self.rawExternalHeadsetConnected() || self.currentHeadsetConnected()
+                    self.applyAudioOutputRouting(preservePlayback: true)
+                    self.screenView.updateAudioOutputIcon(isSpeaker: false, isHeadsetConnected: self.lastKnownHeadsetConnected)
+                    self.syncAppearanceToLockPod()
+                    return
+                }
+                if reason == .oldDeviceUnavailable {
+                    let stillConnected = self.rawExternalHeadsetConnected()
+                    if !stillConnected {
+                        IPodAppearancePreferences.shared.isSpeakerOutputEnabled = false
+                        self.lastKnownHeadsetConnected = false
+                        self.applyAudioOutputRouting(preservePlayback: true)
+                        self.screenView.updateAudioOutputIcon(isSpeaker: false, isHeadsetConnected: false)
+                        self.syncAppearanceToLockPod()
+                        return
+                    }
+                    self.lastKnownHeadsetConnected = true
+                }
+                self.refreshHeadsetConnectionState(syncToLockPod: true)
+            }
         }
         if IPodAppearancePreferences.shared.isSpeakerOutputEnabled &&
            (reason == .newDeviceAvailable || reason == .categoryChange || reason == .override) {
@@ -1369,12 +1441,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     hasSubmenu: false,
                     valueBadge: !isLightAppIconActive ? "ON" : "OFF",
                     isPositiveToggle: !isLightAppIconActive
-                ),
-                IPodMenuRow(
-                    title: "Speaker Output",
-                    hasSubmenu: false,
-                    valueBadge: prefs.isSpeakerOutputEnabled ? "ON" : "OFF",
-                    isPositiveToggle: prefs.isSpeakerOutputEnabled
                 )
             ])
         }
@@ -1398,7 +1464,14 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         guard let top = menuStack.last else { return }
         trackChangeSequenceToken &+= 1
         isNowPlayingActive = false
-        screenView.portraitVideoLayer.player = nil
+        // Keep portraitVideoLayer.player attached while hidden when returning to a menu during active video playback
+        // so returning to Now Playing never tears down/re-binds the hardware video decoder (prevents A/V stutter).
+        if isVideoAudioOnlyMode || !hasActivePlaybackSession {
+            screenView.portraitVideoLayer.player = nil
+        } else if let cur = currentQueue.indices.contains(currentTrackIndex) ? currentQueue[currentTrackIndex] : nil,
+                  !IPodVideoLibrary.isVideoTrackId(cur.id) {
+            screenView.portraitVideoLayer.player = nil
+        }
         updateIdleTimerForLyrics()
 
         if case .allSongs = top.node {
@@ -1947,6 +2020,14 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             let track = currentQueue[currentTrackIndex]
             if IPodVideoLibrary.isVideoTrackId(track.id) {
                 IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
+                if !currentHeadsetConnected() {
+                    if isVideoAudioOnlyMode {
+                        handleNowPlayingVideoAudioOnlyHoldMenu(for: track)
+                    } else {
+                        handleNowPlayingSwitchToAudioOnlyRequest()
+                    }
+                    return
+                }
                 let modeAction = IPodLCDModalAction(
                     title: isVideoAudioOnlyMode ? "Video" : "Audio Only",
                     style: .primary,
@@ -1956,7 +2037,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     if self.isVideoAudioOnlyMode {
                         self.switchVideoToAudioOnlyMode(false)
                     } else {
-                        self.handleNowPlayingSwitchToAudioOnlyRequest()
+                        self.switchVideoToAudioOnlyMode(true)
                     }
                 }
                 let outputAction = makeAudioOutputModalAction()
@@ -1972,15 +2053,20 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 return
             }
             if track.id.hasPrefix("radio_") {
+                if !currentHeadsetConnected() {
+                    if IPodRadioLibrary.shared.isSaved(trackId: track.id) {
+                        handleNowPlayingRadioDeleteRequest(for: track)
+                    }
+                    return
+                }
                 IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
                 screenView.setNowPlayingArtworkPressed(true, animated: true)
-                var actions: [IPodLCDModalAction] = []
+                var actions: [IPodLCDModalAction] = [makeAudioOutputModalAction()]
                 if IPodRadioLibrary.shared.isSaved(trackId: track.id) {
                     actions.append(IPodLCDModalAction(title: "Delete", style: .destructive, iconKind: .trash) { [weak self] _ in
                         self?.handleNowPlayingRadioDeleteRequest(for: track)
                     })
                 }
-                actions.append(makeAudioOutputModalAction())
                 screenView.presentLCDActionTilesModal(
                     actions: actions,
                     defaultFocusIndex: 0,
@@ -1992,12 +2078,16 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             } else {
                 IPodAppearancePreferences.shared.triggerHapticIfEnabled(style: .medium)
                 screenView.setNowPlayingArtworkPressed(true, animated: true)
+                if !currentHeadsetConnected() {
+                    handleNowPlayingArtworkDeleteRequest(for: track)
+                    return
+                }
+                let outputAction = makeAudioOutputModalAction()
                 let deleteAction = IPodLCDModalAction(title: "Delete", style: .destructive, iconKind: .trash) { [weak self] _ in
                     self?.handleNowPlayingArtworkDeleteRequest(for: track)
                 }
-                let outputAction = makeAudioOutputModalAction()
                 screenView.presentLCDActionTilesModal(
-                    actions: [deleteAction, outputAction],
+                    actions: [outputAction, deleteAction],
                     defaultFocusIndex: 0,
                     onCancel: { [weak self] in
                         self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
@@ -2426,9 +2516,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 updateSettingsSwitchRow(at: 4, title: "Haptics", isOn: nextHaptics)
             } else if idx == 5 {
                 toggleHomeScreenAppIcon()
-            } else if idx == 6 {
-                toggleAudioOutputFromShortcut(showBanner: false)
-                updateSettingsSwitchRow(at: 6, title: "Speaker Output", isOn: IPodAppearancePreferences.shared.isSpeakerOutputEnabled)
             }
         }
     }
@@ -2687,6 +2774,13 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             audioOnly: isVideo ? isVideoAudioOnlyMode : false,
             qualityLabel: activeVideoQuality?.label
         )
+        if isVideo && !isVideoAudioOnlyMode && !isLandscapeVideoFullscreen {
+            attachVideoPlayer(player, toLandscape: false)
+        } else if !isVideo || isVideoAudioOnlyMode {
+            attachVideoPlayer(nil, toLandscape: false)
+        } else {
+            screenView.portraitVideoLayer.player = nil
+        }
         screenView.showNowPlaying(
             track: track,
             index: currentTrackIndex,
@@ -2695,13 +2789,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             animateFromCoverFlow: animateFromCoverFlow,
             animateFromMenu: animateFromMenu
         )
-        if isVideo && !isVideoAudioOnlyMode && !isLandscapeVideoFullscreen {
-            attachVideoPlayer(player, toLandscape: false)
-        } else if !isVideo || isVideoAudioOnlyMode {
-            attachVideoPlayer(nil, toLandscape: false)
-        } else {
-            screenView.portraitVideoLayer.player = nil
-        }
         syncDownloadButtonState(for: track)
         if track.id.hasPrefix("radio_") {
             let curRaw = player?.currentItem != nil ? CMTimeGetSeconds(player?.currentTime() ?? .zero) : 0
@@ -2958,7 +3045,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
         let dlState = IPodStreamingLibrary.shared.downloadState(for: track)
         let primaryAction: IPodLCDModalAction
-        let deleteAction: IPodLCDModalAction
 
         switch dlState {
         case .notDownloaded:
@@ -2968,10 +3054,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 self.handleNowPlayingDownloadAction()
                 self.screenView.showStatusBanner("Downloading...")
             }
-            deleteAction = IPodLCDModalAction(title: "Delete", style: .destructive, iconKind: .trash) { [weak self] _ in
-                guard let self = self else { return }
-                self.handleNowPlayingArtworkDeleteRequest(for: track)
-            }
 
         case .downloading:
             primaryAction = IPodLCDModalAction(title: "Cancel", style: .primary, iconKind: .cancelDownload) { [weak self] _ in
@@ -2979,28 +3061,20 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 self.screenView.setNowPlayingArtworkPressed(false, animated: true)
                 self.handleNowPlayingDownloadAction()
             }
-            deleteAction = IPodLCDModalAction(title: "Delete", style: .destructive, iconKind: .trash) { [weak self] _ in
-                guard let self = self else { return }
-                self.handleNowPlayingArtworkDeleteRequest(for: track)
-            }
 
         case .downloaded:
             primaryAction = IPodLCDModalAction(title: "Delete File", style: .primary, iconKind: .trash) { [weak self] _ in
                 guard let self = self else { return }
                 self.handleNowPlayingArtworkDeleteRequest(for: track)
             }
-            deleteAction = IPodLCDModalAction(title: "Delete Song", style: .destructive, iconKind: .trash) { [weak self] _ in
-                guard let self = self else { return }
-                self.screenView.shatterNowPlayingArtwork(keepHiddenForTrackChange: true) {
-                    _ = IPodStreamingLibrary.shared.removeStreamingTrack(track)
-                    self.removeTracksFromQueue { $0.id == track.id }
-                    self.screenView.showStatusBanner("Removed from Streaming")
-                }
-            }
         }
 
+        var modalActions = [primaryAction]
+        if currentHeadsetConnected() {
+            modalActions.append(makeAudioOutputModalAction())
+        }
         screenView.presentLCDActionTilesModal(
-            actions: [primaryAction, deleteAction, makeAudioOutputModalAction()],
+            actions: modalActions,
             defaultFocusIndex: 0,
             onCancel: { [weak self] in
                 self?.screenView.setNowPlayingArtworkPressed(false, animated: true)
@@ -4562,10 +4636,14 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func toggleAudioOutputFromShortcut(showBanner: Bool) {
+        guard currentHeadsetConnected() else {
+            screenView.updateAudioOutputIcon(isSpeaker: IPodAppearancePreferences.shared.isSpeakerOutputEnabled, isHeadsetConnected: false)
+            return
+        }
         let nextSpeaker = !IPodAppearancePreferences.shared.isSpeakerOutputEnabled
         IPodAppearancePreferences.shared.isSpeakerOutputEnabled = nextSpeaker
         applyAudioOutputRouting(preservePlayback: true)
-        screenView.updateAudioOutputIcon(isSpeaker: nextSpeaker)
+        screenView.updateAudioOutputIcon(isSpeaker: nextSpeaker, isHeadsetConnected: true)
         syncAppearanceToLockPod()
         if showBanner {
             screenView.showStatusBanner(nextSpeaker ? "Output: Speaker" : "Output: Headset")
@@ -4826,6 +4904,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private func syncAppearanceToLockPod() {
         UserDefaults.standard.set(screenView.theme.storageKey, forKey: "ipod_color_theme")
         UserDefaults.standard.set(isAmbientGlowEnabled, forKey: "ipod_ambient_glow_enabled")
+        UserDefaults.standard.set(lastKnownHeadsetConnected, forKey: "ipod_headset_connected")
         IPodAppearancePreferences.shared.persistAllToUserDefaults()
         UserDefaults.standard.synchronize()
         CFPreferencesAppSynchronize(kCFPreferencesCurrentApplication)

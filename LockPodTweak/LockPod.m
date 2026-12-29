@@ -164,6 +164,8 @@ static CGFloat gDarwinSyncedTintB = 0.92;
 static BOOL gClickSoundEnabled = YES;
 static BOOL gHapticsEnabled = YES;
 static BOOL gSpeakerOutputEnabled = NO;
+static BOOL gHeadsetConnected = NO;
+static CFTimeInterval gLastLocalAudioOutputToggleTime = 0;
 static BOOL gHasLoadedDiskPreferences = NO;
 static BOOL gHasLandscapeVideoContext = NO;
 static void (^gPendingAppReadyCurtainBlock)(void) = nil;
@@ -384,44 +386,6 @@ static void LockPodWriteShuffleSongsMarker(NSString *targetBID) {
     [payload writeToFile:markerPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
-static void LockPodLaunchIPodSuspendedForShuffle(void) {
-    NSString *targetBID = LockPodDiscoverIPodBundleID(NULL);
-    if (!targetBID || targetBID.length == 0) {
-        targetBID = @"com.local.ipod";
-    }
-    LockPodWriteShuffleSongsMarker(targetBID);
-
-    CFNotificationCenterPostNotification(
-        CFNotificationCenterGetDarwinNotifyCenter(),
-        (__bridge CFStringRef)@"com.local.ipod.shuffleSongsRequest",
-        NULL,
-        NULL,
-        true
-    );
-
-    UIApplication *springboardApp = [UIApplication sharedApplication];
-    SEL sbLaunchSel = NSSelectorFromString(@"launchApplicationWithIdentifier:suspended:");
-    BOOL woken = NO;
-    if (springboardApp && [springboardApp respondsToSelector:sbLaunchSel]) {
-        woken = ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)(springboardApp, sbLaunchSel, targetBID, YES);
-    }
-    if (!woken && ![targetBID isEqualToString:@"com.local.ipod"] && [targetBID hasPrefix:@"com.local.ipod."] && springboardApp && [springboardApp respondsToSelector:sbLaunchSel]) {
-        woken = ((BOOL (*)(id, SEL, id, BOOL))objc_msgSend)(springboardApp, sbLaunchSel, @"com.local.ipod", YES);
-    }
-    if (!woken) {
-        Class fbsCls = NSClassFromString(@"FBSOpenApplicationService");
-        SEL endpointSel = NSSelectorFromString(@"serviceWithDefaultShellEndpoint");
-        SEL openFbsSel = NSSelectorFromString(@"openApplication:withOptions:completion:");
-        if (fbsCls && [fbsCls respondsToSelector:endpointSel]) {
-            id svc = ((id (*)(id, SEL))objc_msgSend)(fbsCls, endpointSel);
-            if (svc && [svc respondsToSelector:openFbsSel]) {
-                NSDictionary *opts = @{ @"__ActivateSuspended": @YES };
-                ((void (*)(id, SEL, id, id, id))objc_msgSend)(svc, openFbsSel, targetBID, opts, nil);
-            }
-        }
-    }
-}
-
 static void LockPodRefreshCustomPreferencesFromDisk(void) {
     NSDictionary *prefs = LockPodReadAppPreferences();
     gHasLoadedDiskPreferences = YES;
@@ -436,8 +400,12 @@ static void LockPodRefreshCustomPreferencesFromDisk(void) {
         gHapticsEnabled = [hapticVal boolValue];
     }
     id speakerVal = prefs[@"ipod_force_speaker_output"];
-    if (speakerVal) {
+    if (speakerVal && (CACurrentMediaTime() - gLastLocalAudioOutputToggleTime) >= 2.0) {
         gSpeakerOutputEnabled = [speakerVal boolValue];
+    }
+    id headsetVal = prefs[@"ipod_headset_connected"];
+    if (headsetVal) {
+        gHeadsetConnected = [headsetVal boolValue];
     }
     id customTintVal = prefs[@"ipod_tint_is_custom"];
     if (customTintVal) {
@@ -1288,6 +1256,7 @@ typedef NS_ENUM(NSInteger, LockPodWiFiState) {
     _longPressFired = YES;
     _hasLastAngle = NO;
     _accumulatedClickAngle = 0;
+    if (!gHeadsetConnected) return;
     LockPodPlayHapticIfEnabled();
     LockPodPlayWheelClickIfEnabled();
     [self.delegate lockPodWheelDidLongPressCenter];
@@ -1443,7 +1412,6 @@ static void LockPodCleanupTransitionWindow(void);
 
 @interface LockPodLockScreenView : UIView <LockPodWheelDelegate>
 @property (nonatomic, copy) void (^onUnlockRequest)(void);
-@property (nonatomic, copy) void (^onOpenCameraRequest)(void);
 @property (nonatomic, readonly) UIView *screenView;
 - (void)activateOnLockScreen;
 - (void)deactivateFromLockScreen;
@@ -1520,7 +1488,6 @@ static void LockPodCleanupTransitionWindow(void);
     BOOL _hasMotionOrientation;
     BOOL _isTrackingOrientation;
     BOOL _isUnlocking;
-    CFTimeInterval _lastShuffleTriggerTime;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -1624,6 +1591,7 @@ static void LockPodCleanupTransitionWindow(void);
     _audioOutputView = [[LockPodAudioOutputView alloc] init];
     _audioOutputView.translatesAutoresizingMaskIntoConstraints = NO;
     _audioOutputView.isSpeaker = gSpeakerOutputEnabled;
+    _audioOutputView.hidden = !gHeadsetConnected;
 
     _wifiView = [[LockPodWiFiView alloc] init];
     _wifiView.translatesAutoresizingMaskIntoConstraints = NO;
@@ -2206,6 +2174,7 @@ static void LockPodCleanupTransitionWindow(void);
     _wifiView.iconColor = statusIcon;
     _audioOutputView.iconColor = statusIcon;
     _audioOutputView.isSpeaker = gSpeakerOutputEnabled;
+    _audioOutputView.hidden = !gHeadsetConnected;
     float rawBat = [UIDevice currentDevice].batteryLevel;
     double curBat = (rawBat >= 0.0f) ? (double)rawBat : 0.85;
     [self applyBatteryColorsForFraction:curBat];
@@ -2676,7 +2645,14 @@ static void LockPodCleanupTransitionWindow(void);
 
 - (void)lockPodWheelDidLongPressCenter {
     LockPodResetIdleTimer();
-    LockPodPlayHapticIfEnabled();
+    if (!gHeadsetConnected) {
+        return;
+    }
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - gLastLocalAudioOutputToggleTime < 0.8) {
+        return;
+    }
+    gLastLocalAudioOutputToggleTime = now;
     gSpeakerOutputEnabled = !gSpeakerOutputEnabled;
     _audioOutputView.isSpeaker = gSpeakerOutputEnabled;
     CFNotificationCenterPostNotification(
@@ -2979,94 +2955,6 @@ static void LockPodLaunchIPodAppNow(void) {
     LockPodLaunchBundleIdentifierNow(targetBID);
 }
 
-static void LockPodUnlockAndOpenCamera(LockPodLockScreenView *overlay) {
-    LockPodResetIdleTimer();
-    LockPodSetSystemStatusBarHidden(NO);
-    LockPodCleanupTransitionWindow();
-
-    CGRect screenBounds = [UIScreen mainScreen].bounds;
-    if (overlay && overlay.window) {
-        UIWindow *win = [[UIWindow alloc] initWithFrame:screenBounds];
-        win.windowLevel = 2050.0;
-        win.userInteractionEnabled = NO;
-        win.backgroundColor = [UIColor blackColor];
-
-        UIView *fullSnap = [overlay snapshotViewAfterScreenUpdates:NO];
-        if (fullSnap) {
-            UIView *chassisContainer = [[UIView alloc] initWithFrame:overlay.bounds];
-            chassisContainer.bounds = overlay.bounds;
-            chassisContainer.center = CGPointMake(win.bounds.size.width * 0.5, win.bounds.size.height * 0.5);
-            chassisContainer.transform = overlay.transform;
-            fullSnap.frame = chassisContainer.bounds;
-            [chassisContainer addSubview:fullSnap];
-            [win addSubview:chassisContainer];
-        }
-        win.hidden = NO;
-        gLockPodTransitionWindow = win;
-    }
-
-    __block BOOL didTrigger = NO;
-    void (^openCameraOnce)(void) = ^{
-        if (didTrigger) return;
-        didTrigger = YES;
-
-        Class lsMgrCls = NSClassFromString(@"SBLockScreenManager");
-        SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-        if (lsMgrCls && [lsMgrCls respondsToSelector:sharedSel]) {
-            id lsMgr = ((id (*)(id, SEL))objc_msgSend)(lsMgrCls, sharedSel);
-            SEL unlockSel = NSSelectorFromString(@"unlockUIFromSource:withOptions:");
-            if (lsMgr && [lsMgr respondsToSelector:unlockSel]) {
-                [UIView performWithoutAnimation:^{
-                    ((BOOL (*)(id, SEL, int, id))objc_msgSend)(lsMgr, unlockSel, 13, @{ @"SBUIUnlockOptionsBypassPasscodeKey": @YES });
-                }];
-            }
-        }
-
-        [UIView performWithoutAnimation:^{
-            LockPodLaunchBundleIdentifierNow(@"com.apple.camera");
-        }];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (!LockPodIsBundleIDFrontmost(@"com.apple.camera")) {
-                [UIView performWithoutAnimation:^{
-                    LockPodLaunchBundleIdentifierNow(@"com.apple.camera");
-                }];
-            }
-        });
-
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.26 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            UIWindow *win = gLockPodTransitionWindow;
-            if (!win) return;
-            [UIView animateWithDuration:0.22 delay:0.0 options:UIViewAnimationOptionCurveEaseOut animations:^{
-                win.alpha = 0.0;
-            } completion:^(BOOL finished) {
-                if (gLockPodTransitionWindow == win) {
-                    gLockPodTransitionWindow.hidden = YES;
-                    gLockPodTransitionWindow = nil;
-                }
-            }];
-        });
-    };
-
-    Class csMgrCls = NSClassFromString(@"SBCoverSheetPresentationManager");
-    SEL sharedSel = NSSelectorFromString(@"sharedInstance");
-    SEL setPresSel = NSSelectorFromString(@"setCoverSheetPresented:animated:withCompletion:");
-    BOOL dismissedViaCoverSheet = NO;
-    if (csMgrCls && [csMgrCls respondsToSelector:sharedSel]) {
-        id csMgr = ((id (*)(id, SEL))objc_msgSend)(csMgrCls, sharedSel);
-        if (csMgr && [csMgr respondsToSelector:setPresSel]) {
-            dismissedViaCoverSheet = YES;
-            [UIView performWithoutAnimation:^{
-                ((void (*)(id, SEL, BOOL, BOOL, void (^)(void)))objc_msgSend)(csMgr, setPresSel, NO, NO, openCameraOnce);
-            }];
-        }
-    }
-    if (!dismissedViaCoverSheet) {
-        openCameraOnce();
-    } else {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.16 * NSEC_PER_SEC)), dispatch_get_main_queue(), openCameraOnce);
-    }
-}
-
 static void LockPodUnlockAndOpenIPodApp(LockPodLockScreenView *overlay) {
     LockPodResetIdleTimer();
     LockPodSetSystemStatusBarHidden(NO);
@@ -3352,9 +3240,6 @@ static LockPodLockScreenView *LockPodEnsureOverlayInDashBoard(UIViewController *
         __weak LockPodLockScreenView *weakOverlay = overlay;
         overlay.onUnlockRequest = ^{
             LockPodUnlockAndOpenIPodApp(weakOverlay);
-        };
-        overlay.onOpenCameraRequest = ^{
-            LockPodUnlockAndOpenCamera(weakOverlay);
         };
         [hostView addSubview:overlay];
     }
