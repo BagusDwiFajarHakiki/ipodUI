@@ -178,14 +178,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Tweak Packaging Tools
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+      - name: Install ldid (Prebuilt, No Homebrew)
         run: |
-          brew unlink openssl@1.1 2>/dev/null || true
-          brew install dpkg ldid || (brew install --ignore-dependencies dpkg && brew link --overwrite openssl@3 2>/dev/null || true)
+          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/latest/download/ldid_macosx_x86_64" -o /usr/local/bin/ldid
+          chmod +x /usr/local/bin/ldid
+          ldid -h >/dev/null 2>&1 || true
 
       - name: Build LockPod SpringBoard Tweak (.dylib)
         run: |
@@ -208,7 +205,13 @@ jobs:
           chmod 0644 pkg/DEBIAN/control pkg/Library/MobileSubstrate/DynamicLibraries/LockPod.plist
 
       - name: Package LockPod DEB (iOS 12 Chimera/Sileo)
-        run: dpkg-deb --root-owner-group -Zgzip -b pkg LockPod.deb
+        run: |
+          export COPYFILE_DISABLE=1
+          printf "2.0\n" > debian-binary
+          (cd pkg/DEBIAN && tar --format=ustar --uid=0 --gid=0 --uname=root --gname=wheel -czf ../../control.tar.gz .)
+          (cd pkg && tar --format=ustar --uid=0 --gid=0 --uname=root --gname=wheel --exclude='./DEBIAN' -czf ../data.tar.gz ./Library)
+          ar -rcS LockPod.deb debian-binary control.tar.gz data.tar.gz
+          ls -lh LockPod.deb
 
       - name: Upload DEB Artifact
         uses: actions/upload-artifact@v4
