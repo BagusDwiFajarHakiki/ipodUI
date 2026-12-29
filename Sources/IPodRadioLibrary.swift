@@ -21,6 +21,9 @@ final class IPodRadioLibrary {
     private(set) var lastFetchWasNetworkError = false
 
     private let savedDefaultsKey = "ipod_saved_radio_stations_v1"
+    private let listenSecondsKey = "ipod_radio_listen_seconds_v1"
+    private var listenSecondsByUUID: [String: Double] = [:]
+    private var pendingPersistSeconds: Double = 0
     private let apiMirrors = [
         "https://de1.api.radio-browser.info",
         "https://nl1.api.radio-browser.info",
@@ -41,8 +44,23 @@ final class IPodRadioLibrary {
     }()
 
     private init() {
+        listenSecondsByUUID = (UserDefaults.standard.dictionary(forKey: listenSecondsKey) as? [String: Double]) ?? [:]
         savedStations = loadSavedStations()
         loadArtworksAsync(for: savedStations)
+    }
+
+    func recordStationListenDuration(forTrackId trackId: String, seconds: Double) {
+        let uuid = stationUUID(fromTrackId: trackId)
+        guard !uuid.isEmpty, seconds > 0 else { return }
+        listenSecondsByUUID[uuid, default: 0] += seconds
+        pendingPersistSeconds += seconds
+        if pendingPersistSeconds >= 5.0 {
+            pendingPersistSeconds = 0
+            UserDefaults.standard.set(listenSecondsByUUID, forKey: listenSecondsKey)
+            if savedStations.contains(where: { $0.stationuuid == uuid }) {
+                savedStations = sortSavedStationsByUsage(savedStations)
+            }
+        }
     }
 
     var hasSavedStations: Bool {
@@ -74,7 +92,7 @@ final class IPodRadioLibrary {
             return false
         } else {
             savedStations.append(station)
-            savedStations = sortSavedStationsAlphabetically(savedStations)
+            savedStations = sortSavedStationsByUsage(savedStations)
             persistSavedStations()
             loadArtworksAsync(for: [station])
             return true
@@ -568,8 +586,13 @@ final class IPodRadioLibrary {
         )
     }
 
-    private func sortSavedStationsAlphabetically(_ list: [IPodRadioStation]) -> [IPodRadioStation] {
+    private func sortSavedStationsByUsage(_ list: [IPodRadioStation]) -> [IPodRadioStation] {
         return list.sorted { lhs, rhs in
+            let lSec = listenSecondsByUUID[lhs.stationuuid] ?? 0
+            let rSec = listenSecondsByUUID[rhs.stationuuid] ?? 0
+            if lSec != rSec {
+                return lSec > rSec
+            }
             let cmp = cleanStationName(lhs.name).localizedCaseInsensitiveCompare(cleanStationName(rhs.name))
             if cmp != .orderedSame {
                 return cmp == .orderedAscending
@@ -595,7 +618,7 @@ final class IPodRadioLibrary {
                 faviconURL: s.faviconURL
             )
         }
-        return sortSavedStationsAlphabetically(cleaned)
+        return sortSavedStationsByUsage(cleaned)
     }
 
     private func persistSavedStations() {

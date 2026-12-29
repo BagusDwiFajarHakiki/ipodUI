@@ -2536,22 +2536,6 @@ static void LockPodCleanupTransitionWindow(void);
 
 - (void)lockPodWheelDidPressPlayPause {
     LockPodResetIdleTimer();
-    if (!_playStateView.hasActiveMedia) {
-        CFTimeInterval now = CACurrentMediaTime();
-        if (now - _lastShuffleTriggerTime < 1.2) {
-            return;
-        }
-        _lastShuffleTriggerTime = now;
-        LockPodLaunchIPodSuspendedForShuffle();
-        __weak typeof(self) weakSelf = self;
-        for (NSNumber *delayNum in @[@0.35, @0.85, @1.60]) {
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delayNum.doubleValue * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                [weakSelf refreshNowPlayingMedia];
-            });
-        }
-        return;
-    }
-
     void *mr = LockPodMediaRemoteHandle();
     if (!mr) return;
     MRSendCommandFn sendCmd = (MRSendCommandFn)dlsym(mr, "MRMediaRemoteSendCommand");

@@ -45,6 +45,7 @@ final class IPodAppearancePreferences {
     private let tintBriKey = "ipod_tint_bri"
     private let clickSoundKey = "ipod_click_sound_enabled"
     private let hapticsKey = "ipod_haptics_enabled"
+    private let forceSpeakerKey = "ipod_force_speaker_output"
 
     private(set) var tintId: String
     private(set) var customHue: CGFloat
@@ -58,6 +59,11 @@ final class IPodAppearancePreferences {
     var isHapticsEnabled: Bool {
         didSet {
             defaults.set(isHapticsEnabled, forKey: hapticsKey)
+        }
+    }
+    var isSpeakerOutputEnabled: Bool {
+        didSet {
+            defaults.set(isSpeakerOutputEnabled, forKey: forceSpeakerKey)
         }
     }
 
@@ -74,6 +80,7 @@ final class IPodAppearancePreferences {
         }
         isClickSoundEnabled = (defaults.object(forKey: clickSoundKey) as? Bool) ?? true
         isHapticsEnabled = (defaults.object(forKey: hapticsKey) as? Bool) ?? true
+        isSpeakerOutputEnabled = (defaults.object(forKey: forceSpeakerKey) as? Bool) ?? false
     }
 
     var isCustomTintActive: Bool {
@@ -124,6 +131,7 @@ final class IPodAppearancePreferences {
         persistTintValues()
         defaults.set(isClickSoundEnabled, forKey: clickSoundKey)
         defaults.set(isHapticsEnabled, forKey: hapticsKey)
+        defaults.set(isSpeakerOutputEnabled, forKey: forceSpeakerKey)
     }
 
     private func persistTintValues() {

@@ -711,15 +711,44 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         return result
     }
 
-    private func setupAudioSession() {
+    private var isApplyingAudioRouteOverride = false
+
+    private func applyAudioOutputRouting(preservePlayback: Bool = true) {
+        let useSpeaker = IPodAppearancePreferences.shared.isSpeakerOutputEnabled
+        let session = AVAudioSession.sharedInstance()
+        let wasActivePlaying = preservePlayback && isPlaying
+        isApplyingAudioRouteOverride = true
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .default)
-            try session.setActive(true)
-            UIApplication.shared.beginReceivingRemoteControlEvents()
+            if useSpeaker {
+                // Use .default mode (not .voiceChat) to keep full-range music quality without voice processing.
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: .default,
+                    options: [.defaultToSpeaker, .allowBluetoothA2DP, .allowAirPlay]
+                )
+                try session.setActive(true)
+                try session.overrideOutputAudioPort(.speaker)
+            } else {
+                try? session.overrideOutputAudioPort(.none)
+                try session.setCategory(.playback, mode: .default)
+                try session.setActive(true)
+            }
+            if wasActivePlaying {
+                if let p = player, p.rate == 0 {
+                    p.play()
+                }
+            }
         } catch {
-            print("Audio session error: \(error)")
+            print("Audio output routing error: \(error)")
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.isApplyingAudioRouteOverride = false
+        }
+    }
+
+    private func setupAudioSession() {
+        applyAudioOutputRouting(preservePlayback: false)
+        UIApplication.shared.beginReceivingRemoteControlEvents()
 
         if !hasRegisteredAudioSessionObservers {
             hasRegisteredAudioSessionObservers = true
@@ -771,7 +800,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 let shouldResume = self.wasPlayingBeforeInterruption && options.contains(.shouldResume)
                 self.wasPlayingBeforeInterruption = false
                 guard shouldResume, self.player != nil, !self.isPlaying else { return }
-                try? AVAudioSession.sharedInstance().setActive(true)
+                self.applyAudioOutputRouting(preservePlayback: false)
                 self.togglePlayPause()
             @unknown default:
                 break
@@ -782,8 +811,26 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     @objc private func handleAudioSessionRouteChange(_ notification: Notification) {
         guard let info = notification.userInfo,
               let reasonRaw = info[AVAudioSessionRouteChangeReasonKey] as? UInt,
-              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
-              reason == .oldDeviceUnavailable else {
+              let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw) else {
+            return
+        }
+        if isApplyingAudioRouteOverride {
+            return
+        }
+        if IPodAppearancePreferences.shared.isSpeakerOutputEnabled &&
+           (reason == .newDeviceAvailable || reason == .categoryChange || reason == .override) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, IPodAppearancePreferences.shared.isSpeakerOutputEnabled else { return }
+                let session = AVAudioSession.sharedInstance()
+                let outputs = session.currentRoute.outputs
+                let alreadySpeaker = outputs.contains(where: { $0.portType == .builtInSpeaker })
+                if !alreadySpeaker {
+                    try? session.overrideOutputAudioPort(.speaker)
+                }
+            }
+            return
+        }
+        guard reason == .oldDeviceUnavailable else {
             return
         }
         DispatchQueue.main.async { [weak self] in
@@ -1322,6 +1369,12 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                     hasSubmenu: false,
                     valueBadge: !isLightAppIconActive ? "ON" : "OFF",
                     isPositiveToggle: !isLightAppIconActive
+                ),
+                IPodMenuRow(
+                    title: "Speaker Output",
+                    hasSubmenu: false,
+                    valueBadge: prefs.isSpeakerOutputEnabled ? "ON" : "OFF",
+                    isPositiveToggle: prefs.isSpeakerOutputEnabled
                 )
             ])
         }
@@ -2336,6 +2389,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 updateSettingsSwitchRow(at: 4, title: "Haptics", isOn: nextHaptics)
             } else if idx == 5 {
                 toggleHomeScreenAppIcon()
+            } else if idx == 6 {
+                let nextSpeaker = !IPodAppearancePreferences.shared.isSpeakerOutputEnabled
+                IPodAppearancePreferences.shared.isSpeakerOutputEnabled = nextSpeaker
+                applyAudioOutputRouting(preservePlayback: true)
+                updateSettingsSwitchRow(at: 6, title: "Speaker Output", isOn: nextSpeaker)
             }
         }
     }
@@ -3537,7 +3595,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let item = AVPlayerItem(asset: asset)
         if !url.isFileURL {
             if track.id.hasPrefix("radio_") {
-                item.preferredForwardBufferDuration = 2.0
+                item.preferredForwardBufferDuration = 12.0
             } else if IPodVideoLibrary.isVideoTrackId(track.id) {
                 item.preferredForwardBufferDuration = 12.0
             } else {
@@ -4187,6 +4245,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             guard let self = self, let player = self.player, let item = player.currentItem,
                   self.currentQueue.indices.contains(self.currentTrackIndex) else { return }
             let track = self.currentQueue[self.currentTrackIndex]
+            if self.isPlaying && player.rate > 0 && track.id.hasPrefix("radio_") {
+                IPodRadioLibrary.shared.recordStationListenDuration(forTrackId: track.id, seconds: 0.25)
+            }
             let elapsed = CMTimeGetSeconds(player.currentTime())
             let itemDur = CMTimeGetSeconds(item.duration)
             let validDur = (itemDur.isFinite && itemDur > 0) ? itemDur : track.duration
