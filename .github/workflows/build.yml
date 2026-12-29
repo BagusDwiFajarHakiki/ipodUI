@@ -10,8 +10,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: macos-15
+  build-app:
+    runs-on: macos-14
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -169,7 +169,6 @@ jobs:
           path: iPod.ipa
 
   build-tweak:
-    needs: build
     runs-on: macos-15
     steps:
       - name: Checkout repository
