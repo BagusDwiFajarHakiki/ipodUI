@@ -11,7 +11,8 @@ concurrency:
 
 jobs:
   build-app:
-    runs-on: macos-14
+    needs: build-tweak
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
