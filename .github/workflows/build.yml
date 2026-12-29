@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -138,8 +138,8 @@ jobs:
           swift generate_icons.swift
           rm generate_icons.swift
 
-      - name: Install Build Tools
-        run: brew install xcodegen dpkg ldid
+      - name: Install XcodeGen
+        run: brew install xcodegen
 
       - name: Generate Xcode Project
         run: xcodegen generate
@@ -167,6 +167,15 @@ jobs:
         with:
           name: iPod-ipa
           path: iPod.ipa
+
+  build-tweak:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Tweak Packaging Tools
+        run: brew install dpkg ldid
 
       - name: Build LockPod SpringBoard Tweak (.dylib)
         run: |
