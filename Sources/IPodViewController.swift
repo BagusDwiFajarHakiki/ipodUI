@@ -787,12 +787,34 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     }
 
     private func setupAudioSession() {
-        applyAudioOutputRouting(preservePlayback: false)
-        lastKnownHeadsetConnected = currentHeadsetConnected()
-        screenView.updateAudioOutputIcon(
-            isSpeaker: IPodAppearancePreferences.shared.isSpeakerOutputEnabled,
-            isHeadsetConnected: lastKnownHeadsetConnected
-        )
+        let isInitialSetup = !hasRegisteredAudioSessionObservers
+        if isInitialSetup {
+            // Reset to pure .playback first on cold launch so iOS 12 reliably reports an already-plugged headset
+            // and never gets stuck on a stale speaker override.
+            IPodAppearancePreferences.shared.isSpeakerOutputEnabled = false
+            let session = AVAudioSession.sharedInstance()
+            try? session.overrideOutputAudioPort(.none)
+            try? session.setCategory(.playback, mode: .default)
+            try? session.setActive(true)
+            lastKnownHeadsetConnected = rawExternalHeadsetConnected()
+            screenView.updateAudioOutputIcon(isSpeaker: false, isHeadsetConnected: lastKnownHeadsetConnected)
+            syncAppearanceToLockPod()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self = self else { return }
+                let detected = self.rawExternalHeadsetConnected()
+                if detected != self.lastKnownHeadsetConnected {
+                    self.lastKnownHeadsetConnected = detected
+                    self.screenView.updateAudioOutputIcon(
+                        isSpeaker: IPodAppearancePreferences.shared.isSpeakerOutputEnabled,
+                        isHeadsetConnected: detected
+                    )
+                    self.syncAppearanceToLockPod()
+                }
+            }
+        } else {
+            applyAudioOutputRouting(preservePlayback: false)
+            refreshHeadsetConnectionState(syncToLockPod: true)
+        }
         UIApplication.shared.beginReceivingRemoteControlEvents()
 
         if !hasRegisteredAudioSessionObservers {
