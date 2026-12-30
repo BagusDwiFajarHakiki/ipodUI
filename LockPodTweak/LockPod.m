@@ -1486,7 +1486,7 @@ static void LockPodCleanupTransitionWindow(void);
     CGFloat _clockOrientationAngle;
     CGFloat _motionOrientationAngle;
     BOOL _hasMotionOrientation;
-    BOOL _needsInstantOrientationSnap;
+    CFTimeInterval _suppressOrientationAnimUntil;
     BOOL _isTrackingOrientation;
     BOOL _isUnlocking;
 }
@@ -1910,9 +1910,7 @@ static void LockPodCleanupTransitionWindow(void);
             if (strongSelf->_hasMotionOrientation || fabs(strongSelf->_clockOrientationAngle) > 0.01) {
                 strongSelf->_hasMotionOrientation = NO;
                 strongSelf->_motionOrientationAngle = 0.0;
-                BOOL shouldAnim = !strongSelf->_needsInstantOrientationSnap;
-                strongSelf->_needsInstantOrientationSnap = NO;
-                [strongSelf updateClockOrientationAnimated:shouldAnim];
+                [strongSelf updateClockOrientationAnimated:YES];
             }
             return;
         }
@@ -1931,9 +1929,7 @@ static void LockPodCleanupTransitionWindow(void);
         if (!strongSelf->_hasMotionOrientation || fabs(nextAngle - strongSelf->_clockOrientationAngle) > 0.01) {
             strongSelf->_hasMotionOrientation = YES;
             strongSelf->_motionOrientationAngle = nextAngle;
-            BOOL shouldAnim = !strongSelf->_needsInstantOrientationSnap;
-            strongSelf->_needsInstantOrientationSnap = NO;
-            [strongSelf updateClockOrientationAnimated:shouldAnim];
+            [strongSelf updateClockOrientationAnimated:YES];
         }
     }];
 }
@@ -1958,7 +1954,7 @@ static void LockPodCleanupTransitionWindow(void);
         _isTrackingOrientation = YES;
         [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
     }
-    _needsInstantOrientationSnap = YES;
+    _suppressOrientationAnimUntil = CACurrentMediaTime() + 0.45;
     [self startAccelerometerOrientationUpdates];
     [self updateClockOrientationAnimated:NO];
     LockPodSetSystemStatusBarHidden(YES);
@@ -2000,9 +1996,7 @@ static void LockPodCleanupTransitionWindow(void);
 }
 
 - (void)handleDeviceOrientationChanged {
-    BOOL shouldAnim = !_needsInstantOrientationSnap;
-    _needsInstantOrientationSnap = NO;
-    [self updateClockOrientationAnimated:shouldAnim];
+    [self updateClockOrientationAnimated:YES];
 }
 
 - (CGFloat)resolvedClockAngleForCurrentDeviceOrientation {
@@ -2040,6 +2034,7 @@ static void LockPodCleanupTransitionWindow(void);
 }
 
 - (void)updateClockOrientationAnimated:(BOOL)animated {
+    BOOL effectiveAnimated = animated && (CACurrentMediaTime() >= _suppressOrientationAnimUntil);
     CGFloat nextAngle = [self resolvedClockAngleForCurrentDeviceOrientation];
     if (fabs(nextAngle - _clockOrientationAngle) < 0.01) {
         [self applyClockOrientationLayoutAnimated:NO];
@@ -2049,7 +2044,7 @@ static void LockPodCleanupTransitionWindow(void);
     [self updateClockAndDate];
     [_idleClockContainer setNeedsLayout];
     [_idleClockContainer layoutIfNeeded];
-    [self applyClockOrientationLayoutAnimated:animated];
+    [self applyClockOrientationLayoutAnimated:effectiveAnimated];
     [self updateHeaderLeftMarqueeForceRestart:NO];
 }
 
