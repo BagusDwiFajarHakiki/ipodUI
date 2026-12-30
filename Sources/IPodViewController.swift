@@ -4934,7 +4934,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         let glowFlag = isAmbientGlowEnabled ? "1" : "0"
         let stateName = "com.local.ipod.sync.\(screenView.theme.storageKey).\(glowFlag)" as CFString
+        let outName = (IPodAppearancePreferences.shared.isSpeakerOutputEnabled
+            ? "com.local.ipod.output.speaker"
+            : "com.local.ipod.output.headset") as CFString
         CFNotificationCenterPostNotification(center, CFNotificationName(stateName), nil, nil, true)
+        CFNotificationCenterPostNotification(center, CFNotificationName(outName), nil, nil, true)
         CFNotificationCenterPostNotification(center, CFNotificationName("com.local.ipod.themeDidChange" as CFString), nil, nil, true)
     }
 

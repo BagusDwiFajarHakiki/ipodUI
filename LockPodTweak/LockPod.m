@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <UIKit/UIGestureRecognizerSubclass.h>
 #import <AudioToolbox/AudioToolbox.h>
+#import <AVFoundation/AVFoundation.h>
 #import <SystemConfiguration/SystemConfiguration.h>
 #import <QuartzCore/QuartzCore.h>
 #import <CoreMotion/CoreMotion.h>
@@ -384,6 +385,28 @@ static void LockPodWriteShuffleSongsMarker(NSString *targetBID) {
     NSString *markerPath = [tmpDir stringByAppendingPathComponent:@"lockpod_shuffle_ts"];
     NSString *payload = [NSString stringWithFormat:@"%.3f", CFAbsoluteTimeGetCurrent()];
     [payload writeToFile:markerPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static BOOL LockPodIsHeadsetConnectedNow(void) {
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    for (AVAudioSessionPortDescription *port in session.currentRoute.outputs) {
+        if ([port.portType isEqualToString:AVAudioSessionPortHeadphones] ||
+            [port.portType isEqualToString:AVAudioSessionPortBluetoothA2DP] ||
+            [port.portType isEqualToString:AVAudioSessionPortBluetoothHFP] ||
+            [port.portType isEqualToString:AVAudioSessionPortBluetoothLE] ||
+            [port.portType isEqualToString:AVAudioSessionPortUSBAudio]) {
+            return YES;
+        }
+    }
+    if (gSpeakerOutputEnabled) {
+        for (AVAudioSessionPortDescription *inp in session.availableInputs) {
+            if ([inp.portType isEqualToString:AVAudioSessionPortHeadsetMic] ||
+                [inp.portType isEqualToString:AVAudioSessionPortBluetoothHFP]) {
+                return YES;
+            }
+        }
+    }
+    return NO;
 }
 
 static void LockPodRefreshCustomPreferencesFromDisk(void) {
@@ -1800,6 +1823,7 @@ static void LockPodCleanupTransitionWindow(void);
     [nc addObserver:self selector:@selector(refreshNowPlayingMedia) name:infoNotif object:nil];
     [nc addObserver:self selector:@selector(refreshNowPlayingMedia) name:playNotif object:nil];
     [nc addObserver:self selector:@selector(reloadThemeAndMedia) name:@"LockPodAppThemeDidChangeNotification" object:nil];
+    [nc addObserver:self selector:@selector(handleAudioRouteChangedNotification:) name:AVAudioSessionRouteChangeNotification object:nil];
     [nc addObserver:self selector:@selector(handleScreenDidWakeNotification) name:@"LockPodScreenDidWakeNotification" object:nil];
 }
 
@@ -1942,6 +1966,33 @@ static void LockPodCleanupTransitionWindow(void);
     _motionOrientationAngle = 0.0;
 }
 
+- (void)handleAudioRouteChangedNotification:(NSNotification *)note {
+    NSUInteger reason = [note.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (reason == AVAudioSessionRouteChangeReasonNewDeviceAvailable) {
+            gSpeakerOutputEnabled = NO;
+            gHeadsetConnected = YES;
+        } else if (reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable) {
+            BOOL stillConnected = LockPodIsHeadsetConnectedNow();
+            if (!stillConnected) {
+                gSpeakerOutputEnabled = NO;
+                gHeadsetConnected = NO;
+            } else {
+                gHeadsetConnected = YES;
+            }
+        } else {
+            BOOL liveConnected = LockPodIsHeadsetConnectedNow();
+            if (liveConnected) {
+                gHeadsetConnected = YES;
+            } else if (!gSpeakerOutputEnabled) {
+                gHeadsetConnected = NO;
+            }
+        }
+        self->_audioOutputView.isSpeaker = gSpeakerOutputEnabled;
+        self->_audioOutputView.hidden = !gHeadsetConnected;
+    });
+}
+
 - (void)activateOnLockScreen {
     if (!gLockPodAnimatingToLock) {
         LockPodCleanupTransitionWindow();
@@ -1961,6 +2012,12 @@ static void LockPodCleanupTransitionWindow(void);
     _headerMarqueeTrackView.layer.speed = 1.0f;
     _headerMarqueeTrackView.layer.timeOffset = 0.0;
     _renderedHeaderTitle = nil;
+    gHeadsetConnected = LockPodIsHeadsetConnectedNow() || gHeadsetConnected;
+    if (!gSpeakerOutputEnabled) {
+        gHeadsetConnected = LockPodIsHeadsetConnectedNow();
+    }
+    _audioOutputView.isSpeaker = gSpeakerOutputEnabled;
+    _audioOutputView.hidden = !gHeadsetConnected;
     [self reloadThemeAndMedia];
     [self updateHeaderLeftMarqueeForceRestart:YES];
     _marqueeRestartToken += 1;
@@ -3375,6 +3432,15 @@ static void LockPodDarwinThemeChangedCallback(CFNotificationCenterRef center, vo
         });
         return;
     }
+    if ([notifName isEqualToString:@"com.local.ipod.output.speaker"] ||
+        [notifName isEqualToString:@"com.local.ipod.output.headset"]) {
+        gSpeakerOutputEnabled = [notifName isEqualToString:@"com.local.ipod.output.speaker"];
+        gLastLocalAudioOutputToggleTime = CACurrentMediaTime();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSNotificationCenter defaultCenter] postNotificationName:@"LockPodAppThemeDidChangeNotification" object:nil];
+        });
+        return;
+    }
     if ([notifName hasPrefix:@"com.local.ipod.sync."]) {
         NSArray<NSString *> *parts = [notifName componentsSeparatedByString:@"."];
         if (parts.count >= 6) {
@@ -3408,6 +3474,8 @@ static void LockPodInit(void) {
             @"com.local.ipod.appReadyOnScreen",
             @"com.local.ipod.videoLandscape.0",
             @"com.local.ipod.videoLandscape.1",
+            @"com.local.ipod.output.speaker",
+            @"com.local.ipod.output.headset",
             @"com.local.ipod.sync.obsidian.0",
             @"com.local.ipod.sync.obsidian.1",
             @"com.local.ipod.sync.sandstone.0",
