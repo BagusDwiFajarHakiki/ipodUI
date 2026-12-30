@@ -1486,6 +1486,7 @@ static void LockPodCleanupTransitionWindow(void);
     CGFloat _clockOrientationAngle;
     CGFloat _motionOrientationAngle;
     BOOL _hasMotionOrientation;
+    BOOL _needsInstantOrientationSnap;
     BOOL _isTrackingOrientation;
     BOOL _isUnlocking;
 }
@@ -1909,7 +1910,9 @@ static void LockPodCleanupTransitionWindow(void);
             if (strongSelf->_hasMotionOrientation || fabs(strongSelf->_clockOrientationAngle) > 0.01) {
                 strongSelf->_hasMotionOrientation = NO;
                 strongSelf->_motionOrientationAngle = 0.0;
-                [strongSelf updateClockOrientationAnimated:YES];
+                BOOL shouldAnim = !strongSelf->_needsInstantOrientationSnap;
+                strongSelf->_needsInstantOrientationSnap = NO;
+                [strongSelf updateClockOrientationAnimated:shouldAnim];
             }
             return;
         }
@@ -1928,7 +1931,9 @@ static void LockPodCleanupTransitionWindow(void);
         if (!strongSelf->_hasMotionOrientation || fabs(nextAngle - strongSelf->_clockOrientationAngle) > 0.01) {
             strongSelf->_hasMotionOrientation = YES;
             strongSelf->_motionOrientationAngle = nextAngle;
-            [strongSelf updateClockOrientationAnimated:YES];
+            BOOL shouldAnim = !strongSelf->_needsInstantOrientationSnap;
+            strongSelf->_needsInstantOrientationSnap = NO;
+            [strongSelf updateClockOrientationAnimated:shouldAnim];
         }
     }];
 }
@@ -1953,6 +1958,7 @@ static void LockPodCleanupTransitionWindow(void);
         _isTrackingOrientation = YES;
         [[UIDevice currentDevice] beginGeneratingDeviceOrientationNotifications];
     }
+    _needsInstantOrientationSnap = YES;
     [self startAccelerometerOrientationUpdates];
     [self updateClockOrientationAnimated:NO];
     LockPodSetSystemStatusBarHidden(YES);
@@ -1994,7 +2000,9 @@ static void LockPodCleanupTransitionWindow(void);
 }
 
 - (void)handleDeviceOrientationChanged {
-    [self updateClockOrientationAnimated:YES];
+    BOOL shouldAnim = !_needsInstantOrientationSnap;
+    _needsInstantOrientationSnap = NO;
+    [self updateClockOrientationAnimated:shouldAnim];
 }
 
 - (CGFloat)resolvedClockAngleForCurrentDeviceOrientation {
@@ -2336,24 +2344,10 @@ static void LockPodCleanupTransitionWindow(void);
         // Tilted LEFT (+pi/2) -> portrait-left edge sits at BOTTOM; tilted RIGHT (-pi/2) -> TOP.
         BOOL pinToBottom = (_clockOrientationAngle > 0.1);
 
-        if (!hasActiveMediaTitle) {
-            _isMarqueeActive = NO;
-            _shouldMarqueeBeRunning = NO;
-            UIFont *idleFont = [UIFont systemFontOfSize:10.5 weight:UIFontWeightBold];
-            _headerLeftLabel.font = idleFont;
-            _headerLeftLabel.textAlignment = NSTextAlignmentCenter;
-            _headerLeftLabel.numberOfLines = 1;
-            _headerLeftLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-            _headerLeftLabel.text = @"iPod";
-            _headerMarqueeTrackView.frame = CGRectMake(0.0, 0.0, boxW, boxH);
-            CGFloat idleY = pinToBottom ? (boxH - 16.0) : 0.0;
-            _headerLeftLabel.frame = CGRectMake(0.0, idleY, boxW, 16.0);
-            return;
-        }
-
-        // Stack characters vertically, center-aligned, scrolling upward from bottom
+        // Stack characters vertically (including "iPod" when idle), center-aligned, scrolling upward if taller than boxH
+        NSString *displaySource = hasActiveMediaTitle ? target : @"iPod";
         NSMutableArray<NSString *> *glyphLines = [NSMutableArray array];
-        [target enumerateSubstringsInRange:NSMakeRange(0, target.length)
+        [displaySource enumerateSubstringsInRange:NSMakeRange(0, displaySource.length)
                                    options:NSStringEnumerationByComposedCharacterSequences
                                 usingBlock:^(NSString * _Nullable sub, NSRange sr, NSRange er, BOOL * _Nonnull stop) {
             if (!sub) return;
@@ -2363,7 +2357,7 @@ static void LockPodCleanupTransitionWindow(void);
                 [glyphLines addObject:sub];
             }
         }];
-        NSString *verticalText = (glyphLines.count > 0) ? [glyphLines componentsJoinedByString:@"\n"] : target;
+        NSString *verticalText = (glyphLines.count > 0) ? [glyphLines componentsJoinedByString:@"\n"] : displaySource;
 
         UIFont *vertFont = [UIFont systemFontOfSize:11.0 weight:UIFontWeightBold];
         _headerLeftLabel.font = vertFont;
