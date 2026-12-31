@@ -119,6 +119,7 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private var committingWheelSeekTarget: TimeInterval?
     private var committingWheelSeekDeadline: TimeInterval = 0
     private var radioAccumulatedSeconds: TimeInterval = 0
+    private var radioSessionStartRawOffset: TimeInterval? = nil
     private var isLiveStreamBehindEdge = false
     private var liveSeekHoldUntil: TimeInterval = 0
     private var liveEdgeLatency: TimeInterval = 10.0
@@ -3726,7 +3727,8 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
         let item = AVPlayerItem(asset: asset)
         if !url.isFileURL {
             if track.id.hasPrefix("radio_") {
-                item.preferredForwardBufferDuration = 12.0
+                radioSessionStartRawOffset = nil
+                item.preferredForwardBufferDuration = 4.0
             } else if IPodVideoLibrary.isVideoTrackId(track.id) {
                 item.preferredForwardBufferDuration = 12.0
             } else {
@@ -3850,6 +3852,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
                 if self.isPlaying && CACurrentMediaTime() < self.audioHandoffBypassUntil && observedPlayer.timeControlStatus != .playing {
                     observedPlayer.automaticallyWaitsToMinimizeStalling = false
                     observedPlayer.playImmediately(atRate: 1.0)
+                }
+                if track.id.hasPrefix("radio_") && observedPlayer.timeControlStatus == .playing && item.preferredForwardBufferDuration < 12.0 {
+                    item.preferredForwardBufferDuration = 12.0
                 }
                 let rawSec = CMTimeGetSeconds(observedPlayer.currentTime())
                 let safeRaw = rawSec.isFinite ? rawSec : max(0, self.lastObservedElapsed)
@@ -4235,7 +4240,11 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
     private func currentDisplayElapsed(for track: IPodTrack, rawPlayerElapsed: Double) -> Double {
         let safeRaw = (rawPlayerElapsed.isFinite && rawPlayerElapsed > 0) ? rawPlayerElapsed : 0
         if track.id.hasPrefix("radio_") {
-            return radioAccumulatedSeconds + safeRaw
+            if safeRaw > 0 && radioSessionStartRawOffset == nil {
+                radioSessionStartRawOffset = safeRaw
+            }
+            let delta = max(0, safeRaw - (radioSessionStartRawOffset ?? 0))
+            return radioAccumulatedSeconds + delta
         }
         return safeRaw
     }
@@ -4257,8 +4266,9 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
             if isPlaying {
                 let rawSec = CMTimeGetSeconds(player.currentTime())
                 if rawSec.isFinite && rawSec > 0 {
-                    radioAccumulatedSeconds += rawSec
+                    radioAccumulatedSeconds += max(0, rawSec - (radioSessionStartRawOffset ?? 0))
                 }
+                radioSessionStartRawOffset = nil
                 clearItemObservers()
                 resetWatchdogState()
                 player.pause()
@@ -4317,11 +4327,6 @@ class IPodViewController: UIViewController, ClickWheelDelegate, UIImagePickerCon
 
     private func playPreviousTrack() {
         guard !currentQueue.isEmpty else { return }
-        if let player = player, CMTimeGetSeconds(player.currentTime()) > 4.0 {
-            player.seek(to: .zero)
-            resetWatchdogState()
-            return
-        }
         let prevIdx = (currentTrackIndex - 1 + currentQueue.count) % currentQueue.count
         switchToTrack(at: prevIdx, transitionDirection: -1)
     }
